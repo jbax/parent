@@ -1,0 +1,204 @@
+package org.jbax.plan
+
+import org.jbax.*
+import org.jbax.view.*
+import java.io.*
+import java.security.*
+
+/// One repository that must be checked out to build a plan.
+data class PlanParticipant(
+	val name: String,
+	val kind: String,
+	val repo: String,
+	val git: Boolean,
+	val module: String? = null
+) {
+	internal fun toJsonDocument(includeModule: Boolean = false): JsonDocument = JsonDocument.create()
+		.set(ViewParticipant.FIELD_NAME, name)
+		.set(ViewParticipant.FIELD_KIND, kind)
+		.set(ViewParticipant.FIELD_REPO, repo)
+		.set("git", git)
+		.apply { if (includeModule) setIfNotNull(ViewParticipant.FIELD_MODULE, module) }
+}
+
+/// Deterministic, serializable result of a reactor view plan.
+data class ReactorViewPlan(
+	val view: String,
+	val targets: List<String>,
+	val mode: String,
+	val modules: List<String>,
+	val edges: Map<String, List<String>>,
+	val order: List<String>,
+	val cycles: List<List<String>>,
+	val participants: List<PlanParticipant>,
+	val unversioned: List<String>,
+	val planHash: String,
+	val schema: Int = SCHEMA
+) {
+	fun toJson(): String = JsonDocument.create()
+		.set(ViewManifest.FIELD_SCHEMA, schema)
+		.set(ViewManifest.FIELD_VIEW, view)
+		.set(ViewManifest.FIELD_TARGETS, targets)
+		.set(ViewManifest.FIELD_MODE, mode)
+		.set(ViewManifest.FIELD_MODULES, modules)
+		.setObject("edges") {
+			edges.toSortedMap().forEach { (key, values) -> set(key, values.sorted()) }
+		}
+		.set(ViewManifest.FIELD_ORDER, order)
+		.set(ViewManifest.FIELD_CYCLES, cycles)
+		.set(ViewManifest.FIELD_PARTICIPANTS, participants.map { it.toJsonDocument() })
+		.set("unversioned", unversioned)
+		.set(ViewManifest.FIELD_PLAN_HASH, planHash)
+		.render()
+
+	companion object {
+		const val SCHEMA = 1
+	}
+}
+
+/// Module metadata supplied by the Gradle adapter to the pure planner.
+data class PlanModule(
+	val name: String,
+	val repo: File,
+	val nestedBuild: Boolean = false,
+	val hasGit: Boolean = true
+)
+
+object ReactorViewPlanner {
+	const val MODE_DEPENDENCIES = "dependencies"
+	const val MODE_DEPENDENTS = "dependents"
+
+	/// Computes the closure, deterministic order, participants, and content hash.
+	fun plan(
+		view: String,
+		targets: List<String>,
+		mode: String,
+		allModules: List<PlanModule>,
+		dependencies: Map<String, Set<String>>
+	): ReactorViewPlan {
+		require(mode == MODE_DEPENDENCIES || mode == MODE_DEPENDENTS) {
+			"Unknown plan mode '$mode' (expected $MODE_DEPENDENCIES or $MODE_DEPENDENTS)."
+		}
+		require(targets.isNotEmpty()) { "A plan needs at least one target module." }
+
+		val byName = allModules.associateBy { it.name }
+		val known = byName.keys
+		val unknownTargets = targets.filter { it !in known }
+		require(unknownTargets.isEmpty()) {
+			"Unknown target module(s): ${unknownTargets.joinToString(", ")}. Available: ${known.sorted().joinToString(", ")}"
+		}
+		val direct = known.associateWith { module -> dependencies[module].orEmpty().filter { it in known && it != module }.toSet() }
+		val reverse = known.associateWith { module -> direct.filterValues { module in it }.keys }
+
+		val closure = LinkedHashSet<String>()
+		fun walk(seeds: Iterable<String>, next: (String) -> Iterable<String>) {
+			val pending = ArrayDeque<String>().apply { seeds.forEach(::add) }
+			val visited = mutableSetOf<String>()
+			while (pending.isNotEmpty()) {
+				val module = pending.removeFirst()
+				if (!visited.add(module) || module !in known) continue
+				closure.add(module)
+				next(module).sorted().forEach { if (it !in visited) pending.add(it) }
+			}
+		}
+		walk(targets) { if (mode == MODE_DEPENDENTS) reverse.getValue(it) else direct.getValue(it) }
+		walk(closure.toList()) { direct.getValue(it) }
+
+		val modules = closure.sorted()
+		val moduleSet = modules.toSet()
+		val edges = modules.associateWith { module -> direct.getValue(module).filter { it in moduleSet }.sorted() }
+		val (order, cycles) = orderedWithCycles(modules, edges)
+		val participants = modules.map { module ->
+			val entry = byName.getValue(module)
+			PlanParticipant(
+				name = module,
+				kind = if (entry.nestedBuild) ViewParticipant.KIND_NESTED_BUILD else ViewParticipant.KIND_MODULE,
+				repo = entry.repo.absolutePath,
+				git = entry.hasGit
+			)
+		}
+		val unversioned = participants.filterNot { it.git }.map { it.name }
+		val hash = planHash(view, targets, mode, modules, edges, order, cycles, participants, unversioned)
+		return ReactorViewPlan(view, targets.distinct(), mode, modules, edges, order, cycles, participants, unversioned, hash)
+	}
+
+	private fun orderedWithCycles(modules: List<String>, edges: Map<String, List<String>>): Pair<List<String>, List<List<String>>> {
+		val index = HashMap<String, Int>()
+		val low = HashMap<String, Int>()
+		val onStack = HashSet<String>()
+		val stack = ArrayDeque<String>()
+		val components = mutableListOf<List<String>>()
+		var next = 0
+
+		fun strongConnect(node: String) {
+			index[node] = next
+			low[node] = next++
+			stack.addLast(node)
+			onStack.add(node)
+			for (dep in edges.getValue(node)) {
+				if (dep !in index) {
+					strongConnect(dep)
+					low[node] = minOf(low.getValue(node), low.getValue(dep))
+				} else if (dep in onStack) {
+					low[node] = minOf(low.getValue(node), index.getValue(dep))
+				}
+			}
+			if (low.getValue(node) == index.getValue(node)) {
+				val component = mutableListOf<String>()
+				while (true) {
+					val member = stack.removeLast()
+					onStack.remove(member)
+					component.add(member)
+					if (member == node) break
+				}
+				components.add(component.sorted())
+			}
+		}
+		modules.sorted().forEach { if (it !in index) strongConnect(it) }
+
+		val componentOf = HashMap<String, Int>()
+		components.forEachIndexed { idx, members -> members.forEach { componentOf[it] = idx } }
+		val componentDeps = components.indices.associateWith { idx ->
+			components[idx].flatMap { module -> edges.getValue(module).map { componentOf.getValue(it) } }.filter { it != idx }.toSet()
+		}
+		val remaining = components.indices.toMutableSet()
+		val orderedComponents = mutableListOf<Int>()
+		while (remaining.isNotEmpty()) {
+			val ready = remaining.filter { idx -> componentDeps.getValue(idx).none { it in remaining } }.sortedBy { components[it].first() }
+			check(ready.isNotEmpty()) { "Internal error: cyclic condensation of reactor components." }
+			ready.forEach { orderedComponents.add(it); remaining.remove(it) }
+		}
+		val order = orderedComponents.flatMap { components[it] }
+		val cycles = components.filter { it.size > 1 || edges.getValue(it.single()).contains(it.single()) }
+		return order to cycles
+	}
+
+	private fun planHash(
+		view: String,
+		targets: List<String>,
+		mode: String,
+		modules: List<String>,
+		edges: Map<String, List<String>>,
+		order: List<String>,
+		cycles: List<List<String>>,
+		participants: List<PlanParticipant>,
+		unversioned: List<String>
+	): String {
+		val canonical = buildString {
+			append("schema=").append(ReactorViewPlan.SCHEMA).append('\n')
+			append("view=").append(view).append('\n')
+			append("targets=").append(targets.joinToString(",")).append('\n')
+			append("mode=").append(mode).append('\n')
+			append("modules=").append(modules.joinToString(",")).append('\n')
+			edges.toSortedMap().forEach { (module, deps) ->
+				append("edge=").append(module).append("->").append(deps.sorted().joinToString(",")).append('\n')
+			}
+			append("order=").append(order.joinToString(",")).append('\n')
+			append("cycles=").append(cycles.joinToString(";") { it.joinToString(",") }).append('\n')
+			participants.forEach { append("participant=").append(it.name).append(':').append(it.kind).append(':').append(it.git).append('\n') }
+			append("unversioned=").append(unversioned.joinToString(","))
+		}
+		val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+		return "sha256:" + digest.joinToString("") { "%02x".format(it) }
+	}
+}

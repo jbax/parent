@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+<suite name="%%NAME%%" parallel="methods" thread-count="8" data-provider-thread-count="8">
+	<test name="all-packages">
+		<packages>
+			<package name="%%PKG%%.*" />
+		</packages>
+	</test>
+</suite>

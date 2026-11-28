@@ -1,0 +1,72 @@
+name: Publish tagged release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      # For multi-JDK tag formats ({module}_jdk{jdk}.{version}), pin to your latest JDK (e.g. '*_jdk27.*')
+      # so backport tags like *_jdk21.* do not trigger Central publishing.
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the module
+        uses: actions/checkout@v4
+        with:
+          path: ${{ github.event.repository.name }}
+          fetch-depth: 0
+
+      - name: Check out the reactor build logic
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.PARENT_REPOSITORY }}
+          path: parent
+          fetch-depth: 0
+
+      - name: Resolve build JDK from reactor catalog
+        id: reactor-config
+        run: |
+          JAVA_VER="$(awk -F'"' '/^[[:space:]]*java[[:space:]]*=/{print $2; exit}' parent/gradle/libs.versions.toml)"
+          echo "java-version=$JAVA_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Set up the configured JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ steps.reactor-config.outputs.java-version }}
+          distribution: temurin
+          cache: gradle
+
+      - name: Materialize release credentials outside the checkout
+        env:
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          SECRETS_FILE="$RUNNER_TEMP/reactor-secrets.properties"
+          umask 077
+          escape_property() {
+            printf '%s' "$1" | awk '{ gsub(/\\/, "\\\\"); if (NR > 1) printf "\\n"; printf "%s", $0 }'
+          }
+          {
+            printf 'central.portal.username=%s\n' "$(escape_property "$CENTRAL_PORTAL_USERNAME")"
+            printf 'central.portal.password=%s\n' "$(escape_property "$CENTRAL_PORTAL_PASSWORD")"
+            printf 'signing.key=%s\n' "$(escape_property "$SIGNING_KEY")"
+            printf 'signing.password=%s\n' "$(escape_property "$SIGNING_PASSWORD")"
+          } > "$SECRETS_FILE"
+          chmod 600 "$SECRETS_FILE"
+          echo "REACTOR_SECRETS_FILE=$SECRETS_FILE" >> "$GITHUB_ENV"
+
+      - name: Publish the tagged latest-JDK artifacts
+        env:
+          CENTRAL_PORTAL_URL: ${{ vars.CENTRAL_PORTAL_URL || 'https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/' }}
+        working-directory: parent
+        run: |
+          ./gradlew ":${{ github.event.repository.name }}:publish" \
+            -Preactor.version.tag-based=true \
+            -Preactor.publish.central.url="$CENTRAL_PORTAL_URL" \
+            -Preactor.secrets.file="$REACTOR_SECRETS_FILE"

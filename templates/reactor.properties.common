@@ -1,0 +1,93 @@
+# Shared baseline profile copied to gradle/reactor.common.properties.
+# Pair with templates/reactor.properties.public or templates/reactor.properties.private
+# copied to gradle/reactor.properties.
+
+# Default Java/JPMS package prefix for scaffolding, shaded relocations, and coupling labels (module "csv" gets "com.example.csv").
+reactor.base.package=com.example
+
+# Maven groupId assigned to all modules (module "text" at version 1.2.0 publishes as "com.example:text:1.2.0").
+reactor.group=com.example
+
+# Target bytecode and API level (positive integer up to libs.versions.java; setting 21 publishes "text-jdk21").
+reactor.target.jdk=27
+
+# Derive OSS module versions from Git tags instead of commit counts (boolean; tag "v1.2.0" or "text_jdk27.1.2.0" + 3 commits -> "1.2.0.3").
+reactor.version.tag-based=true
+
+# Starting version used for {tag} (and first prepareRelease) when no matching release tags exist yet (e.g. "0.0.0" or "1.0.0").
+reactor.version.initial=0.0.0
+
+# Version template for OSS modules when reactor.version.tag-based is false (tokens: {revision}, {distance}, {commits}, {sha}, {branch}, {jdk}, {module}, {date:<pattern>}).
+reactor.version.format.revision={revision}.{distance}
+
+# Version template for OSS modules when reactor.version.tag-based is true and HEAD sits on an exact matching tag (e.g. "v1.2.0" -> "1.2.0").
+reactor.version.format.tag={tag}
+
+# Version template for OSS modules when reactor.version.tag-based is true and HEAD is not on an exact matching tag (e.g. "{tag}.{distance}" or "{tag}-SNAPSHOT").
+reactor.version.format.untagged={tag}.{distance}
+
+# Version template for internal modules when internal-release is "AUTO" in gradle/release.versions.toml (e.g. "{date:yyyy.MM.dd}" -> "2026.11.25").
+reactor.version.format.internal={date:yyyy.MM.dd}
+
+# Version template applied when reactor.version.qualifier is non-blank, such as inside Git worktree clones (e.g. "1.2.0.3-2611251430").
+reactor.version.format.qualified={base}-{qualifier}
+
+# Require HEAD to sit on an exact matching release tag with a clean Git tree before remote publish (boolean).
+reactor.publish.require-tag=true
+
+# Require remote publish to run strictly from a detached viewFromTag (release-tag) view (boolean; set true for multi-repo release trains).
+reactor.publish.require-release-tag-view=false
+
+# Comma-separated module tasks executed before remote publish / PublishToMavenRepository ("render-docs" runs in --check mode; leave blank to skip).
+reactor.publish.tasks=render-docs
+
+# Verify zero documentation drift via render-docs --check before publicExport copies files (boolean; set false to disable).
+reactor.export.check-docs=true
+
+# Tag label template required by prepareRelease and used by tag-based versioning/publish checks (tokens: {version}, {module}, {jdk}; e.g. "v{version}" -> v1.0.0 or "{module}_jdk{jdk}.{version}" -> text_jdk27.1.0.0).
+reactor.release.tag.format=v{version}
+
+# Comma-separated module tasks executed by prepareRelease before tagging ("render-docs" runs in --check mode; e.g. "render-docs,test,javadoc" or blank to run none).
+reactor.release.prepare.tasks=render-docs,test,javadoc
+
+# Comma-separated root tasks executed by root :prepareRelease before tagging ("render-docs" runs in --check mode; e.g. "render-docs" or blank to run none).
+reactor.release.prepare.tasks.root=render-docs
+
+# Default unit test framework applied to all Java modules: testng, junit (JUnit 5 Platform), or none.
+reactor.test.framework=testng
+
+# Path to the TestNG suite XML inside each module (used when reactor.test.framework=testng).
+reactor.test.suite=src/test/resources/testng.xml
+
+# Execute backport tests using the build JDK instead of the target JDK launcher (boolean).
+reactor.test.use-build-jdk=false
+
+# Maximum duration allowed for a single module test task (e.g. 30s, 5m; blank disables the timeout).
+reactor.test.timeout=5m
+
+# Generate HTML test reports and TestNG default HTML listeners on test runs (boolean; JUnit XML output stays enabled).
+reactor.test.reports=true
+
+# Comma-separated JVM properties/env vars forwarded into forked test JVMs as "sysProp[:ENV_VAR][=default]" (blank disables).
+reactor.test.forward-properties=
+
+# Minimum duplicate token count for PMD copy/paste detection (cpdCheck; positive integer).
+reactor.cpd.min-tokens=15
+
+# Loopback HTTP port used by couplingUi (0 picks a free ephemeral port).
+reactor.coupling.ui.port=8080
+
+# HTTP connect and read timeout for webhook escalation notifications (e.g. 3s, 5000ms).
+reactor.notify.timeout=3s
+
+# Path to named build profiles relative to the build root or absolute.
+reactor.profiles.file=gradle/profiles.properties
+
+# Active build profile enforced on every Gradle command (blank disables guard mode).
+reactor.profile=
+
+# Comma-separated upstream module dependencies resolved from pre-built JARs instead of compiling sources (blank disables).
+reactor.deps.binary=
+
+# Permit worktree-qualified versions when resolving unpinned latest binary dependencies (boolean).
+reactor.deps.binary.allow-worktree-versions=false

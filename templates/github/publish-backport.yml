@@ -1,0 +1,80 @@
+name: Publish backport-JDK artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact module tag to build (<module>_jdk<N>.<version>)
+        required: true
+      targetJdk:
+        description: Backport target JDK (e.g. 21)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish-backport:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the module tag
+        uses: actions/checkout@v4
+        with:
+          path: ${{ github.event.repository.name }}
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+
+      - name: Check out the reactor build logic
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.PARENT_REPOSITORY }}
+          path: parent
+          fetch-depth: 0
+
+      - name: Resolve build JDK from reactor catalog
+        id: reactor-config
+        run: |
+          JAVA_VER="$(awk -F'"' '/^[[:space:]]*java[[:space:]]*=/{print $2; exit}' parent/gradle/libs.versions.toml)"
+          echo "java-version=$JAVA_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Set up the configured build JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ steps.reactor-config.outputs.java-version }}
+          distribution: temurin
+          cache: gradle
+
+      - name: Materialize backport credentials outside the checkout
+        env:
+          BACKPORT_REPO_USERNAME: ${{ secrets.BACKPORT_REPO_USERNAME }}
+          BACKPORT_REPO_PASSWORD: ${{ secrets.BACKPORT_REPO_PASSWORD }}
+        run: |
+          SECRETS_FILE="$RUNNER_TEMP/reactor-secrets.properties"
+          umask 077
+          escape_property() {
+            printf '%s' "$1" | awk '{ gsub(/\\/, "\\\\"); if (NR > 1) printf "\\n"; printf "%s", $0 }'
+          }
+          {
+            printf 'reactor.publish.backport.username=%s\n' "$(escape_property "$BACKPORT_REPO_USERNAME")"
+            printf 'reactor.publish.backport.password=%s\n' "$(escape_property "$BACKPORT_REPO_PASSWORD")"
+          } > "$SECRETS_FILE"
+          chmod 600 "$SECRETS_FILE"
+          echo "REACTOR_SECRETS_FILE=$SECRETS_FILE" >> "$GITHUB_ENV"
+
+      - name: Publish to the private backport repository
+        shell: bash
+        env:
+          BACKPORT_REPOSITORY_URL: ${{ vars.BACKPORT_REPOSITORY_URL }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        working-directory: parent
+        run: |
+          TAG_FORMAT_ARG=()
+          if [[ "$RELEASE_TAG" == *_jdk*.* ]]; then
+            TAG_FORMAT_ARG=(-Preactor.release.tag.format='{module}_jdk{jdk}.{version}')
+          fi
+          ./gradlew ":${{ github.event.repository.name }}:publish" \
+            -PtargetJdk=${{ inputs.targetJdk }} \
+            -Preactor.version.tag-based=true \
+            "${TAG_FORMAT_ARG[@]}" \
+            -Preactor.publish.backport.url="$BACKPORT_REPOSITORY_URL" \
+            -Preactor.secrets.file="$REACTOR_SECRETS_FILE"

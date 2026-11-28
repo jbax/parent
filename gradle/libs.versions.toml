@@ -1,0 +1,110 @@
+# Gradle Version Catalog shared across the parent build and every module in the reactor.
+#
+# In any module's build.gradle.kts, Gradle exposes this file as the type-safe `libs` object
+# (hyphens `-` in TOML aliases become dots `.` in Kotlin/Java DSL):
+#   - [versions]  -> libs.versions.<alias>       (reusable version numbers)
+#   - [libraries] -> libs.<alias>                (individual Maven dependencies)
+#   - [bundles]   -> libs.bundles.<alias>        (groups of libraries added in one line)
+#   - [plugins]   -> alias(libs.plugins.<alias>) (Gradle plugins applied in `plugins { ... }`)
+#
+# Active entries below are the exact toolchain, plugin, and test dependencies required by
+# `build-logic` and the reactor conventions. Commented entries show how to declare your own
+# libraries, BOM-managed dependencies, and multi-library bundles.
+
+[versions]
+# Build JDK version used by `build-logic`, `java-conventions`, and GitHub release workflows.
+java = "27"
+
+# Static analysis, coverage, and packaging tool/plugin versions used by `build-logic`.
+jacoco = "0.8.16"
+# Gradle 9.x documents PMD through 7.24.0; CPD uses this PMD tool version.
+pmd = "7.24.0"
+cpd = "4.0.22"
+spotbugs = "6.4.8"
+shadow = "9.3.1"
+foojay = "1.0.0"
+
+# Test frameworks used by `java-conventions` (testng or junit) and `build-logic` tests.
+testng = "7.10.2"
+junit5 = "5.10.2"
+junit-platform = "1.10.2"
+wiremock = "3.13.2"
+
+# --- Example application library versions (uncomment and adapt for your modules) ---
+# commons-io = "2.16.1"
+# slf4j = "2.1.0-alpha1"
+# logback = "1.5.6"
+# jackson = "3.1.2"
+# jmh = "1.37"
+# spring = "6.1.6"
+
+
+[libraries]
+# Gradle plugins live in [plugins] only: `build-logic/build.gradle.kts` turns each alias into its marker
+# coordinate with `pluginArtifact`, so no `*-gradle-plugin` library entries are needed here.
+
+# Test frameworks wired by `org.jbax.java-conventions` and `build-logic` integration tests.
+testng = { group = "org.testng", name = "testng", version.ref = "testng" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
+wiremock-standalone = { group = "org.wiremock", name = "wiremock-standalone", version.ref = "wiremock" }
+
+# --- Example 1: Single libraries ---
+# Reference in a module's build.gradle.kts as `implementation(libs.commons.io)`.
+# commons-io = { group = "commons-io", name = "commons-io", version.ref = "commons-io" }
+# slf4j-api = { group = "org.slf4j", name = "slf4j-api", version.ref = "slf4j" }
+# slf4j-simple = { group = "org.slf4j", name = "slf4j-simple", version.ref = "slf4j" }
+# logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.ref = "logback" }
+
+# --- Example 2: BOM (Bill of Materials) + versionless managed coordinates ---
+# A BOM pins compatible versions for a whole family of artifacts. Omit `version.ref` on the
+# managed coordinates and import the BOM with `implementation(platform(libs.jackson.bom))`
+# alongside `implementation(libs.jackson.databind)` (or `implementation(libs.bundles.jackson)`).
+# jackson-bom = { group = "tools.jackson", name = "jackson-bom", version.ref = "jackson" }
+# jackson-annotations = { group = "com.fasterxml.jackson.core", name = "jackson-annotations" }
+# jackson-core = { group = "tools.jackson.core", name = "jackson-core" }
+# jackson-databind = { group = "tools.jackson.core", name = "jackson-databind" }
+# jackson-xml = { group = "tools.jackson.dataformat", name = "jackson-dataformat-xml" }
+# jackson-yaml = { group = "tools.jackson.dataformat", name = "jackson-dataformat-yaml" }
+
+# --- Example 3: Library + annotation processor pair ---
+# Use `implementation(libs.jmh.core)` and `annotationProcessor(libs.jmh.generator)`, or combine
+# them in a bundle when both belong on the same configuration.
+# jmh-core = { group = "org.openjdk.jmh", name = "jmh-core", version.ref = "jmh" }
+# jmh-generator = { group = "org.openjdk.jmh", name = "jmh-generator-annprocess", version.ref = "jmh" }
+
+# --- Example 4: Multi-module framework sharing one version ---
+# spring-aop = { group = "org.springframework", name = "spring-aop", version.ref = "spring" }
+# spring-context = { group = "org.springframework", name = "spring-context", version.ref = "spring" }
+# spring-core = { group = "org.springframework", name = "spring-core", version.ref = "spring" }
+# spring-jdbc = { group = "org.springframework", name = "spring-jdbc", version.ref = "spring" }
+# spring-test = { group = "org.springframework", name = "spring-test", version.ref = "spring" }
+
+
+[bundles]
+# Bundles group multiple [libraries] aliases under a single name so a module can write one
+# dependency line such as `implementation(libs.bundles.logback)` instead of listing every jar.
+#
+# Logging stack: API + backend implementation in one line (`implementation(libs.bundles.logback)`):
+# slf4j = ["slf4j-api", "slf4j-simple"]
+# logback = ["slf4j-api", "logback-classic"]
+#
+# BOM-managed JSON/XML/YAML stack (pair with `implementation(platform(libs.jackson.bom))`):
+# jackson = ["jackson-annotations", "jackson-core", "jackson-databind", "jackson-xml", "jackson-yaml"]
+#
+# Benchmark harness bundle (`testImplementation(libs.bundles.jmh)`):
+# jmh = ["jmh-core", "jmh-generator"]
+#
+# Multi-module Spring core bundle (`implementation(libs.bundles.spring)`):
+# spring = ["spring-aop", "spring-context", "spring-core", "spring-jdbc"]
+
+
+[plugins]
+# Plugins for `plugins { alias(libs.plugins.<alias>) }` and the build-logic classpath (`pluginArtifact`).
+foojay = { id = "org.gradle.toolchains.foojay-resolver-convention", version.ref = "foojay" }
+shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
+spotbugs = { id = "com.github.spotbugs", version.ref = "spotbugs" }
+cpd = { id = "org.danilopianini.cpd", version.ref = "cpd" }
+
+# Example plugin with an inline version (no [versions] entry required):
+# bnd = { id = "biz.aQute.bnd.builder", version = "7.1.0" }

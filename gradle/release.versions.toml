@@ -1,0 +1,10 @@
+[versions]
+# Set to "AUTO" for automatic year.month.day versioning of internal modules.
+internal-release = "AUTO"
+# Base revision used by non-tag versioning/dev builds.
+revision = "1.0"
+
+[libraries]
+# Public/inter-module dependencies are declared in libs.versions.toml or as
+# explicit group:artifact:version coordinates. Private module coordinates belong
+# in the consuming private reactor, not in the public parent template.

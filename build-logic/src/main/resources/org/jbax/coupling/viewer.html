@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8"/>
+	<title>Modular Trimming Inspector</title>
+	<script src="coupling_data.js"></script>
+	<style>
+        * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #eceff1; user-select: none; }
+        #app { display: flex; height: 100vh; width: 100vw; }
+
+        /* Left Sidebar: 5 Tabs + Search + Cards */
+        #sidebar { width: 340px; min-width: 260px; max-width: 600px; background: #ffffff; display: flex; flex-direction: column; flex-shrink: 0; }
+        #header { padding: 10px 14px; background: #263238; color: #fff; display: flex; justify-content: space-between; align-items: center; }
+        #header h1 { font-size: 13px; margin: 0; font-weight: 600; }
+        .dot-badge { font-size: 10px; background: #37474f; padding: 2px 6px; border-radius: 4px; color: #b0bec5; font-family: monospace; }
+
+        /* Parameter Controls Bar */
+        #param-bar { padding: 8px 12px; background: #eceff1; border-bottom: 1px solid #cfd8dc; display: flex; gap: 8px; align-items: center; }
+        .param-field { display: flex; flex-direction: column; }
+        .param-field label { font-size: 9px; font-weight: 700; color: #546e7a; text-transform: uppercase; margin-bottom: 2px; }
+        .param-field input { padding: 4px 6px; border: 1px solid #b0bec5; border-radius: 3px; font-size: 11px; outline: none; background: #fff; }
+        .param-field input:focus { border-color: #1976d2; }
+        .btn-run { align-self: flex-end; background: #2e7d32; border: none; color: #fff; padding: 5px 10px; border-radius: 3px; font-size: 11px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 4px; height: 26px; }
+        .btn-run:hover { background: #1b5e20; }
+        .btn-run:disabled { background: #90a4ae; cursor: not-allowed; }
+
+        .tabs { display: grid; grid-template-columns: repeat(5, 1fr); background: #f5f5f5; border-bottom: 1px solid #e0e0e0; }
+        .tab { padding: 8px 2px; font-size: 10px; font-weight: 600; text-align: center; cursor: pointer; color: #546e7a; border-bottom: 2px solid transparent; text-transform: uppercase; letter-spacing: 0.2px; }
+        .tab.active { color: #1976d2; border-bottom-color: #1976d2; background: #fff; }
+
+        #search { padding: 8px 12px; border-bottom: 1px solid #eee; }
+        #search input { width: 100%; padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px; font-size: 12px; outline: none; }
+        #search input:focus { border-color: #1976d2; }
+
+        #list { flex: 1; overflow-y: auto; padding: 8px; }
+        .card { padding: 8px 10px; border: 1px solid #e0e0e0; border-radius: 5px; margin-bottom: 6px; cursor: pointer; background: #fff; }
+        .card:hover { border-color: #90caf9; background: #f0f7ff; }
+        .card.active { border-color: #1976d2; background: #e3f2fd; }
+        .card-title { font-size: 12px; font-weight: 600; color: #263238; display: flex; justify-content: space-between; align-items: center; }
+        .badge { background: #ffebee; color: #c62828; font-size: 10px; padding: 1px 6px; border-radius: 10px; font-weight: 700; }
+        .badge-blue { background: #e3f2fd; color: #1565c0; }
+        .badge-green { background: #e8f5e9; color: #2e7d32; }
+        .badge-gray { background: #eceff1; color: #455a64; }
+        .card-sub { font-size: 11px; color: #78909c; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+        /* Drag splitters */
+        .resizer-h { width: 5px; cursor: col-resize; background: #e0e0e0; transition: background 0.15s; flex-shrink: 0; }
+        .resizer-h:hover, .resizer-h.resizing { background: #1976d2; }
+        .resizer-v { height: 5px; cursor: row-resize; background: #e0e0e0; transition: background 0.15s; flex-shrink: 0; }
+        .resizer-v:hover, .resizer-v.resizing { background: #1976d2; }
+
+        /* Main Workspace */
+        #main { flex: 1; display: flex; flex-direction: column; overflow: hidden; background: #fafafa; }
+        #center-split { flex: 1; display: flex; overflow: hidden; min-height: 150px; }
+
+        /* Canvas Pane */
+        #canvas-pane { flex: 1; display: flex; align-items: center; justify-content: center; position: relative; background: #ffffff; min-width: 200px; overflow: hidden; }
+        #canvas { width: 100%; height: 100%; cursor: grab; }
+        #canvas:active { cursor: grabbing; }
+        #empty-msg { position: absolute; color: #90a4ae; font-size: 13px; pointer-events: none; }
+
+        /* Dedicated Right Details Panel */
+        #right-panel { width: 380px; min-width: 220px; max-width: 600px; background: #ffffff; display: flex; flex-direction: column; flex-shrink: 0; }
+        #right-header { padding: 9px 14px; background: #eceff1; border-bottom: 1px solid #cfd8dc; font-size: 11px; font-weight: 700; color: #37474f; text-transform: uppercase; letter-spacing: 0.5px; display: flex; justify-content: space-between; align-items: center; }
+        .btn-ignore { background: #eceff1; border: 1px solid #b0bec5; color: #37474f; font-size: 10.5px; font-weight: 600; padding: 3px 8px; border-radius: 4px; cursor: pointer; }
+        .btn-ignore:hover { background: #cfd8dc; color: #212121; }
+        #right-content { flex: 1; overflow-y: auto; padding: 14px; font-size: 12px; user-select: text; }
+        .action-tip { background: #fff8e1; border-left: 3px solid #ffb300; padding: 8px 10px; font-size: 11.5px; color: #5d4037; margin-bottom: 12px; border-radius: 0 4px 4px 0; line-height: 1.4; }
+        .section-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #78909c; margin: 10px 0 6px 0; letter-spacing: 0.5px; }
+        ul.code-list { margin: 0; padding: 0; list-style: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+        ul.code-list li { padding: 4px 8px; background: #f5f5f5; border-radius: 4px; margin-bottom: 4px; word-break: break-all; color: #263238; border: 1px solid #eee; }
+
+        /* Bottom Panel: isolated coupling_summary.txt record */
+        #bottom-panel { height: 160px; min-height: 60px; max-height: 500px; background: #ffffff; display: flex; flex-direction: column; flex-shrink: 0; }
+        #bottom-header { padding: 5px 14px; background: #eceff1; border-bottom: 1px solid #cfd8dc; font-size: 10.5px; font-weight: 700; color: #455a64; display: flex; justify-content: space-between; align-items: center; text-transform: uppercase; }
+        #bottom-content { flex: 1; overflow: auto; padding: 8px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #263238; line-height: 1.45; white-space: pre-wrap; background: #fff; user-select: text; }
+	</style>
+</head>
+<body>
+<div id="app">
+	<div id="sidebar">
+		<div id="header">
+			<h1>Module Inspector</h1>
+			<span class="dot-badge" id="dotFileBadge">action1.dot</span>
+		</div>
+
+		<!-- Parameter Update Controls -->
+		<div id="param-bar">
+			<div class="param-field" style="width: 50px;">
+				<label title="Max weak types">Weak &le;</label>
+				<input type="number" id="inpWeakTypes" min="1" max="20" value="3"/>
+			</div>
+			<div class="param-field" style="width: 50px;">
+				<label title="Max consumers">Cons &le;</label>
+				<input type="number" id="inpConsumers" min="1" max="10" value="1"/>
+			</div>
+			<div class="param-field" style="flex: 1;">
+				<label title="Base keyword comma-separated list">Base Keys</label>
+				<input type="text" id="inpKeywords" value="base,common,core,util"/>
+			</div>
+			<button id="btnRun" class="btn-run" onclick="triggerAnalyze()">&#9654; Run</button>
+		</div>
+
+		<!-- 5 Dedicated Tabs -->
+		<div class="tabs">
+			<div class="tab active" id="tab-action1" onclick="switchAction('action1')">1. Weak</div>
+			<div class="tab" id="tab-action2" onclick="switchAction('action2')">2. Trans</div>
+			<div class="tab" id="tab-action3" onclick="switchAction('action3')">3. Unused</div>
+			<div class="tab" id="tab-action4" onclick="switchAction('action4')">4. Excl</div>
+			<div class="tab" id="tab-hierarchy" onclick="switchAction('hierarchy')">5. Tree</div>
+		</div>
+		<div id="search">
+			<input type="text" id="filterInput" placeholder="Filter..." oninput="renderList()"/>
+		</div>
+		<div id="list"></div>
+	</div>
+
+	<div class="resizer-h" id="resizerLeft"></div>
+
+	<div id="main">
+		<div id="center-split">
+			<div id="canvas-pane">
+				<div id="empty-msg">Select an entry on the left to isolate and view</div>
+				<svg id="canvas">
+					<defs>
+						<marker id="arr" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+							<path d="M 0 1 L 10 5 L 0 9 z" fill="#1976d2"/>
+						</marker>
+					</defs>
+					<g id="transformGroup">
+						<g id="edgesLayer"></g>
+						<g id="nodesLayer"></g>
+					</g>
+				</svg>
+			</div>
+
+			<div class="resizer-h" id="resizerRight"></div>
+
+			<div id="right-panel">
+				<div id="right-header">
+					<span>Inspection</span>
+					<button id="btnIgnore" class="btn-ignore" style="display:none;" onclick="ignoreCurrentEdge()">Mark as Resolved</button>
+				</div>
+				<div id="right-content">
+					<div style="color: #90a4ae; text-align: center; margin-top: 40px;">Select an item from the left list.</div>
+				</div>
+			</div>
+		</div>
+
+		<div class="resizer-v" id="resizerBottom"></div>
+
+		<div id="bottom-panel">
+			<div id="bottom-header">
+				<span>coupling_summary.txt (Active Entry Record)</span>
+				<span style="font-size:10px; font-weight:normal; color:#78909c;">Isolated record</span>
+			</div>
+			<div id="bottom-content"><span style="color:#90a4ae;">Select an item above to view its isolated report snippet.</span></div>
+		</div>
+	</div>
+</div>
+
+<script>
+	const COUPLING_BASE_PACKAGE = window.COUPLING_BASE_PACKAGE || '';
+	const shortModule = value => COUPLING_BASE_PACKAGE ? value.replace(COUPLING_BASE_PACKAGE + '.', '') : value;
+	let currentActionKey = 'action1';
+	let activeEdge = null;
+	let activeModule = null;
+
+	let zoomLevel = 1.0;
+	let panX = 0;
+	let panY = 0;
+	let isPanning = false;
+	let startX = 0;
+	let startY = 0;
+
+	function syncParameterInputs() {
+		if (window.COUPLING_DATA && window.COUPLING_DATA.parameters) {
+			const p = window.COUPLING_DATA.parameters;
+			document.getElementById('inpWeakTypes').value = p.max_weak_types;
+			document.getElementById('inpConsumers').value = p.max_consumers;
+			document.getElementById('inpKeywords').value = p.base_keywords;
+		}
+	}
+
+	function switchAction(actionKey) {
+		currentActionKey = actionKey;
+		activeEdge = null;
+		activeModule = null;
+		resetTransform();
+
+		document.querySelectorAll('.tab').forEach(t => {
+			t.classList.toggle('active', t.id === 'tab-' + actionKey);
+		});
+
+		if (actionKey === 'hierarchy') {
+			document.getElementById('dotFileBadge').textContent = 'module_hierarchy.dot';
+			document.getElementById('filterInput').placeholder = "Filter modules...";
+			renderHierarchyList();
+			renderFocusView(null);
+			renderRightPanel(null);
+			renderBottomText('Select a module from the left list to isolate its downward dependency tree.');
+		} else {
+			const actionData = window.COUPLING_DATA ? window.COUPLING_DATA.actions[actionKey] : null;
+			if (!actionData) return;
+			document.getElementById('dotFileBadge').textContent = actionData.dot_file;
+			document.getElementById('filterInput').placeholder = "Filter relationships...";
+			renderList();
+			renderFocusView(null);
+			renderRightPanel(null);
+			renderBottomText('');
+		}
+	}
+
+	function renderList() {
+		const listEl = document.getElementById('list');
+		listEl.innerHTML = '';
+		const actionData = window.COUPLING_DATA ? window.COUPLING_DATA.actions[currentActionKey] : null;
+		if (!actionData) return;
+
+		const q = document.getElementById('filterInput').value.toLowerCase();
+		const edges = actionData.edges.filter(e =>
+			e.from.toLowerCase().includes(q) ||
+			e.to.toLowerCase().includes(q) ||
+			(e.types && e.types.some(t => t.toLowerCase().includes(q)))
+		);
+
+		edges.forEach(e => {
+			const card = document.createElement('div');
+			card.className = 'card' + (activeEdge === e ? ' active' : '');
+			card.onclick = () => {
+				activeEdge = e;
+				renderList();
+				renderFocusView(e);
+				renderRightPanel(e);
+				showIsolatedSnippet(e);
+			};
+
+			const fromShort = shortModule(e.from);
+			const toShort = shortModule(e.to);
+			const typesSummary = (e.types && e.types.length > 0) ? e.types.map(t => t.split('.').pop()).join(', ') : '0 references';
+			const isExcl = currentActionKey === 'action4';
+
+			card.innerHTML = `
+      <div class="card-title">
+        <span>${fromShort} &rarr; ${toShort}</span>
+        <span class="badge ${isExcl ? 'badge-blue' : ''}">${e.count}</span>
+      </div>
+      <div class="card-sub">${typesSummary}</div>
+    `;
+			listEl.appendChild(card);
+		});
+	}
+
+	function renderHierarchyList() {
+		const listEl = document.getElementById('list');
+		listEl.innerHTML = '';
+		if (!window.COUPLING_DATA || !window.COUPLING_DATA.hierarchy) return;
+
+		const q = document.getElementById('filterInput').value.toLowerCase();
+		const modules = window.COUPLING_DATA.hierarchy.modules.filter(m => m.name.toLowerCase().includes(q));
+
+		modules.forEach(m => {
+			const card = document.createElement('div');
+			card.className = 'card' + (activeModule === m.name ? ' active' : '');
+			card.onclick = () => {
+				activeModule = m.name;
+				renderHierarchyList();
+				renderHierarchyTree(m.name);
+				renderHierarchyRightPanel(m.name);
+			};
+
+			const shortName = shortModule(m.name);
+			const badgeClass = m.level === 0 ? 'badge-green' : (m.is_base ? 'badge-blue' : 'badge-gray');
+
+			card.innerHTML = `
+      <div class="card-title">
+        <span>${shortName}</span>
+        <span class="badge ${badgeClass}">Tier ${m.level}</span>
+      </div>
+      <div class="card-sub">${m.direct_deps_count} direct dependencies</div>
+    `;
+			listEl.appendChild(card);
+		});
+	}
+
+	function renderHierarchyTree(rootMod) {
+		const emptyMsg = document.getElementById('empty-msg');
+		const edgesLayer = document.getElementById('edgesLayer');
+		const nodesLayer = document.getElementById('nodesLayer');
+		edgesLayer.innerHTML = '';
+		nodesLayer.innerHTML = '';
+
+		if (!rootMod || !window.COUPLING_DATA.hierarchy) {
+			emptyMsg.style.display = 'block';
+			return;
+		}
+		emptyMsg.style.display = 'none';
+
+		const hData = window.COUPLING_DATA.hierarchy;
+		const transitiveDeps = new Set(hData.transitive_deps[rootMod] || []);
+		const visibleNodes = new Set([rootMod, ...transitiveDeps]);
+
+		// Group visible nodes by architectural level
+		const byLevel = {};
+		visibleNodes.forEach(n => {
+			const lvl = hData.module_levels[n] !== undefined ? hData.module_levels[n] : 0;
+			if (!byLevel[lvl]) byLevel[lvl] = [];
+			byLevel[lvl].push(n);
+		});
+
+		const sortedLevels = Object.keys(byLevel).map(Number).sort((a,b) => a - b);
+		const nodePositions = {};
+		const nodeWidth = 170;
+		const nodeHeight = 40;
+		const colGap = 30;
+		const rowGap = 70;
+
+		// Lay out roots (Tier 0) at the top, increasing downward
+		sortedLevels.forEach((lvl, rowIdx) => {
+			const modsInLvl = byLevel[lvl].sort();
+			const rowWidth = modsInLvl.length * nodeWidth + (modsInLvl.length - 1) * colGap;
+			const startX = - (rowWidth / 2);
+			const y = 60 + (rowIdx * (nodeHeight + rowGap));
+
+			modsInLvl.forEach((mod, colIdx) => {
+				nodePositions[mod] = {
+					x: startX + colIdx * (nodeWidth + colGap),
+					y: y,
+					level: lvl
+				};
+			});
+		});
+
+		// Render Edges between visible nodes (Dependencies point downward or upward)
+		visibleNodes.forEach(src => {
+			const deps = hData.direct_deps[src] || [];
+			deps.forEach(tgt => {
+				if (visibleNodes.has(tgt)) {
+					const pSrc = nodePositions[src];
+					const pTgt = nodePositions[tgt];
+					if (!pSrc || !pTgt) return;
+
+					const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+					const x1 = pSrc.x + nodeWidth / 2;
+					const y1 = pSrc.y;
+					const x2 = pTgt.x + nodeWidth / 2;
+					const y2 = pTgt.y + nodeHeight;
+
+					const midY = (y1 + y2) / 2;
+					path.setAttribute('d', `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
+					path.setAttribute('stroke', '#1e88e5');
+					path.setAttribute('stroke-width', '1.6');
+					path.setAttribute('fill', 'none');
+					path.setAttribute('marker-end', 'url(#arr)');
+					edgesLayer.appendChild(path);
+				}
+			});
+		});
+
+		// Render Nodes
+		visibleNodes.forEach(mod => {
+			const pos = nodePositions[mod];
+			const isRoot = (mod === rootMod);
+			const isTier0 = (pos.level === 0);
+
+			const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+			g.setAttribute('transform', `translate(${pos.x}, ${pos.y})`);
+			g.style.cursor = 'pointer';
+
+			const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+			rect.setAttribute('width', String(nodeWidth));
+			rect.setAttribute('height', String(nodeHeight));
+			rect.setAttribute('rx', '6');
+			rect.setAttribute('fill', isRoot ? '#fff8e1' : (isTier0 ? '#e8f5e9' : '#ffffff'));
+			rect.setAttribute('stroke', isRoot ? '#ffa000' : (isTier0 ? '#4caf50' : '#b0bec5'));
+			rect.setAttribute('stroke-width', isRoot ? '2' : '1.3');
+
+			const sub = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+			sub.setAttribute('x', '10');
+			sub.setAttribute('y', '15');
+			sub.setAttribute('font-size', '8.5');
+			sub.setAttribute('font-weight', '700');
+			sub.setAttribute('fill', isRoot ? '#b26a00' : (isTier0 ? '#2e7d32' : '#78909c'));
+			sub.textContent = isRoot ? `SELECTED MODULE [TIER ${pos.level}]` : (isTier0 ? 'LEAF / ZERO DEPS' : `TIER ${pos.level}`);
+
+			const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+			title.setAttribute('x', '10');
+			title.setAttribute('y', '30');
+			title.setAttribute('font-size', '11');
+			title.setAttribute('font-weight', '600');
+			title.setAttribute('fill', '#263238');
+			title.textContent = shortModule(mod);
+
+			g.appendChild(rect);
+			g.appendChild(sub);
+			g.appendChild(title);
+
+			// Clicking a node inside the tree pivots the focus directly
+			g.onclick = () => {
+				activeModule = mod;
+				renderHierarchyList();
+				renderHierarchyTree(mod);
+				renderHierarchyRightPanel(mod);
+			};
+
+			nodesLayer.appendChild(g);
+		});
+
+		// Center the view on the canvas
+		const svg = document.getElementById('canvas');
+		panX = svg.clientWidth / 2;
+		panY = 40;
+		zoomLevel = 0.9;
+		updateTransform();
+	}
+
+	function renderHierarchyRightPanel(mod) {
+		const rightEl = document.getElementById('right-content');
+		const btnIgnore = document.getElementById('btnIgnore');
+		btnIgnore.style.display = 'none';
+
+		if (!mod || !window.COUPLING_DATA.hierarchy) {
+			rightEl.innerHTML = '<div style="color: #90a4ae; text-align: center; margin-top: 40px;">Select a module to inspect.</div>';
+			return;
+		}
+
+		const hData = window.COUPLING_DATA.hierarchy;
+		const direct = hData.direct_deps[mod] || [];
+		const transitive = hData.transitive_deps[mod] || [];
+		const level = hData.module_levels[mod] || 0;
+		const shortName = shortModule(mod);
+
+		let tip = level === 0
+			? `Root / Leaf Library: <b>${shortName}</b> does not depend on any other module in this project.`
+			: `Tier ${level} Module: Depends on ${direct.length} direct module(s) and ${transitive.length} total transitive dependencies.`;
+
+		let html = `<div class="action-tip">${tip}</div>`;
+		html += `<div class="section-label">Direct Dependencies (${direct.length})</div>`;
+		html += `<ul class="code-list">${direct.map(d => `<li>${shortModule(d)}</li>`).join('') || '<li>None</li>'}</ul>`;
+
+		html += `<div class="section-label">Transitive Dependency Subtree (${transitive.length})</div>`;
+		html += `<ul class="code-list">${transitive.map(t => `<li>${shortModule(t)}</li>`).join('') || '<li>None</li>'}</ul>`;
+
+		rightEl.innerHTML = html;
+
+		renderBottomText(`[MODULE ARCHITECTURE] ${mod}
+Tier: ${level}
+Direct Dependencies (${direct.length}):
+${direct.map(d => "  -> " + d).join('\n')}
+
+Transitive Tree (${transitive.length} modules):
+${transitive.map(t => "  * " + t).join('\n')}`);
+	}
+
+	function renderRightPanel(edge) {
+		const rightEl = document.getElementById('right-content');
+		const btnIgnore = document.getElementById('btnIgnore');
+
+		if (!edge) {
+			rightEl.innerHTML = '<div style="color: #90a4ae; text-align: center; margin-top: 40px;">Select an item from the left list.</div>';
+			btnIgnore.style.display = 'none';
+			return;
+		}
+
+		btnIgnore.style.display = 'block';
+		const fromShort = shortModule(edge.from);
+		const toShort = shortModule(edge.to);
+
+		let tipHtml = '';
+		if (currentActionKey === 'action1') {
+			tipHtml = `Direct Dependency Candidate: <b>${fromShort}</b> directly requires <b>${toShort}</b> for only ${edge.count} type(s). Inlining or copying them eliminates this direct requirement.`;
+		} else if (currentActionKey === 'action2') {
+			tipHtml = `Redundant Transitive: <b>${fromShort}</b> explicitly requires <b>${toShort}</b>, but it is already satisfied transitively by upstream dependencies.`;
+		} else if (currentActionKey === 'action3') {
+			tipHtml = `Unused Dependency: <b>${fromShort}</b> declares a dependency on <b>${toShort}</b>, but has 0 class references. Remove from module-info / build.gradle.`;
+		} else if (currentActionKey === 'action4') {
+			tipHtml = `Exclusivity Candidate: These ${edge.count} classes in <b>${fromShort}</b> are consumed only by <b>${toShort}</b>. Migrate them out of base into <b>${toShort}</b>.`;
+		}
+
+		let html = `<div class="action-tip">${tipHtml}</div>`;
+		const typeList = edge.types || [];
+		html += `<div class="section-label">Referenced Types (${typeList.length})</div>`;
+		html += `<ul class="code-list">${typeList.map(t => `<li>${t}</li>`).join('')}</ul>`;
+
+		if (edge.files && edge.files.length > 0) {
+			html += `<div class="section-label">Used In Files (${edge.files.length})</div>`;
+			html += `<ul class="code-list">${edge.files.map(f => `<li>${f}</li>`).join('')}</ul>`;
+		}
+
+		rightEl.innerHTML = html;
+	}
+
+	function showIsolatedSnippet(edge) {
+		const key = `${currentActionKey}:${edge.from}->${edge.to}`;
+		const snippet = window.COUPLING_DATA && window.COUPLING_DATA.snippets ? window.COUPLING_DATA.snippets[key] : null;
+		renderBottomText(snippet || `[RECORD] ${edge.from} -> ${edge.to} (${edge.count})`);
+	}
+
+	function renderBottomText(text) {
+		const panel = document.getElementById('bottom-content');
+		panel.textContent = text || 'Select an item above to view details.';
+	}
+
+	function renderFocusView(edge) {
+		const emptyMsg = document.getElementById('empty-msg');
+		const edgesLayer = document.getElementById('edgesLayer');
+		const nodesLayer = document.getElementById('nodesLayer');
+		edgesLayer.innerHTML = '';
+		nodesLayer.innerHTML = '';
+
+		if (!edge) {
+			emptyMsg.style.display = 'block';
+			return;
+		}
+		emptyMsg.style.display = 'none';
+
+		const svg = document.getElementById('canvas');
+		const w = svg.clientWidth || 500;
+		const h = svg.clientHeight || 300;
+
+		const nodeWidth = 180;
+		const nodeHeight = 44;
+		const x1 = Math.max(30, w * 0.12);
+		const x2 = Math.min(w - nodeWidth - 30, w * 0.65);
+		const midY = h / 2;
+
+		const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		line.setAttribute('d', `M ${x1 + nodeWidth} ${midY} L ${x2} ${midY}`);
+		line.setAttribute('stroke', '#1976d2');
+		line.setAttribute('stroke-width', '2');
+		line.setAttribute('marker-end', 'url(#arr)');
+		edgesLayer.appendChild(line);
+
+		const midX = (x1 + nodeWidth + x2) / 2;
+		const badgeG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+		badgeG.setAttribute('transform', `translate(${midX - 35}, ${midY - 12})`);
+		badgeG.innerHTML = `
+    <rect width="70" height="24" rx="12" fill="#ffffff" stroke="#1976d2" stroke-width="1.5"/>
+    <text x="35" y="16" font-size="11" font-weight="700" fill="#1976d2" text-anchor="middle">${edge.count}</text>
+  `;
+		edgesLayer.appendChild(badgeG);
+
+		nodesLayer.appendChild(createNodeBox(x1, midY - (nodeHeight / 2), nodeWidth, nodeHeight, edge.from, 'SOURCE'));
+		nodesLayer.appendChild(createNodeBox(x2, midY - (nodeHeight / 2), nodeWidth, nodeHeight, edge.to, 'TARGET'));
+
+		resetTransform();
+	}
+
+	function createNodeBox(x, y, w, h, title, subtitle) {
+		const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+		g.setAttribute('transform', `translate(${x}, ${y})`);
+		g.innerHTML = `
+    <rect width="${w}" height="${h}" rx="6" fill="#ffffff" stroke="#37474f" stroke-width="1.5" filter="drop-shadow(0 2px 4px rgba(0,0,0,0.06))"/>
+    <text x="12" y="16" font-size="9" font-weight="700" fill="#78909c">${subtitle}</text>
+    <text x="12" y="32" font-size="11.5" font-weight="600" fill="#212121">${shortModule(title)}</text>
+  `;
+		return g;
+	}
+
+	// Canvas Pan & Zoom
+	const canvasEl = document.getElementById('canvas');
+	canvasEl.addEventListener('mousedown', (e) => {
+		isPanning = true;
+		startX = e.clientX - panX;
+		startY = e.clientY - panY;
+	});
+
+	window.addEventListener('mousemove', (e) => {
+		if (isPanning) {
+			panX = e.clientX - startX;
+			panY = e.clientY - startY;
+			updateTransform();
+		}
+	});
+
+	window.addEventListener('mouseup', () => { isPanning = false; });
+	canvasEl.addEventListener('wheel', (e) => {
+		e.preventDefault();
+		const delta = e.deltaY > 0 ? 0.9 : 1.1;
+		zoomLevel = Math.max(0.15, Math.min(zoomLevel * delta, 2.5));
+		updateTransform();
+	});
+
+	function updateTransform() {
+		document.getElementById('transformGroup').setAttribute('transform', `translate(${panX}, ${panY}) scale(${zoomLevel})`);
+	}
+
+	function resetTransform() {
+		panX = 0;
+		panY = 0;
+		zoomLevel = 1.0;
+		updateTransform();
+	}
+
+	function initResizers() {
+		const sidebar = document.getElementById('sidebar');
+		const resizerLeft = document.getElementById('resizerLeft');
+		const rightPanel = document.getElementById('right-panel');
+		const resizerRight = document.getElementById('resizerRight');
+		const bottomPanel = document.getElementById('bottom-panel');
+		const resizerBottom = document.getElementById('resizerBottom');
+
+		let isResizing = null;
+
+		resizerLeft.addEventListener('mousedown', (e) => { isResizing = 'left'; resizerLeft.classList.add('resizing'); });
+		resizerRight.addEventListener('mousedown', (e) => { isResizing = 'right'; resizerRight.classList.add('resizing'); });
+		resizerBottom.addEventListener('mousedown', (e) => { isResizing = 'bottom'; resizerBottom.classList.add('resizing'); });
+
+		window.addEventListener('mousemove', (e) => {
+			if (!isResizing) return;
+			if (isResizing === 'left') {
+				sidebar.style.width = Math.max(260, Math.min(e.clientX, 600)) + 'px';
+			} else if (isResizing === 'right') {
+				const newW = window.innerWidth - e.clientX;
+				rightPanel.style.width = Math.max(220, Math.min(newW, 600)) + 'px';
+			} else if (isResizing === 'bottom') {
+				const newH = window.innerHeight - e.clientY;
+				bottomPanel.style.height = Math.max(60, Math.min(newH, 500)) + 'px';
+			}
+			if (activeEdge) renderFocusView(activeEdge);
+		});
+
+		window.addEventListener('mouseup', () => {
+			if (!isResizing) return;
+			document.querySelectorAll('.resizer-h, .resizer-v').forEach(r => r.classList.remove('resizing'));
+			isResizing = null;
+		});
+	}
+
+	function ignoreCurrentEdge() {
+		if (!activeEdge) return;
+		const entry = `${currentActionKey}:${activeEdge.from}->${activeEdge.to}`;
+
+		const payload = {
+			entry: entry,
+			max_weak_types: document.getElementById('inpWeakTypes').value,
+			max_consumers: document.getElementById('inpConsumers').value,
+			base_keywords: document.getElementById('inpKeywords').value
+		};
+
+		fetch('/api/ignore', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		})
+			.then(r => r.json())
+			.then(() => reloadBundle())
+			.catch(() => {
+				alert("Could not update ignore list via API.");
+			});
+	}
+
+	function triggerAnalyze() {
+		const btn = document.getElementById('btnRun');
+		btn.disabled = true;
+		btn.textContent = "Running...";
+
+		const payload = {
+			max_weak_types: document.getElementById('inpWeakTypes').value,
+			max_consumers: document.getElementById('inpConsumers').value,
+			base_keywords: document.getElementById('inpKeywords').value
+		};
+
+		fetch('/api/run', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		})
+			.then(r => r.json())
+			.then(() => reloadBundle())
+			.catch(() => {
+				alert("Runner API only available when launched via './gradlew couplingUi'.");
+				btn.disabled = false;
+				btn.innerHTML = "&#9654; Run";
+			});
+	}
+
+	function reloadBundle() {
+		const btn = document.getElementById('btnRun');
+		const oldScript = document.querySelector('script[src*="coupling_data.js"]');
+		if (oldScript) oldScript.remove();
+
+		const newScript = document.createElement('script');
+		newScript.src = 'coupling_data.js?t=' + Date.now();
+		newScript.onload = () => {
+			btn.disabled = false;
+			btn.innerHTML = "&#9654; Run";
+			syncParameterInputs();
+			switchAction(currentActionKey);
+		};
+		document.head.appendChild(newScript);
+	}
+
+	window.onload = () => {
+		initResizers();
+		syncParameterInputs();
+		if (window.COUPLING_DATA) {
+			switchAction('action1');
+		} else {
+			document.getElementById('list').innerHTML = '<div style="padding:16px; font-size:12px; color:#c62828;">Error: coupling_data.js not loaded. Run ./gradlew analyzeCoupling first.</div>';
+		}
+	};
+</script>
+</body>
+</html>

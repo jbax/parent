@@ -1,0 +1,14 @@
+# Public single-repo profile overrides (copy to gradle/reactor.properties alongside
+# templates/reactor.properties.common copied to gradle/reactor.common.properties).
+
+# Root Gradle project name shown in IDEs and build logs (e.g. acme-csv).
+reactor.name=example-module
+
+# Disable local manifest/changelog recording in standalone public builds (boolean).
+reactor.publish.record-manifest=false
+
+# Allow modules without a TestNG suite XML to pass test configuration in public builds (boolean; used when reactor.test.framework=testng).
+reactor.test.require-suite=false
+
+# Keep sibling multi-project composite discovery disabled in standalone public builds (boolean).
+reactor.nested.builds=false

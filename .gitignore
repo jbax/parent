@@ -1,0 +1,56 @@
+**/target/*
+**/target
+
+# --- OS & System ---
+**/.DS_Store
+**/.DS_STORE
+**/.directory
+Thumbs.db
+
+
+# --- Logs & Test Output ---
+**/test-output/*
+**/.attach*
+**/*.log
+
+# --- Java Binaries ---
+*.class
+*.kotlin_module
+
+# --- IntelliJ ---
+.idea/
+**/*.iml
+**/*.ipr
+**/*.iws
+
+# Eclipse / VSCode
+.classpath
+.project
+.settings/
+.vscode/
+bin/
+
+# --- Maven ---
+**/target/
+**/dependency-reduced-pom.xml
+**/.flattened-pom.xml
+
+# Gradle
+**/build/
+**/.kotlin/
+**/.gradle/
+**/gradle-app.setting
+**/.gradletasknamecache
+out/
+
+# Do not ignore the gradle wrapper
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+
+# Local reactor overrides (never publish)
+gradle/reactor.local.properties
+gradle/profiles.local.properties
+
+# Local credentials must live outside the repository; never commit them.
+*secrets*.properties
+secrets/
