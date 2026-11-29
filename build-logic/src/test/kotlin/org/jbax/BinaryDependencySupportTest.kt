@@ -32,7 +32,7 @@ class BinaryDependencySupportTest {
 		assertFalse(spec.includes("app", setOf("app")))
 	}
 
-	private fun createMultiModuleReactor(name: String): File {
+	private fun createMultiModuleReactor(name: String, withTestArtifacts: Boolean = true): File {
 		val root = File(tempDir, name).apply { mkdirs() }
 		File(root, "gradle/libs.versions.toml").apply {
 			parentFile.mkdirs()
@@ -143,12 +143,12 @@ class BinaryDependencySupportTest {
 		}
 
 		val appDir = File(root, "modules/app").apply { mkdirs() }
+		val appTestArtifacts = if (withTestArtifacts) "\n\ttestImplementation(project(path = \":core\", configuration = \"testArtifacts\"))" else ""
 		File(appDir, "build.gradle.kts").writeText(
 			"""
 			plugins { id("org.jbax.internal-conventions") }
 			dependencies {
-				api(project(":mid"))
-				testImplementation(project(path = ":core", configuration = "testArtifacts"))
+				api(project(":mid"))$appTestArtifacts
 			}
 			""".trimIndent() + "\n"
 		)
@@ -316,5 +316,61 @@ class BinaryDependencySupportTest {
 		assertNull(appTest.task(":core:compileJava"))
 		assertNull(appTest.task(":mid:compileJava"))
 		assertTrue(appTest.output.contains("(mavenLocal)"), appTest.output)
+	}
+
+	@Test
+	fun `dependencyInsight reports source projects, mavenLocal rule substitution, exclusions, and build libs fallback`() {
+		val root = createMultiModuleReactor("bin-dependency-insight", withTestArtifacts = false)
+		val m2 = File(tempDir, "m2-insight").apply { mkdirs() }
+
+		val sourceMid = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "mid").build()
+		assertTrue(sourceMid.output.contains("project ':mid'"), sourceMid.output)
+		assertTrue(sourceMid.output.contains("Variant runtimeElements:"), sourceMid.output)
+		assertFalse(sourceMid.output.contains("(selected by rule)"), sourceMid.output)
+
+		val sourceCore = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "core").build()
+		assertTrue(sourceCore.output.contains("project ':core'"), sourceCore.output)
+		assertTrue(sourceCore.output.contains("\\--- project ':mid'"), sourceCore.output)
+
+		val published = runGradle(root, m2, ":app:publishDepsToMavenLocal").build()
+		assertEquals(TaskOutcome.SUCCESS, published.task(":app:publishDepsToMavenLocal")?.outcome)
+
+		val binaryMid = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "mid", "-Preactor.deps.binary=*").build()
+		assertTrue(binaryMid.output.contains("[binary-dep] :mid -> mid:"), binaryMid.output)
+		assertTrue(binaryMid.output.contains("(mavenLocal)"), binaryMid.output)
+		assertTrue(binaryMid.output.contains("org.example:mid:"), binaryMid.output)
+		assertTrue(binaryMid.output.contains("(selected by rule)"), binaryMid.output)
+		assertTrue(binaryMid.output.contains("project ':mid' -> org.example:mid:"), binaryMid.output)
+		assertTrue(binaryMid.output.contains("[binary-dep] :core -> core:"), binaryMid.output)
+
+		val binaryCore = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "core", "-Preactor.deps.binary=*").build()
+		assertTrue(binaryCore.output.contains("org.example:core:"), binaryCore.output)
+		assertTrue(binaryCore.output.contains("\\--- org.example:mid:"), binaryCore.output)
+		assertTrue(binaryCore.output.contains("(requested project ':mid')"), binaryCore.output)
+		assertFalse(
+			Regex("org\\.example:core:[^\\n]*\\(selected by rule\\)").containsMatchIn(binaryCore.output),
+			"a module reached through another module's published pom has no rule reason: " + binaryCore.output
+		)
+
+		val excludedMid = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "mid", "-Preactor.deps.binary=*,!mid").build()
+		assertTrue(excludedMid.output.contains("project ':mid'"), excludedMid.output)
+		assertFalse(excludedMid.output.contains("(selected by rule)"), excludedMid.output)
+		assertFalse(excludedMid.output.contains("[binary-dep] :mid ->"), excludedMid.output)
+
+		val excludedCore = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "core", "-Preactor.deps.binary=*,!mid").build()
+		assertTrue(excludedCore.output.contains("(selected by rule)"), excludedCore.output)
+		assertTrue(excludedCore.output.contains("project ':core' -> org.example:core:"), excludedCore.output)
+
+		val emptyM2 = File(tempDir, "m2-insight-empty").apply { mkdirs() }
+		runGradle(root, emptyM2, ":core:jar", ":mid:jar").build()
+		val libsFallback = runGradle(root, emptyM2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "mid", "-Preactor.deps.binary=*").build()
+		assertTrue(
+			libsFallback.output.contains("No dependencies matching given input were found in configuration ':app:testRuntimeClasspath'"),
+			libsFallback.output
+		)
+		assertTrue(
+			Regex("\\[binary-dep] :mid -> mid:[^\\n]*build/libs\\)").containsMatchIn(libsFallback.output),
+			libsFallback.output
+		)
 	}
 }

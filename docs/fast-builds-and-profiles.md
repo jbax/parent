@@ -152,6 +152,81 @@ Gradle logs every substituted dependency at the start of the build:
 [binary-dep] :conversions -> conversions:1.0.45 (mavenLocal)
 ```
 
+### Verifying source vs. binary resolution (`dependencyInsight`)
+
+To confirm whether `:text:test` is exercising your local edits or a published jar, run `dependencyInsight` against `testRuntimeClasspath`. The examples below use a reactor where `:text` depends on `:mid`, and `:mid` depends on `:base`.
+
+Without `reactor.deps.binary`, both modules resolve as live project dependencies:
+
+```bash
+./gradlew :text:dependencyInsight --configuration testRuntimeClasspath --dependency mid
+```
+
+```text
+project ':mid'
+  Variant runtimeElements:
+    ...
+
+project ':mid'
+\--- testRuntimeClasspath
+```
+
+A module reached through another module prints the project chain, in this case `:base` behind `:mid`:
+
+```text
+project ':base'
+  Variant runtimeElements:
+    ...
+
+project ':base'
+\--- project ':mid'
+     \--- testRuntimeClasspath
+```
+
+With `-Preactor.deps.binary=*` (after `./gradlew :text:publishDepsToMavenLocal`), gradle substitutes the project dependency with the `mavenLocal()` artifact and logs the jar it picked:
+
+```bash
+./gradlew :text:dependencyInsight --configuration testRuntimeClasspath --dependency mid -Preactor.deps.binary=*
+```
+
+```text
+[binary-dep] :base -> base:1.0.210 (mavenLocal)
+[binary-dep] :mid -> mid:1.0.210 (mavenLocal)
+
+com.example:mid:1.0.210 (selected by rule)
+  Variant runtimeElements:
+    ...
+
+project ':mid' -> com.example:mid:1.0.210
+\--- testRuntimeClasspath
+```
+
+The `(selected by rule)` reason only appears on the edge the rule rewrote. A module reached through another module's published pom is already a plain module dependency, so it prints no selection reason:
+
+```text
+com.example:base:1.0.210
+  Variant runtimeElements:
+    ...
+
+com.example:base:1.0.210
+\--- com.example:mid:1.0.210
+     \--- testRuntimeClasspath (requested project ':mid')
+```
+
+Excluding `:mid` (`-Preactor.deps.binary=*,!mid`) switches it right back to `project ':mid'` while `:base` stays on its `mavenLocal()` jar, and the rule reason returns to the `:base` edge:
+
+```text
+com.example:base:1.0.210 (selected by rule)
+  Variant runtimeElements:
+    ...
+
+project ':base' -> com.example:base:1.0.210
+\--- project ':mid'
+     \--- testRuntimeClasspath
+```
+
+> NOTE: gradle's `dependencyInsight` only tracks project and maven module coordinates. When a module falls back to a local `build/libs/` jar instead of `mavenLocal()`, it is attached as a `FileCollection` (`files(...)`), so `dependencyInsight` prints `No dependencies matching given input were found in configuration ':text:testRuntimeClasspath'` and only the `[binary-dep] :base -> base:1.0.210 (/path/to/modules/base/build/libs)` log line confirms which jar is in use.
+
 ### How two-tier jar resolution works
 
 For each substituted module, [BinaryDependencySupport.kt](../build-logic/src/main/kotlin/org/jbax/BinaryDependencySupport.kt) checks two locations in order:
