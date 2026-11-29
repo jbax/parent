@@ -102,7 +102,7 @@ This README covers setting up a workspace, configuring `parent`, creating two mo
 |---|---|---|
 | [gradle/reactor.properties](gradle/reactor.properties) | Yes | Set your `reactor.name`, `reactor.group`, `reactor.base.package`, `reactor.target.jdk`, `reactor.test.framework` (`testng`, `junit`, or `none`), vendor/developer/SCM metadata, and release tag format (`reactor.release.tag.format`). Or start by copying a profile from `templates/reactor.properties.*`. |
 | [gradle/libs.versions.toml](gradle/libs.versions.toml) | Yes | Set the build JDK (`java`) and add the third-party libraries, bundles, and plugins your projects use|
-| `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides that should not be committed: `reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, or a default `reactor.profile`|
+| `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides that should not be committed: `reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, or a default `reactor.profile`. Both can also live outside the repository: a `reactor.local.properties` in any `reactor.extensions.dir` folder layers over this file, next to an optional `profiles.local.properties` (folders load in the order listed and conflicting values fail the build)|
 | [gradle/profiles.properties](gradle/profiles.properties) | Optional | Custom build profiles you can name to execute only the tasks you want (so you can run `./gradlew :<someproject>:runOnlyThisTestOrDieAfter_5_Seconds`)|
 | [gradle/release.versions.toml](gradle/release.versions.toml) | Optional | Define how you want your version numbers to look |
 | [gradle.properties](gradle.properties) | Optional | Adjust daemon memory (`org.gradle.jvmargs`) or parallel/cache flags. |
@@ -212,7 +212,7 @@ reactor.release.prepare.tasks=render-docs,test,javadoc
 reactor.release.prepare.tasks.root=render-docs
 ```
 
-Every option has comments and examples right inside [gradle/reactor.properties](gradle/reactor.properties). Put machine-local settings like your personal `reactor.views.root` folder or `reactor.secrets.file` path in `gradle/reactor.local.properties` so git ignores them.
+Every option has comments and examples right inside [gradle/reactor.properties](gradle/reactor.properties). Put machine-local settings like your personal `reactor.views.root` folder or `reactor.secrets.file` path in `gradle/reactor.local.properties` so git ignores them, and put a `reactor.local.properties` (plus an optional `profiles.local.properties`) in a `reactor.extensions.dir` folder when you want them to live outside the repository entirely.
 
 The main JDK version, currently java 27 under `java`, and every third-party library or plugin version live in [gradle/libs.versions.toml](gradle/libs.versions.toml). Individual modules just reference `libs.<alias>` from that catalog so you don't have version numbers scattered everywhere. Default version settings for internal modules live in [gradle/release.versions.toml](gradle/release.versions.toml).
 
@@ -333,7 +333,7 @@ The catch with maven is that a multi-module `<modules>` reactor normally pushes 
 | `<parent>` `pom.xml` with shared plugins and compiler config | `plugins { id("org.jbax.internal-conventions") }` plus [gradle/reactor.properties](gradle/reactor.properties) |
 | Aggregator `pom.xml` with `<modules>` | Drop project folders next to `parent/`; gradle discovers them automatically and links them via `project(":core")` |
 | `<dependencyManagement>` / BOM | [gradle/libs.versions.toml](gradle/libs.versions.toml) shared version catalog (`libs.<alias>`) |
-| Maven profiles (`<profiles>` / `-Pprofile`) | Layered `gradle/reactor.common.properties`, `gradle/reactor.properties`, `gradle/reactor.local.properties`, and `-P<key>=<value>` overrides |
+| Maven profiles (`<profiles>` / `-Pprofile`) | Layered `gradle/reactor.common.properties`, `gradle/reactor.properties`, `gradle/reactor.local.properties` plus any `reactor.extensions.dir` folder, and `-P<key>=<value>` overrides |
 | `maven-enforcer-plugin` | Built-in `--release` target JDK checks, `checkReactorHealth`, `auditBuildSystem`, and clean-tree/tag publish checks |
 | `maven-shade-plugin` | `shadeEmbed`, `shadeBundle`, and `postShadeJar` in [shading-conventions.gradle.kts](build-logic/src/main/kotlin/org/jbax/shading-conventions.gradle.kts) |
 | `mvn install` | `./gradlew publishToMavenLocal` (writes standard jars and pom files into `~/.m2/repository`) |

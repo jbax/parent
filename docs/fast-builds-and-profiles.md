@@ -34,7 +34,7 @@ Every build option lives explicitly in [gradle/reactor.properties](../gradle/rea
 ./gradlew couplingUi -Preactor.coupling.ui.port=9090
 ```
 
-For machine-local defaults that git ignores, put overrides in `gradle/reactor.local.properties` (for `reactor.*` properties) or `gradle/profiles.local.properties` (for named profiles).
+For machine-local defaults that git ignores, put overrides in `gradle/reactor.local.properties` (for `reactor.*` properties) or `gradle/profiles.local.properties` (for named profiles). To keep both files out of the repository entirely, place them in a `reactor.extensions.dir` folder (for example the same folder that holds your custom gradle scripts); the reactor reads `reactor.local.properties` from every extension folder and merges `profiles.local.properties` from them as well. Folders load in the order they appear in `reactor.extensions.dir`, and the same property declared in two folders with different values fails the build, so use `-P<key>=<value>` when you need a one-off override.
 
 ### Key inner-loop and runtime properties
 
@@ -52,10 +52,10 @@ For machine-local defaults that git ignores, put overrides in `gradle/reactor.lo
 
 ## Part 3: Named build profiles
 
-Named profiles live in [gradle/profiles.properties](../gradle/profiles.properties) (with optional local overrides in `gradle/profiles.local.properties`) and are wired by [ReactorProfiles.kt](../build-logic/src/main/kotlin/org/jbax/ReactorProfiles.kt). Here is the starter file checked into `parent/`:
+Named profiles live in [gradle/profiles.properties](../gradle/profiles.properties) (with optional local overrides in `gradle/profiles.local.properties` or in any `reactor.extensions.dir` folder) and are wired by [ReactorProfiles.kt](../build-logic/src/main/kotlin/org/jbax/ReactorProfiles.kt). Here is the starter file checked into `parent/`:
 
 ```properties
-# Named reactor execution profiles loaded via reactor.profiles.file (optional local overrides in gradle/profiles.local.properties).
+# Named reactor execution profiles loaded via reactor.profiles.file (optional local overrides in gradle/profiles.local.properties or in any reactor.extensions.dir folder).
 # Each profile <name> registers a shorthand Gradle task (e.g. ./gradlew :module:quickcheck --tests FooTest or ./gradlew deployall)
 # and can also guard arbitrary invocations via -Preactor.profile=<name> or reactor.profile=<name> in gradle/reactor.local.properties.
 # Any profile entry can be overridden from the command line via -P<profile>.<key>=<value> (e.g. -Pquickcheck.timeout=30s).

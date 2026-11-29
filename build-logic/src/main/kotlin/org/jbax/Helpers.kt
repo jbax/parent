@@ -204,10 +204,13 @@ class ReactorConfig(private val values: Map<String, String>) {
 internal val reactorPropertyFileNames = listOf(
 	"gradle/reactor.common.properties",
 	"gradle/reactor.properties",
-	"gradle/reactor.local.properties",
 	ReactorConfig.FILE_GRADLE_PROPS,
 	ReactorConfig.FILE_VIEW_PROPS
 )
+
+/// Machine-local settings files an extension directory may carry next to its `*.gradle.kts` scripts.
+internal val localReactorPropertyFileName = "reactor.local.properties"
+internal val localReactorProfilesFileName = "profiles.local.properties"
 
 /// Property layers a nested build inherits from `../<reactor.build.dir>/gradle` when its own root has no `build-logic`.
 private val inheritedReactorPropertyFileNames = listOf(
@@ -247,8 +250,45 @@ private fun readReactorPropertyFiles(rootDir: File, buildDir: String? = null): M
 	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { baseDir ->
 		inheritedReactorPropertyFileNames.forEach { name -> values.putAll(readPropertiesFile(File(baseDir, name))) }
 	}
-	reactorPropertyFileNames.forEach { name -> values.putAll(readPropertiesFile(File(rootDir, name))) }
+	values.putAll(readPropertiesFile(File(rootDir, "gradle/reactor.common.properties")))
+	values.putAll(readPropertiesFile(File(rootDir, "gradle/reactor.properties")))
+	values.putAll(readPropertiesFile(File(rootDir, "gradle/$localReactorPropertyFileName")))
+	mergeExtensionSettings(extensionLocalSettingsFiles(rootDir, values, localReactorPropertyFileName), values, "reactor")
+	values.putAll(readPropertiesFile(File(rootDir, ReactorConfig.FILE_GRADLE_PROPS)))
+	values.putAll(readPropertiesFile(File(rootDir, ReactorConfig.FILE_VIEW_PROPS)))
 	return values
+}
+
+/// `reactor.extensions.dir` entries resolved against the build root: declaration order, duplicates dropped, paths normalized so log and conflict messages are readable.
+internal fun extensionDirectories(rootDir: File, values: Map<String, String>): List<File> =
+	parseCsvList(values[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty())
+		.map { resolvePath(rootDir, it).canonicalFile }
+		.distinct()
+
+/// Local settings files of `name` inside the configured extension directories, in declaration order.
+internal fun extensionLocalSettingsFiles(rootDir: File, values: Map<String, String>, name: String): List<File> =
+	extensionDirectories(rootDir, values)
+		.filter { it.isDirectory }
+		.map { File(it, name) }
+		.filter { it.isFile }
+
+/// Merges extension settings in declaration order and fails when two folders declare the same key with different values.
+internal fun mergeExtensionSettings(files: List<File>, target: MutableMap<String, String>, label: String) {
+	val declared = LinkedHashMap<String, Pair<String, File>>()
+	files.forEach { file ->
+		readPropertiesFile(file).forEach { (key, value) ->
+			val previous = declared[key]
+			if (previous != null && previous.first.trim() != value.trim()) {
+				throw GradleException(
+					"Conflicting $label property '$key' in reactor.extensions.dir: '${previous.second.path}' " +
+						"sets '${previous.first}' but '${file.path}' sets '$value'. " +
+						"Keep one declaration across extension folders, or pass -P$key=<value> to override it for this run."
+				)
+			}
+			declared[key] = value to file
+			target[key] = value
+		}
+	}
 }
 
 /// Gradle directory of the neighbor reactor, or null when this build carries its own `build-logic`.
