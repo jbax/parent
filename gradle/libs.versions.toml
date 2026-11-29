@@ -1,110 +1,202 @@
-# Gradle Version Catalog shared across the parent build and every module in the reactor.
-#
-# In any module's build.gradle.kts, Gradle exposes this file as the type-safe `libs` object
-# (hyphens `-` in TOML aliases become dots `.` in Kotlin/Java DSL):
-#   - [versions]  -> libs.versions.<alias>       (reusable version numbers)
-#   - [libraries] -> libs.<alias>                (individual Maven dependencies)
-#   - [bundles]   -> libs.bundles.<alias>        (groups of libraries added in one line)
-#   - [plugins]   -> alias(libs.plugins.<alias>) (Gradle plugins applied in `plugins { ... }`)
-#
-# Active entries below are the exact toolchain, plugin, and test dependencies required by
-# `build-logic` and the reactor conventions. Commented entries show how to declare your own
-# libraries, BOM-managed dependencies, and multi-library bundles.
-
 [versions]
-# Build JDK version used by `build-logic`, `java-conventions`, and GitHub release workflows.
 java = "27"
-
-# Static analysis, coverage, and packaging tool/plugin versions used by `build-logic`.
+# Library versions
+antlr = "4.13.2"
+aspectjweaver = "1.9.22"
+autocomplete = "4.0.0"
+batik-shaded = "1.17"
+classgraph = "4.8.184"
+commonmark = "0.32.0"
+commons-codec = "1.17.0"
+commons-collections4 = "4.5.0-M1"
+commons-configuration2 = "2.15.1"
+commons-io = "2.16.1"
+commons-lang3 = "3.14.0"
+commons-net = "3.10.0"
+commons-validator = "1.8.0"
+darklaf = "2.0.3"
+flatlaf = "3.8"
+flexmark-all = "0.64.8"
+fta-core = "15.6.1"
+google-api-client = "2.4.1"
+google-api-services-sheets = "v4-rev20220927-2.0.0"
+google-auth-library-oauth2-http = "1.23.0"
+google-oauth-client-jetty = "1.35.0"
+gson = "2.10.1"
+guava = "33.7.1-jre"
+guava-testlib = "33.7.1-jre"
+hash4j = "0.31.0"
+h2 = "2.2.224"
+hibernate-core = "4.3.7.Final"
+hsqldb = "2.7.2"
+icu4j = "78.3"
+icu4j-localespi = "77.1"
+jackson = "3.1.2"
 jacoco = "0.8.16"
-# Gradle 9.x documents PMD through 7.24.0; CPD uses this PMD tool version.
+jakarta-mail = "2.1.3"
+jakarta-servlet = "6.1.0-M2"
+jakarta-xml-bind = "4.0.2"
+jgit = "7.6.0.202603022253-r"
+diff-utils = "4.18"
+jmh = "1.37"
+langchain4j = "1.19.0"
+log4j-to-slf4j = "2.23.1"
+miglayout = "11.5.2"
+modern-docking-ui = "1.4.9"
+logback = "1.5.6"
+mariadb-java-client = "3.3.3"
+mariaDB4j = "3.1.0"
+mysql-binlog-connector-java = "0.29.2"
+pdfbox = "3.0.2"
+jline = "3.29.0"
+jansi = "2.4.1"
+picocli = "4.7.7"
+poi = "5.2.5"
+re2j = "1.8"
+rsyntaxtextarea = "4.0.2"
+selenium = "4.30.0"
+slf4j = "2.1.0-alpha1"
+snakeyaml = "2.2"
+spotbugs = "6.4.8"
+# Gradle 9.6 documents PMD through 7.24.0; CPD uses the same tool version.
 pmd = "7.24.0"
 cpd = "4.0.22"
-spotbugs = "6.4.8"
-shadow = "9.3.1"
-foojay = "1.0.0"
-
-# Test frameworks used by `java-conventions` (testng or junit) and `build-logic` tests.
+spring = "6.1.6"
+spring-integration-mail = "6.2.4"
+tamboui = "0.7.0"
 testng = "7.10.2"
+junit4 = "4.13.2"
 junit5 = "5.10.2"
 junit-platform = "1.10.2"
+univocity = "2.9.1"
+vineflower = "1.12.0"
+webdrivermanager = "6.0.0"
 wiremock = "3.13.2"
+xml-apis-ext = "1.3.04"
 
-# --- Example application library versions (uncomment and adapt for your modules) ---
-# commons-io = "2.16.1"
-# slf4j = "2.1.0-alpha1"
-# logback = "1.5.6"
-# jackson = "3.1.2"
-# jmh = "1.37"
-# spring = "6.1.6"
+# Gradle plugin versions
+bnd = "7.1.0"
+foojay = "1.0.0"
+shadow = "9.3.1"
 
 
 [libraries]
-# Gradle plugins live in [plugins] only: `build-logic/build.gradle.kts` turns each alias into its marker
-# coordinate with `pluginArtifact`, so no `*-gradle-plugin` library entries are needed here.
-
-# Test frameworks wired by `org.jbax.java-conventions` and `build-logic` integration tests.
+antlr = { group = "org.antlr", name = "antlr4", version.ref = "antlr" }
+aspectjweaver = { group = "org.aspectj", name = "aspectjweaver", version.ref = "aspectjweaver" }
+autocomplete = { group = "com.fifesoft", name = "autocomplete", version.ref = "autocomplete" }
+classgraph = { group = "io.github.classgraph", name = "classgraph", version.ref = "classgraph" }
+commonmark = { group = "org.commonmark", name = "commonmark", version.ref = "commonmark" }
+commonmark-ext-gfm-tables = { group = "org.commonmark", name = "commonmark-ext-gfm-tables", version.ref = "commonmark" }
+commonmark-ext-autolink = { group = "org.commonmark", name = "commonmark-ext-autolink", version.ref = "commonmark" }
+commons-codec = { group = "commons-codec", name = "commons-codec", version.ref = "commons-codec" }
+commons-collections4 = { group = "org.apache.commons", name = "commons-collections4", version.ref = "commons-collections4" }
+commons-configuration2 = { group = "org.apache.commons", name = "commons-configuration2", version.ref = "commons-configuration2" }
+commons-io = { group = "commons-io", name = "commons-io", version.ref = "commons-io" }
+commons-lang3 = { group = "org.apache.commons", name = "commons-lang3", version.ref = "commons-lang3" }
+commons-net = { group = "commons-net", name = "commons-net", version.ref = "commons-net" }
+commons-validator = { group = "commons-validator", name = "commons-validator", version.ref = "commons-validator" }
+darklaf-core = { group = "com.github.weisj", name = "darklaf-core", version.ref = "darklaf" }
+darklaf-theme = { group = "com.github.weisj", name = "darklaf-theme", version.ref = "darklaf" }
+flatlaf = { group = "com.formdev", name = "flatlaf", version.ref = "flatlaf" }
+flatlaf-extras = { group = "com.formdev", name = "flatlaf-extras", version.ref = "flatlaf" }
+flatlaf-intellij-themes = { group = "com.formdev", name = "flatlaf-intellij-themes", version.ref = "flatlaf" }
+flexmark-all = { group = "com.vladsch.flexmark", name = "flexmark-all", version.ref = "flexmark-all" }
+fta-core = { group = "com.cobber.fta", name = "fta-core", version.ref = "fta-core" }
+google-api-client = { group = "com.google.api-client", name = "google-api-client", version.ref = "google-api-client" }
+google-api-services-sheets = { group = "com.google.apis", name = "google-api-services-sheets", version.ref = "google-api-services-sheets" }
+google-auth-library-oauth2-http = { group = "com.google.auth", name = "google-auth-library-oauth2-http", version.ref = "google-auth-library-oauth2-http" }
+google-oauth-client-jetty = { group = "com.google.oauth-client", name = "google-oauth-client-jetty", version.ref = "google-oauth-client-jetty" }
+gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
+guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
+guava-testlib = { group = "com.google.guava", name = "guava-testlib", version.ref = "guava-testlib" }
+hash4j = { group = "com.dynatrace.hash4j", name = "hash4j", version.ref = "hash4j" }
+h2 = { group = "com.h2database", name = "h2", version.ref = "h2" }
+hibernate-core = { group = "org.hibernate", name = "hibernate-core", version.ref = "hibernate-core" }
+hsqldb = { group = "org.hsqldb", name = "hsqldb", version.ref = "hsqldb" }
+icu4j = { group = "com.ibm.icu", name = "icu4j", version.ref = "icu4j" }
+icu4j-charset = { group = "com.ibm.icu", name = "icu4j-charset", version.ref = "icu4j" }
+icu4j-localespi = { group = "com.ibm.icu", name = "icu4j-localespi", version.ref = "icu4j-localespi" }
+jackson-bom = { group = "tools.jackson", name = "jackson-bom", version.ref = "jackson" }
+jackson-annotations = { group = "com.fasterxml.jackson.core", name = "jackson-annotations" }  # Annotations intentionally remain under the 2.x group ID
+jackson-core = { group = "tools.jackson.core", name = "jackson-core" }
+jackson-databind = { group = "tools.jackson.core", name = "jackson-databind" }
+jackson-xml = { group = "tools.jackson.dataformat", name = "jackson-dataformat-xml" }
+jackson-yaml = { group = "tools.jackson.dataformat", name = "jackson-dataformat-yaml" }
+jakarta-mail-api = { group = "jakarta.mail", name = "jakarta.mail-api", version.ref = "jakarta-mail" }
+jakarta-xml-bind-api = { group = "jakarta.xml.bind", name = "jakarta.xml.bind-api", version.ref = "jakarta-xml-bind" }
+jgit = { group = "org.eclipse.jgit", name = "org.eclipse.jgit", version.ref = "jgit" }
+diff-utils = { group = "io.github.java-diff-utils", name = "java-diff-utils", version.ref = "diff-utils" }
+jmh-core = { group = "org.openjdk.jmh", name = "jmh-core", version.ref = "jmh" }
+jmh-generator = { group = "org.openjdk.jmh", name = "jmh-generator-annprocess", version.ref = "jmh" }
+jmh-generator-reflection = { group = "org.openjdk.jmh", name = "jmh-generator-reflection", version.ref = "jmh" }
+langchain4j-bom = { group = "dev.langchain4j", name = "langchain4j-bom", version.ref = "langchain4j" }
+langchain4j = { group = "dev.langchain4j", name = "langchain4j" }
+langchain4j-anthropic = { group = "dev.langchain4j", name = "langchain4j-anthropic" }
+langchain4j-google-ai-gemini = { group = "dev.langchain4j", name = "langchain4j-google-ai-gemini" }
+langchain4j-mistral-ai = { group = "dev.langchain4j", name = "langchain4j-mistral-ai" }
+langchain4j-ollama = { group = "dev.langchain4j", name = "langchain4j-ollama" }
+langchain4j-open-ai = { group = "dev.langchain4j", name = "langchain4j-open-ai" }
+langchain4j-skills = { group = "dev.langchain4j", name = "langchain4j-skills" }
+logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.ref = "logback" }
+mariadb-java-client = { group = "org.mariadb.jdbc", name = "mariadb-java-client", version.ref = "mariadb-java-client" }
+miglayout-swing = { group = "com.miglayout", name = "miglayout-swing", version.ref = "miglayout" }
+modern-docking-ui = { group = "io.github.andrewauclair", name = "modern-docking-ui", version.ref = "modern-docking-ui" }
+mariaDB4j = { group = "ch.vorburger.mariaDB4j", name = "mariaDB4j", version.ref = "mariaDB4j" }
+mysql-binlog-connector-java = { group = "com.zendesk", name = "mysql-binlog-connector-java", version.ref = "mysql-binlog-connector-java" }
+pdfbox = { group = "org.apache.pdfbox", name = "pdfbox", version.ref = "pdfbox" }
+jline = { group = "org.jline", name = "jline", version.ref = "jline" }
+jansi = { group = "org.fusesource.jansi", name = "jansi", version.ref = "jansi" }
+picocli = { group = "info.picocli", name = "picocli", version.ref = "picocli" }
+picocli-shell-jline3 = { group = "info.picocli", name = "picocli-shell-jline3", version.ref = "picocli" }
+poi = { group = "org.apache.poi", name = "poi", version.ref = "poi" }
+poi-ooxml = { group = "org.apache.poi", name = "poi-ooxml", version.ref = "poi" }
+re2j = { group = "com.google.re2j", name = "re2j", version.ref = "re2j" }
+rsyntaxtextarea = { group = "com.fifesoft", name = "rsyntaxtextarea", version.ref = "rsyntaxtextarea" }
+selenium-java = { group = "org.seleniumhq.selenium", name = "selenium-java", version.ref = "selenium" }
+slf4j-api = { group = "org.slf4j", name = "slf4j-api", version.ref = "slf4j" }
+slf4j-simple = { group = "org.slf4j", name = "slf4j-simple", version.ref = "slf4j" }
+jcl-over-slf4j = { group = "org.slf4j", name = "jcl-over-slf4j", version.ref = "slf4j" }
+snakeyaml = { group = "org.yaml", name = "snakeyaml", version.ref = "snakeyaml" }
+spring-aop = { group = "org.springframework", name = "spring-aop", version.ref = "spring" }
+spring-context = { group = "org.springframework", name = "spring-context", version.ref = "spring" }
+spring-core = { group = "org.springframework", name = "spring-core", version.ref = "spring" }
+spring-integration-mail = { group = "org.springframework.integration", name = "spring-integration-mail", version.ref = "spring-integration-mail" }
+spring-jdbc = { group = "org.springframework", name = "spring-jdbc", version.ref = "spring" }
+spring-test = { group = "org.springframework", name = "spring-test", version.ref = "spring" }
+tamboui-core = { group = "dev.tamboui", name = "tamboui-core", version.ref = "tamboui" }
+tamboui-css = { group = "dev.tamboui", name = "tamboui-css", version.ref = "tamboui" }
+tamboui-jline3-backend = { group = "dev.tamboui", name = "tamboui-jline3-backend", version.ref = "tamboui" }
+tamboui-markdown = { group = "dev.tamboui", name = "tamboui-markdown", version.ref = "tamboui" }
+tamboui-picocli = { group = "dev.tamboui", name = "tamboui-picocli", version.ref = "tamboui" }
+tamboui-toolkit = { group = "dev.tamboui", name = "tamboui-toolkit", version.ref = "tamboui" }
+tamboui-toolkit-markdown = { group = "dev.tamboui", name = "tamboui-toolkit-markdown", version.ref = "tamboui" }
+tamboui-tui = { group = "dev.tamboui", name = "tamboui-tui", version.ref = "tamboui" }
+tamboui-widgets = { group = "dev.tamboui", name = "tamboui-widgets", version.ref = "tamboui" }
 testng = { group = "org.testng", name = "testng", version.ref = "testng" }
+junit4 = { module = "junit:junit", version.ref = "junit4" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
+junit-vintage-engine = { module = "org.junit.vintage:junit-vintage-engine", version.ref = "junit5" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
+univocity-parsers = { group = "com.univocity", name = "univocity-parsers", version.ref = "univocity" }
+vineflower = { group = "org.vineflower", name = "vineflower", version.ref = "vineflower" }
+webdrivermanager = { group = "io.github.bonigarcia", name = "webdrivermanager", version.ref = "webdrivermanager" }
 wiremock-standalone = { group = "org.wiremock", name = "wiremock-standalone", version.ref = "wiremock" }
-
-# --- Example 1: Single libraries ---
-# Reference in a module's build.gradle.kts as `implementation(libs.commons.io)`.
-# commons-io = { group = "commons-io", name = "commons-io", version.ref = "commons-io" }
-# slf4j-api = { group = "org.slf4j", name = "slf4j-api", version.ref = "slf4j" }
-# slf4j-simple = { group = "org.slf4j", name = "slf4j-simple", version.ref = "slf4j" }
-# logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.ref = "logback" }
-
-# --- Example 2: BOM (Bill of Materials) + versionless managed coordinates ---
-# A BOM pins compatible versions for a whole family of artifacts. Omit `version.ref` on the
-# managed coordinates and import the BOM with `implementation(platform(libs.jackson.bom))`
-# alongside `implementation(libs.jackson.databind)` (or `implementation(libs.bundles.jackson)`).
-# jackson-bom = { group = "tools.jackson", name = "jackson-bom", version.ref = "jackson" }
-# jackson-annotations = { group = "com.fasterxml.jackson.core", name = "jackson-annotations" }
-# jackson-core = { group = "tools.jackson.core", name = "jackson-core" }
-# jackson-databind = { group = "tools.jackson.core", name = "jackson-databind" }
-# jackson-xml = { group = "tools.jackson.dataformat", name = "jackson-dataformat-xml" }
-# jackson-yaml = { group = "tools.jackson.dataformat", name = "jackson-dataformat-yaml" }
-
-# --- Example 3: Library + annotation processor pair ---
-# Use `implementation(libs.jmh.core)` and `annotationProcessor(libs.jmh.generator)`, or combine
-# them in a bundle when both belong on the same configuration.
-# jmh-core = { group = "org.openjdk.jmh", name = "jmh-core", version.ref = "jmh" }
-# jmh-generator = { group = "org.openjdk.jmh", name = "jmh-generator-annprocess", version.ref = "jmh" }
-
-# --- Example 4: Multi-module framework sharing one version ---
-# spring-aop = { group = "org.springframework", name = "spring-aop", version.ref = "spring" }
-# spring-context = { group = "org.springframework", name = "spring-context", version.ref = "spring" }
-# spring-core = { group = "org.springframework", name = "spring-core", version.ref = "spring" }
-# spring-jdbc = { group = "org.springframework", name = "spring-jdbc", version.ref = "spring" }
-# spring-test = { group = "org.springframework", name = "spring-test", version.ref = "spring" }
-
+xml-apis-ext = { group = "xml-apis", name = "xml-apis-ext", version.ref = "xml-apis-ext" }
 
 [bundles]
-# Bundles group multiple [libraries] aliases under a single name so a module can write one
-# dependency line such as `implementation(libs.bundles.logback)` instead of listing every jar.
-#
-# Logging stack: API + backend implementation in one line (`implementation(libs.bundles.logback)`):
-# slf4j = ["slf4j-api", "slf4j-simple"]
-# logback = ["slf4j-api", "logback-classic"]
-#
-# BOM-managed JSON/XML/YAML stack (pair with `implementation(platform(libs.jackson.bom))`):
-# jackson = ["jackson-annotations", "jackson-core", "jackson-databind", "jackson-xml", "jackson-yaml"]
-#
-# Benchmark harness bundle (`testImplementation(libs.bundles.jmh)`):
-# jmh = ["jmh-core", "jmh-generator"]
-#
-# Multi-module Spring core bundle (`implementation(libs.bundles.spring)`):
-# spring = ["spring-aop", "spring-context", "spring-core", "spring-jdbc"]
-
-
+icu4j=["icu4j", "icu4j-charset", "icu4j-localespi"]
+jackson = ["jackson-annotations", "jackson-core", "jackson-databind", "jackson-xml", "jackson-yaml"]
+jmh = ["jmh-core", "jmh-generator"]
+langchain4j = ["langchain4j", "langchain4j-anthropic", "langchain4j-google-ai-gemini", "langchain4j-mistral-ai", "langchain4j-ollama", "langchain4j-open-ai", "langchain4j-skills"]
+slf4j = ["slf4j-api", "slf4j-simple"]
+swing = ["flatlaf", "flatlaf-extras", "miglayout-swing", "commonmark", "commonmark-ext-gfm-tables", "commonmark-ext-autolink", "rsyntaxtextarea", "diff-utils"]
+logback = ["slf4j-api", "logback-classic"]
+spring = ["spring-aop", "spring-context", "spring-core", "spring-integration-mail", "spring-jdbc"]
+terminal = ["jline", "picocli-shell-jline3", "jansi"]
+tamboui = ["tamboui-css", "tamboui-toolkit", "tamboui-jline3-backend", "tamboui-picocli", "tamboui-markdown", "tamboui-toolkit-markdown"]
 [plugins]
-# Plugins for `plugins { alias(libs.plugins.<alias>) }` and the build-logic classpath (`pluginArtifact`).
+bnd = { id = "biz.aQute.bnd.builder", version.ref = "bnd" }
 foojay = { id = "org.gradle.toolchains.foojay-resolver-convention", version.ref = "foojay" }
 shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
 spotbugs = { id = "com.github.spotbugs", version.ref = "spotbugs" }
 cpd = { id = "org.danilopianini.cpd", version.ref = "cpd" }
-
-# Example plugin with an inline version (no [versions] entry required):
-# bnd = { id = "biz.aQute.bnd.builder", version = "7.1.0" }

@@ -34,7 +34,7 @@ Every build option lives explicitly in @@LINK(gradle/reactor.properties), @@LINK
 ./gradlew couplingUi -Preactor.coupling.ui.port=9090
 ```
 
-For machine-local defaults that git ignores, put overrides in `gradle/reactor.local.properties` (for `reactor.*` properties) or `gradle/profiles.local.properties` (for named profiles).
+For machine-local defaults that git ignores, put overrides in `gradle/reactor.local.properties` (for `reactor.*` properties) or `gradle/profiles.local.properties` (for named profiles). To keep both files out of the repository entirely, place them in a `reactor.extensions.dir` folder (for example the same folder that holds your custom gradle scripts); the reactor reads `reactor.local.properties` from every extension folder and merges `profiles.local.properties` from them as well. Folders load in the order they appear in `reactor.extensions.dir`, and the same property declared in two folders with different values fails the build, so use `-P<key>=<value>` when you need a one-off override.
 
 ### Key inner-loop and runtime properties
 
@@ -52,7 +52,7 @@ For machine-local defaults that git ignores, put overrides in `gradle/reactor.lo
 
 ## Part 3: Named build profiles
 
-Named profiles live in @@LINK(gradle/profiles.properties) (with optional local overrides in `gradle/profiles.local.properties`) and are wired by @@LINK(ReactorProfiles.kt). Here is the starter file checked into `parent/`:
+Named profiles live in @@LINK(gradle/profiles.properties) (with optional local overrides in `gradle/profiles.local.properties` or in any `reactor.extensions.dir` folder) and are wired by @@LINK(ReactorProfiles.kt). Here is the starter file checked into `parent/`:
 
 @@INCLUDE_CONTENT(gradle/profiles.properties)
 

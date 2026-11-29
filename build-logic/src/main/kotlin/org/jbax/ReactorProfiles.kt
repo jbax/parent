@@ -96,20 +96,26 @@ internal fun globToRegex(glob: String): Regex {
 	return Regex(sb.toString())
 }
 
-/// Resolves the configured profiles file and optional `.local.properties` sibling overlay.
+/// Resolves the configured profiles file, its sibling local overlay, and any `profiles.local.properties`
+/// carried by `reactor.extensions.dir` folders (in declaration order, so later folders win).
 internal fun resolveProfilesFiles(rootDir: File, configValues: Map<String, String>): List<File> {
 	val configured = configValues[ReactorConfig.KEY_PROFILES_FILE]?.trim()
 		?.takeIf { it.isNotEmpty() } ?: ReactorConfig.DEFAULT_PROFILES_FILE
 	val mainFile = resolvePath(rootDir, configured)
-	val localFile = if (mainFile.name.endsWith(".properties")) {
-		File(mainFile.parentFile, mainFile.name.removeSuffix(".properties") + ".local.properties")
-	} else {
-		File(mainFile.parentFile, mainFile.name + ".local")
-	}
-	return listOf(mainFile, localFile).filter { it.isFile }
+	val files = listOf(mainFile, siblingLocalProfilesFile(mainFile)) +
+		extensionLocalSettingsFiles(rootDir, configValues, localReactorProfilesFileName)
+	return files.filter { it.isFile }
 }
 
-/// Loads all profiles from `profiles.properties` (plus local sibling & `-D`/`-P` overrides).
+/// Sibling overlay next to the configured profiles file (`profiles.properties` -> `profiles.local.properties`).
+private fun siblingLocalProfilesFile(mainFile: File): File = if (mainFile.name.endsWith(".properties")) {
+	File(mainFile.parentFile, mainFile.name.removeSuffix(".properties") + ".local.properties")
+} else {
+	File(mainFile.parentFile, mainFile.name + ".local")
+}
+
+/// Loads all profiles from `profiles.properties` (plus local overlays and `-D`/`-P` overrides). Profile entries
+/// coming from `reactor.extensions.dir` folders merge in declaration order and fail when two folders disagree.
 internal fun loadReactorProfiles(
 	rootDir: File,
 	configValues: Map<String, String>,
@@ -118,9 +124,27 @@ internal fun loadReactorProfiles(
 	val files = resolveProfilesFiles(rootDir, configValues)
 	if (files.isEmpty()) return emptyMap()
 
+	val extensionFiles = extensionLocalSettingsFiles(rootDir, configValues, localReactorProfilesFileName)
+		.map { it.canonicalFile }
+		.toSet()
+	val extensionDeclared = LinkedHashMap<String, Pair<String, File>>()
 	val rawEntries = LinkedHashMap<String, String>()
 	files.forEach { file ->
-		readPropertiesFile(file).forEach { (k, v) -> rawEntries[k] = stripInlineComment(v) }
+		readPropertiesFile(file).forEach { (k, v) ->
+			val stripped = stripInlineComment(v)
+			if (file.canonicalFile in extensionFiles) {
+				val previous = extensionDeclared[k]
+				if (previous != null && previous.first.trim() != stripped.trim()) {
+					throw GradleException(
+						"Conflicting profile property '$k' in reactor.extensions.dir: '${previous.second.path}' " +
+							"sets '${previous.first}' but '${file.path}' sets '$stripped'. " +
+							"Keep one declaration across extension folders, or pass -P$k=<value> to override it for this run."
+					)
+				}
+				extensionDeclared[k] = stripped to file
+			}
+			rawEntries[k] = stripped
+		}
 	}
 	val declaredProfileNames = rawEntries.keys.mapNotNull { key ->
 		val dot = key.indexOf('.')
