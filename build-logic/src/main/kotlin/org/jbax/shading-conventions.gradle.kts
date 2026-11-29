@@ -69,6 +69,7 @@ afterEvaluate {
 		val shadeTargets = listOfNotNull(project.extraString("agentClass"), project.extraString("mainClass"))
 		val depsDir = layout.buildDirectory.dir("deps")
 		val relocationPrefix = project.extraString("relocationPrefix") ?: projectPathNamespace
+		inputs.property("relocationTarget", "$reactorBasePackage.$relocationPrefix")
 		doFirst {
 			shadeTargets.forEach { className ->
 				val path = className.replace(".", "/") + ".java"
@@ -77,9 +78,7 @@ afterEvaluate {
 				}
 			}
 
-			inputs.property("relocationTarget", "$reactorBasePackage.$relocationPrefix")
-
-		val libsToShade = mutableSetOf<String>()
+			val libsToShade = mutableSetOf<String>()
 			depsDir.get().asFile.listFiles()?.filter { it.extension == "jar" }?.forEach { depFile ->
 				val commonPrefix = findCommonPackagePrefix(packagesInJar(depFile))
 				if (commonPrefix.isNotEmpty() && !commonPrefix.startsWith(reactorBasePackage)) {
