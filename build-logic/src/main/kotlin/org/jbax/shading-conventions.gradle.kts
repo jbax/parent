@@ -77,7 +77,9 @@ afterEvaluate {
 				}
 			}
 
-			val libsToShade = mutableSetOf<String>()
+			inputs.property("relocationTarget", "$reactorBasePackage.$relocationPrefix")
+
+		val libsToShade = mutableSetOf<String>()
 			depsDir.get().asFile.listFiles()?.filter { it.extension == "jar" }?.forEach { depFile ->
 				val commonPrefix = findCommonPackagePrefix(packagesInJar(depFile))
 				if (commonPrefix.isNotEmpty() && !commonPrefix.startsWith(reactorBasePackage)) {
@@ -124,6 +126,10 @@ afterEvaluate {
 		group = "build"
 		description = "Relocates shadeEmbed jars into $shadedBase.*"
 		configurations = emptyList()
+		inputs.property(
+			"relocations",
+			specs.joinToString(";") { spec -> spec.relocations.joinToString(",") { "${it.first}->${it.second}" } }
+		)
 		specs.forEach { spec ->
 			from(zipTree(spec.jar))
 			spec.relocations.forEach { (from, to) -> relocate(from, to) }
