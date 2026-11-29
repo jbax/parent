@@ -184,7 +184,7 @@ Reference an image from the current module or any other module in the reactor:
 @@EMBED(other-module:docs/assets/diagram.png, System Diagram)
 ```
 
-`render-docs` verifies the source asset exists, copies it into `<module>/docs/resources/` (namespaced by module name for cross-module assets so filenames never collide), and emits a verified relative markdown image link.
+`render-docs` verifies the asset exists and produces a relative link that points straight at that file, so every image lives in exactly one folder and nothing is duplicated.
 
 ### Live properties and module version (`@@PROPERTY` and `[version]`)
 

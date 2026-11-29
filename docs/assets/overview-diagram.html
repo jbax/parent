@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8"/>
+	<title>gradle-parent visual overview</title>
+	<style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: #010409;
+            color: #e6edf3;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 16px;
+        }
+        body.capture {
+            padding: 0;
+            background: #0d1117;
+            display: block;
+            min-height: 0;
+            overflow: hidden;
+        }
+        #stage-wrap { width: 960px; height: 520px; }
+        svg { display: block; width: 960px; height: 520px; }
+        .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+        .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+        #controls {
+            margin-top: 12px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            align-items: center;
+            font-size: 12px;
+            color: #8b949e;
+        }
+        body.capture #controls { display: none; }
+        #controls button {
+            background: #21262d;
+            color: #e6edf3;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 5px 9px;
+            cursor: pointer;
+            font-size: 11.5px;
+        }
+        #controls button:hover { background: #30363d; }
+	</style>
+</head>
+<body>
+<div id="stage-wrap">
+	<svg id="diagram" viewBox="0 0 960 520" xmlns="http://www.w3.org/2000/svg">
+		<defs>
+			<marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#58a6ff"/>
+			</marker>
+			<marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e3b341"/>
+			</marker>
+			<marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#bc8cff"/>
+			</marker>
+			<marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#3fb950"/>
+			</marker>
+			<marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#484f58"/>
+			</marker>
+			<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+				<stop offset="0%" stop-color="#0d1117"/>
+				<stop offset="100%" stop-color="#111822"/>
+			</linearGradient>
+		</defs>
+
+		<!-- Background Card -->
+		<rect x="0.5" y="0.5" width="959" height="519" rx="14" fill="url(#bg)" stroke="#30363d"/>
+
+		<!-- Top Header: One Headline + One Command Pill -->
+		<g id="header">
+			<text id="headline" x="28" y="42" class="sans" font-size="18" font-weight="700" fill="#f0f6fc"></text>
+			<rect x="520" y="18" width="412" height="34" rx="8" fill="#161b22" stroke="#30363d"/>
+			<text id="cmd-prompt" x="536" y="40" class="mono" font-size="12" font-weight="700" fill="#3fb950">$</text>
+			<text id="cmd-text" x="550" y="40" class="mono" font-size="11.5" fill="#e6edf3"></text>
+			<line x1="24" y1="68" x2="936" y2="68" stroke="#21262d" stroke-width="1"/>
+		</g>
+
+		<!-- ========== BEATS 1 & 2: SCATTERED MODULES -> DROP parent/ -> REACTOR ========== -->
+		<g id="stage-12" opacity="1">
+			<!-- Reactor container (fades in during Beat 2) -->
+			<g id="s2-reactor-frame" opacity="0">
+				<rect x="268" y="88" width="664" height="384" rx="12" fill="#0f1520" stroke="#388bfd" stroke-dasharray="6 4"/>
+				<text x="288" y="114" class="sans" font-size="12.5" font-weight="700" fill="#79c0ff">Single live Gradle reactor (auto-discovered)</text>
+			</g>
+
+			<!-- Dependency edges inside reactor (fade in during Beat 2) -->
+			<g id="s2-edges" opacity="0">
+				<path d="M 406 278 C 430 278, 430 202, 452 202" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<path d="M 406 278 C 430 278, 430 354, 452 354" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<path d="M 566 202 C 588 202, 588 162, 610 162" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<path d="M 566 202 C 588 202, 588 278, 610 278" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<path d="M 566 354 C 588 354, 588 394, 610 394" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<path d="M 724 162 L 770 162" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<path d="M 724 162 C 748 162, 748 278, 770 278" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<path d="M 724 278 L 770 278" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<path d="M 724 394 L 770 394" fill="none" stroke="#388bfd" stroke-width="2" marker-end="url(#arr-blue)"/>
+			</g>
+
+			<!-- parent/ card (drops in from left during Beat 2) -->
+			<g id="s2-parent" opacity="0" transform="translate(-80, 0)">
+				<rect x="28" y="88" width="204" height="384" rx="12" fill="#131c2b" stroke="#58a6ff" stroke-width="2"/>
+				<text x="130" y="126" class="mono" font-size="18" font-weight="700" text-anchor="middle" fill="#58a6ff">parent/</text>
+				<text x="130" y="146" class="sans" font-size="11.5" text-anchor="middle" fill="#8b949e">Dropped next to repos</text>
+
+				<rect x="46" y="176" width="168" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="130" y="203" class="mono" font-size="11.5" text-anchor="middle" fill="#f0f6fc">libs.versions.toml</text>
+
+				<rect x="46" y="236" width="168" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="130" y="263" class="mono" font-size="11.5" text-anchor="middle" fill="#f0f6fc">reactor.properties</text>
+
+				<rect x="46" y="296" width="168" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="130" y="323" class="mono" font-size="11.5" text-anchor="middle" fill="#f0f6fc">build-logic/</text>
+
+				<rect x="46" y="370" width="168" height="72" rx="8" fill="#1f6feb" fill-opacity="0.16" stroke="#388bfd"/>
+				<text x="130" y="400" class="sans" font-size="12" font-weight="700" text-anchor="middle" fill="#79c0ff">1 shared config</text>
+				<text x="130" y="421" class="sans" font-size="11" text-anchor="middle" fill="#8b949e">No duplicate scripts</text>
+
+				<!-- Feed arrows -->
+				<line x1="232" y1="220" x2="264" y2="220" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<line x1="232" y1="280" x2="264" y2="280" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<line x1="232" y1="340" x2="264" y2="340" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr-blue)"/>
+			</g>
+
+			<!-- 9 animated module cards injected by JS -->
+			<g id="s12-modules"></g>
+		</g>
+
+		<!-- ========== BEAT 3: CREATE FOCUSED VIEWS ========== -->
+		<g id="stage-3" opacity="0">
+			<!-- Left: Large reactor dimmed -->
+			<rect x="28" y="92" width="424" height="376" rx="12" fill="#11161f" stroke="#30363d"/>
+			<text x="48" y="120" class="sans" font-size="13" font-weight="700" fill="#8b949e">Full Reactor (100+ repos)</text>
+			<g id="s3-mini-grid"></g>
+
+			<!-- Arrow -->
+			<line x1="460" y1="280" x2="520" y2="280" stroke="#58a6ff" stroke-width="3" marker-end="url(#arr-blue)"/>
+			<text x="490" y="266" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#79c0ff">slice</text>
+
+			<!-- Right: Two focused views -->
+			<g id="s3-view-a">
+				<rect x="530" y="106" width="402" height="156" rx="12" fill="#131c2b" stroke="#58a6ff" stroke-width="1.8"/>
+				<text x="550" y="134" class="mono" font-size="13.5" font-weight="700" fill="#79c0ff">View: text</text>
+				<text x="912" y="134" class="sans" font-size="11" text-anchor="end" fill="#8b949e">3 repos loaded</text>
+
+				<g transform="translate(550, 158)">
+					<rect width="98" height="52" rx="8" fill="#161b22" stroke="#58a6ff"/>
+					<text x="49" y="31" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">base</text>
+				</g>
+				<line x1="648" y1="184" x2="678" y2="184" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<g transform="translate(682, 158)">
+					<rect width="98" height="52" rx="8" fill="#161b22" stroke="#58a6ff"/>
+					<text x="49" y="31" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">io</text>
+				</g>
+				<line x1="780" y1="184" x2="810" y2="184" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr-blue)"/>
+				<g transform="translate(814, 158)">
+					<rect width="98" height="52" rx="8" fill="#1f6feb" fill-opacity="0.28" stroke="#58a6ff" stroke-width="1.8"/>
+					<text x="49" y="31" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">text</text>
+				</g>
+				<text x="731" y="242" class="sans" font-size="11" text-anchor="middle" fill="#8b949e">Points directly at real folders - fast IDE indexing</text>
+			</g>
+
+			<g id="s3-view-b">
+				<rect x="530" y="290" width="402" height="156" rx="12" fill="#181326" stroke="#a371f7" stroke-width="1.8"/>
+				<text x="550" y="318" class="mono" font-size="13.5" font-weight="700" fill="#d2a8ff">View: http</text>
+				<text x="912" y="318" class="sans" font-size="11" text-anchor="end" fill="#8b949e">3 repos loaded</text>
+
+				<g transform="translate(550, 342)">
+					<rect width="98" height="52" rx="8" fill="#161b22" stroke="#a371f7"/>
+					<text x="49" y="31" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">base</text>
+				</g>
+				<line x1="648" y1="368" x2="678" y2="368" stroke="#a371f7" stroke-width="2" marker-end="url(#arr-purple)"/>
+				<g transform="translate(682, 342)">
+					<rect width="98" height="52" rx="8" fill="#161b22" stroke="#a371f7"/>
+					<text x="49" y="31" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">net</text>
+				</g>
+				<line x1="780" y1="368" x2="810" y2="368" stroke="#a371f7" stroke-width="2" marker-end="url(#arr-purple)"/>
+				<g transform="translate(814, 342)">
+					<rect width="98" height="52" rx="8" fill="#8957e5" fill-opacity="0.28" stroke="#a371f7" stroke-width="1.8"/>
+					<text x="49" y="31" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">http</text>
+				</g>
+				<text x="731" y="426" class="sans" font-size="11" text-anchor="middle" fill="#8b949e">Create as many focused slices as you need</text>
+			</g>
+		</g>
+
+		<!-- ========== BEAT 4: PARALLEL CLONES WITH AUTO-BRANCHES ========== -->
+		<g id="stage-4" opacity="0">
+			<!-- Left: Main workspace untouched -->
+			<rect x="28" y="92" width="212" height="376" rx="12" fill="#0f1812" stroke="#2ea043"/>
+			<text x="134" y="122" class="sans" font-size="13.5" font-weight="700" text-anchor="middle" fill="#56d364">Main Repos</text>
+			<text x="134" y="140" class="mono" font-size="11" text-anchor="middle" fill="#8b949e">branch: main</text>
+
+			<g transform="translate(48, 160)">
+				<rect width="172" height="38" rx="7" fill="#161b22" stroke="#2ea043"/>
+				<text x="14" y="24" class="mono" font-size="12" fill="#f0f6fc">base</text>
+				<text x="158" y="24" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+			</g>
+			<g transform="translate(48, 208)">
+				<rect width="172" height="38" rx="7" fill="#161b22" stroke="#2ea043"/>
+				<text x="14" y="24" class="mono" font-size="12" fill="#f0f6fc">io</text>
+				<text x="158" y="24" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+			</g>
+			<g transform="translate(48, 256)">
+				<rect width="172" height="38" rx="7" fill="#161b22" stroke="#2ea043"/>
+				<text x="14" y="24" class="mono" font-size="12" fill="#f0f6fc">text</text>
+				<text x="158" y="24" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+			</g>
+			<g transform="translate(48, 304)">
+				<rect width="172" height="38" rx="7" fill="#161b22" stroke="#2ea043"/>
+				<text x="14" y="24" class="mono" font-size="12" fill="#f0f6fc">net</text>
+				<text x="158" y="24" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+			</g>
+			<g transform="translate(48, 352)">
+				<rect width="172" height="38" rx="7" fill="#161b22" stroke="#2ea043"/>
+				<text x="14" y="24" class="mono" font-size="12" fill="#f0f6fc">http</text>
+				<text x="158" y="24" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+			</g>
+			<rect x="48" y="410" width="172" height="36" rx="8" fill="#238636" fill-opacity="0.18" stroke="#2ea043"/>
+			<text x="134" y="432" class="sans" font-size="11.5" font-weight="600" text-anchor="middle" fill="#56d364">Untouched on main</text>
+
+			<!-- Fork arrows -->
+			<path d="M 240 248 C 280 248, 276 180, 316 180" fill="none" stroke="#e3b341" stroke-width="2.5" marker-end="url(#arr-amber)"/>
+			<path d="M 240 312 C 280 312, 276 380, 316 380" fill="none" stroke="#bc8cff" stroke-width="2.5" marker-end="url(#arr-purple)"/>
+			<rect x="246" y="268" width="66" height="22" rx="6" fill="#161b22" stroke="#30363d"/>
+			<text x="279" y="283" class="mono" font-size="9.5" text-anchor="middle" fill="#e6edf3">worktree</text>
+
+			<!-- Clone A (top) -->
+			<g id="s4-clone-a">
+				<rect x="322" y="92" width="610" height="176" rx="12" fill="#19140c" stroke="#d29922" stroke-width="1.8"/>
+				<text x="342" y="122" class="sans" font-size="14" font-weight="700" fill="#f0f6fc">Clone A (feat-a)</text>
+				<rect x="692" y="104" width="220" height="24" rx="12" fill="#9e6a03" fill-opacity="0.3" stroke="#d29922"/>
+				<text x="802" y="120" class="mono" font-size="10.5" font-weight="600" text-anchor="middle" fill="#e3b341">branch: view/...-feat-a</text>
+
+				<!-- 3 auto-branched modules -->
+				<g transform="translate(342, 146)">
+					<rect width="180" height="96" rx="9" fill="#161b22" stroke="#d29922"/>
+					<text x="14" y="26" class="mono" font-size="13.5" font-weight="700" fill="#f0f6fc">base</text>
+					<text x="14" y="47" class="mono" font-size="10" fill="#e3b341">view/...-feat-a</text>
+					<rect id="s4-a-base-bg" x="14" y="60" width="152" height="24" rx="6" fill="#21262d" stroke="#30363d"/>
+					<text id="s4-a-base-txt" x="90" y="76" class="mono" font-size="10.5" text-anchor="middle" fill="#8b949e">clean</text>
+				</g>
+				<g transform="translate(537, 146)">
+					<rect width="180" height="96" rx="9" fill="#161b22" stroke="#30363d"/>
+					<text x="14" y="26" class="mono" font-size="13.5" font-weight="700" fill="#f0f6fc">io</text>
+					<text x="14" y="47" class="mono" font-size="10" fill="#e3b341">view/...-feat-a</text>
+					<rect x="14" y="60" width="152" height="24" rx="6" fill="#21262d" stroke="#30363d"/>
+					<text x="90" y="76" class="mono" font-size="10.5" text-anchor="middle" fill="#6e7681">untouched</text>
+				</g>
+				<g transform="translate(732, 146)">
+					<rect width="180" height="96" rx="9" fill="#161b22" stroke="#d29922"/>
+					<text x="14" y="26" class="mono" font-size="13.5" font-weight="700" fill="#f0f6fc">text</text>
+					<text x="14" y="47" class="mono" font-size="10" fill="#e3b341">view/...-feat-a</text>
+					<rect id="s4-a-text-bg" x="14" y="60" width="152" height="24" rx="6" fill="#21262d" stroke="#30363d"/>
+					<text id="s4-a-text-txt" x="90" y="76" class="mono" font-size="10.5" text-anchor="middle" fill="#8b949e">clean</text>
+				</g>
+			</g>
+
+			<!-- Clone B (bottom) -->
+			<g id="s4-clone-b">
+				<rect x="322" y="292" width="610" height="176" rx="12" fill="#171224" stroke="#a371f7" stroke-width="1.8"/>
+				<text x="342" y="322" class="sans" font-size="14" font-weight="700" fill="#f0f6fc">Clone B (feat-b) - in parallel</text>
+				<rect x="692" y="304" width="220" height="24" rx="12" fill="#8957e5" fill-opacity="0.3" stroke="#a371f7"/>
+				<text x="802" y="320" class="mono" font-size="10.5" font-weight="600" text-anchor="middle" fill="#d2a8ff">branch: view/...-feat-b</text>
+
+				<g transform="translate(342, 346)">
+					<rect width="180" height="96" rx="9" fill="#161b22" stroke="#30363d"/>
+					<text x="14" y="26" class="mono" font-size="13.5" font-weight="700" fill="#f0f6fc">base</text>
+					<text x="14" y="47" class="mono" font-size="10" fill="#d2a8ff">view/...-feat-b</text>
+					<rect x="14" y="60" width="152" height="24" rx="6" fill="#21262d" stroke="#30363d"/>
+					<text x="90" y="76" class="mono" font-size="10.5" text-anchor="middle" fill="#6e7681">untouched</text>
+				</g>
+				<g transform="translate(537, 346)">
+					<rect width="180" height="96" rx="9" fill="#161b22" stroke="#a371f7"/>
+					<text x="14" y="26" class="mono" font-size="13.5" font-weight="700" fill="#f0f6fc">net</text>
+					<text x="14" y="47" class="mono" font-size="10" fill="#d2a8ff">view/...-feat-b</text>
+					<rect id="s4-b-net-bg" x="14" y="60" width="152" height="24" rx="6" fill="#21262d" stroke="#30363d"/>
+					<text id="s4-b-net-txt" x="90" y="76" class="mono" font-size="10.5" text-anchor="middle" fill="#8b949e">clean</text>
+				</g>
+				<g transform="translate(732, 346)">
+					<rect width="180" height="96" rx="9" fill="#161b22" stroke="#a371f7"/>
+					<text x="14" y="26" class="mono" font-size="13.5" font-weight="700" fill="#f0f6fc">http</text>
+					<text x="14" y="47" class="mono" font-size="10" fill="#d2a8ff">view/...-feat-b</text>
+					<rect id="s4-b-http-bg" x="14" y="60" width="152" height="24" rx="6" fill="#21262d" stroke="#30363d"/>
+					<text id="s4-b-http-txt" x="90" y="76" class="mono" font-size="10.5" text-anchor="middle" fill="#8b949e">clean</text>
+				</g>
+			</g>
+		</g>
+
+		<!-- ========== BEAT 5: MERGE ALL CLONES BACK TO MAIN ========== -->
+		<g id="stage-5" opacity="0">
+			<!-- Left: Clones ready -->
+			<g transform="translate(28, 102)">
+				<rect width="318" height="162" rx="12" fill="#19140c" stroke="#d29922"/>
+				<text x="18" y="30" class="sans" font-size="13.5" font-weight="700" fill="#e3b341">Clone A (feat-a)</text>
+				<rect id="s5-chk-a" x="218" y="13" width="84" height="24" rx="12" fill="#238636" fill-opacity="0.25" stroke="#3fb950" opacity="0.25"/>
+				<text x="260" y="29" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#56d364">verified</text>
+				<rect x="18" y="50" width="282" height="42" rx="7" fill="#161b22" stroke="#d29922"/>
+				<text x="32" y="76" class="mono" font-size="12" fill="#f0f6fc">base (+1 commit)</text>
+				<rect x="18" y="102" width="282" height="42" rx="7" fill="#161b22" stroke="#d29922"/>
+				<text x="32" y="128" class="mono" font-size="12" fill="#f0f6fc">text (+2 commits)</text>
+			</g>
+
+			<g transform="translate(28, 294)">
+				<rect width="318" height="162" rx="12" fill="#171224" stroke="#a371f7"/>
+				<text x="18" y="30" class="sans" font-size="13.5" font-weight="700" fill="#d2a8ff">Clone B (feat-b)</text>
+				<rect id="s5-chk-b" x="218" y="13" width="84" height="24" rx="12" fill="#238636" fill-opacity="0.25" stroke="#3fb950" opacity="0.25"/>
+				<text x="260" y="29" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#56d364">verified</text>
+				<rect x="18" y="50" width="282" height="42" rx="7" fill="#161b22" stroke="#a371f7"/>
+				<text x="32" y="76" class="mono" font-size="12" fill="#f0f6fc">net (+1 commit)</text>
+				<rect x="18" y="102" width="282" height="42" rx="7" fill="#161b22" stroke="#a371f7"/>
+				<text x="32" y="128" class="mono" font-size="12" fill="#f0f6fc">http (+1 commit)</text>
+			</g>
+
+			<!-- Merge arrows -->
+			<path id="s5-arr-a" d="M 346 183 C 420 183, 440 230, 520 230" fill="none" stroke="#3fb950" stroke-width="3" stroke-dasharray="200" stroke-dashoffset="200" marker-end="url(#arr-green)"/>
+			<path id="s5-arr-b" d="M 346 375 C 420 375, 440 330, 520 330" fill="none" stroke="#3fb950" stroke-width="3" stroke-dasharray="200" stroke-dashoffset="200" marker-end="url(#arr-green)"/>
+			<rect x="374" y="264" width="124" height="32" rx="16" fill="#161b22" stroke="#3fb950"/>
+			<text x="436" y="284" class="sans" font-size="11.5" font-weight="700" text-anchor="middle" fill="#56d364">Atomic merge</text>
+
+			<!-- Right: Main repos updated -->
+			<rect x="528" y="102" width="404" height="354" rx="12" fill="#0f1812" stroke="#2ea043" stroke-width="1.8"/>
+			<text x="548" y="132" class="sans" font-size="14" font-weight="700" fill="#56d364">Main Workspace (main)</text>
+
+			<g id="s5-m-base" transform="translate(548, 150)">
+				<rect width="364" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="27" class="mono" font-size="13" font-weight="700" fill="#f0f6fc">base</text>
+				<text class="st mono" x="348" y="27" font-size="11" text-anchor="end" fill="#8b949e">pending</text>
+			</g>
+			<g id="s5-m-text" transform="translate(548, 204)">
+				<rect width="364" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="27" class="mono" font-size="13" font-weight="700" fill="#f0f6fc">text</text>
+				<text class="st mono" x="348" y="27" font-size="11" text-anchor="end" fill="#8b949e">pending</text>
+			</g>
+			<g id="s5-m-net" transform="translate(548, 258)">
+				<rect width="364" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="27" class="mono" font-size="13" font-weight="700" fill="#f0f6fc">net</text>
+				<text class="st mono" x="348" y="27" font-size="11" text-anchor="end" fill="#8b949e">pending</text>
+			</g>
+			<g id="s5-m-http" transform="translate(548, 312)">
+				<rect width="364" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="27" class="mono" font-size="13" font-weight="700" fill="#f0f6fc">http</text>
+				<text class="st mono" x="348" y="27" font-size="11" text-anchor="end" fill="#8b949e">pending</text>
+			</g>
+			<g transform="translate(548, 366)" opacity="0.5">
+				<rect width="364" height="36" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="23" class="mono" font-size="12" fill="#8b949e">io</text>
+				<text x="348" y="23" class="mono" font-size="10.5" text-anchor="end" fill="#6e7681">0 commits (skipped)</text>
+			</g>
+			<text x="730" y="438" class="sans" font-size="11.5" text-anchor="middle" fill="#8b949e">Pre-flight conflict check - zero half-merged repos</text>
+		</g>
+
+		<!-- ========== BEAT 6: SLOW SOURCE COMPILE vs BINARY JAR DEPS ========== -->
+		<g id="stage-6" opacity="0">
+			<!-- Top lane: Slow full chain -->
+			<rect x="28" y="94" width="904" height="172" rx="12" fill="#171212" stroke="#6e3630"/>
+			<text x="48" y="124" class="sans" font-size="14" font-weight="700" fill="#ffa198">Without binary deps: compiles every upstream module</text>
+			<text id="s6-slow-time" x="910" y="124" class="mono" font-size="15" font-weight="700" text-anchor="end" fill="#f85149">0.0s</text>
+
+			<!-- 5 source boxes -->
+			<g id="s6-slow-0" transform="translate(48, 154)">
+				<rect width="144" height="72" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="72" y="30" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">base</text>
+				<text class="sub mono" x="72" y="52" font-size="10.5" text-anchor="middle" fill="#8b949e">waiting</text>
+			</g>
+			<line x1="192" y1="190" x2="218" y2="190" stroke="#484f58" stroke-width="2" marker-end="url(#arr-gray)"/>
+			<g id="s6-slow-1" transform="translate(224, 154)">
+				<rect width="144" height="72" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="72" y="30" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">io</text>
+				<text class="sub mono" x="72" y="52" font-size="10.5" text-anchor="middle" fill="#8b949e">waiting</text>
+			</g>
+			<line x1="368" y1="190" x2="394" y2="190" stroke="#484f58" stroke-width="2" marker-end="url(#arr-gray)"/>
+			<g id="s6-slow-2" transform="translate(400, 154)">
+				<rect width="144" height="72" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="72" y="30" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">text</text>
+				<text class="sub mono" x="72" y="52" font-size="10.5" text-anchor="middle" fill="#8b949e">waiting</text>
+			</g>
+			<line x1="544" y1="190" x2="570" y2="190" stroke="#484f58" stroke-width="2" marker-end="url(#arr-gray)"/>
+			<g id="s6-slow-3" transform="translate(576, 154)">
+				<rect width="144" height="72" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="72" y="30" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">csv</text>
+				<text class="sub mono" x="72" y="52" font-size="10.5" text-anchor="middle" fill="#8b949e">waiting</text>
+			</g>
+			<line x1="720" y1="190" x2="746" y2="190" stroke="#484f58" stroke-width="2" marker-end="url(#arr-gray)"/>
+			<g id="s6-slow-4" transform="translate(752, 154)">
+				<rect width="158" height="72" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="79" y="30" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">:app:test</text>
+				<text class="sub mono" x="79" y="52" font-size="10.5" text-anchor="middle" fill="#8b949e">waiting</text>
+			</g>
+
+			<!-- Bottom lane: Binary JAR substitution -->
+			<rect x="28" y="290" width="904" height="176" rx="12" fill="#0f1a15" stroke="#2ea043"/>
+			<text x="48" y="320" class="sans" font-size="14" font-weight="700" fill="#56d364">With -Preactor.deps.binary=*: upstream swapped for JARs</text>
+			<text id="s6-fast-time" x="910" y="320" class="mono" font-size="15" font-weight="700" text-anchor="end" fill="#56d364">0.0s</text>
+
+			<!-- 4 cached JAR pills -->
+			<g id="s6-jar-0" transform="translate(48, 366)">
+				<rect width="144" height="66" rx="10" fill="#161b22" stroke="#388bfd" stroke-dasharray="4 3"/>
+				<text x="72" y="28" class="mono" font-size="12.5" font-weight="700" text-anchor="middle" fill="#79c0ff">base.jar</text>
+				<text x="72" y="48" class="sans" font-size="10.5" text-anchor="middle" fill="#8b949e">cached (no compile)</text>
+			</g>
+			<g id="s6-jar-1" transform="translate(224, 366)">
+				<rect width="144" height="66" rx="10" fill="#161b22" stroke="#388bfd" stroke-dasharray="4 3"/>
+				<text x="72" y="28" class="mono" font-size="12.5" font-weight="700" text-anchor="middle" fill="#79c0ff">io.jar</text>
+				<text x="72" y="48" class="sans" font-size="10.5" text-anchor="middle" fill="#8b949e">cached (no compile)</text>
+			</g>
+			<g id="s6-jar-2" transform="translate(400, 366)">
+				<rect width="144" height="66" rx="10" fill="#161b22" stroke="#388bfd" stroke-dasharray="4 3"/>
+				<text x="72" y="28" class="mono" font-size="12.5" font-weight="700" text-anchor="middle" fill="#79c0ff">text.jar</text>
+				<text x="72" y="48" class="sans" font-size="10.5" text-anchor="middle" fill="#8b949e">cached (no compile)</text>
+			</g>
+			<g id="s6-jar-3" transform="translate(576, 366)">
+				<rect width="144" height="66" rx="10" fill="#161b22" stroke="#388bfd" stroke-dasharray="4 3"/>
+				<text x="72" y="28" class="mono" font-size="12.5" font-weight="700" text-anchor="middle" fill="#79c0ff">csv.jar</text>
+				<text x="72" y="48" class="sans" font-size="10.5" text-anchor="middle" fill="#8b949e">cached (no compile)</text>
+			</g>
+
+			<!-- Skip arc jumping straight to :app:test -->
+			<path id="s6-skip-arc" d="M 120 364 Q 440 322 746 392" fill="none" stroke="#3fb950" stroke-width="3" stroke-dasharray="660" stroke-dashoffset="660" marker-end="url(#arr-green)"/>
+
+			<!-- Fast app target -->
+			<g id="s6-fast-app" transform="translate(752, 362)">
+				<rect width="158" height="72" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="79" y="30" class="mono" font-size="13" font-weight="700" text-anchor="middle" fill="#f0f6fc">:app:test</text>
+				<text class="sub mono" x="79" y="52" font-size="10.5" text-anchor="middle" fill="#8b949e">waiting</text>
+			</g>
+		</g>
+
+		<!-- ========== BEAT 7: QUICKCHECK PROFILE -> INSTANT RESPONSE ========== -->
+		<g id="stage-7" opacity="0">
+			<!-- Left: Blocked heavy tasks -->
+			<rect x="28" y="102" width="280" height="356" rx="12" fill="#161113" stroke="#6e3630"/>
+			<text x="48" y="132" class="sans" font-size="13.5" font-weight="700" fill="#ffa198">Blocked by quickcheck</text>
+
+			<g transform="translate(48, 156)">
+				<rect width="240" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="31" class="mono" font-size="13" fill="#8b949e">javadoc</text>
+				<text x="224" y="31" class="mono" font-size="10.5" text-anchor="end" fill="#f85149">blocked</text>
+				<line x1="14" y1="26" x2="88" y2="26" stroke="#f85149" stroke-width="2"/>
+			</g>
+			<g transform="translate(48, 224)">
+				<rect width="240" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="31" class="mono" font-size="13" fill="#8b949e">jacoco coverage</text>
+				<text x="224" y="31" class="mono" font-size="10.5" text-anchor="end" fill="#f85149">off</text>
+				<line x1="14" y1="26" x2="144" y2="26" stroke="#f85149" stroke-width="2"/>
+			</g>
+			<g transform="translate(48, 292)">
+				<rect width="240" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="31" class="mono" font-size="13" fill="#8b949e">spotbugs / cpd</text>
+				<text x="224" y="31" class="mono" font-size="10.5" text-anchor="end" fill="#f85149">blocked</text>
+				<line x1="14" y1="26" x2="138" y2="26" stroke="#f85149" stroke-width="2"/>
+			</g>
+			<g transform="translate(48, 360)">
+				<rect width="240" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="31" class="mono" font-size="13" fill="#8b949e">shadowJar / dist</text>
+				<text x="224" y="31" class="mono" font-size="10.5" text-anchor="end" fill="#f85149">blocked</text>
+				<line x1="14" y1="26" x2="148" y2="26" stroke="#f85149" stroke-width="2"/>
+			</g>
+
+			<!-- Center: Fast minimal execution -->
+			<rect x="336" y="102" width="302" height="356" rx="12" fill="#0f161c" stroke="#388bfd"/>
+			<text x="356" y="132" class="sans" font-size="13.5" font-weight="700" fill="#79c0ff">Runs only what matters</text>
+
+			<g id="s7-step1" transform="translate(356, 162)">
+				<rect width="262" height="66" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="28" class="mono" font-size="12.5" font-weight="700" fill="#f0f6fc">1. Upstream JARs</text>
+				<text x="16" y="48" class="sans" font-size="11" fill="#8b949e">Loaded from cache (0 ms compile)</text>
+			</g>
+			<line x1="487" y1="228" x2="487" y2="254" stroke="#3fb950" stroke-width="2" marker-end="url(#arr-green)"/>
+			<g id="s7-step2" transform="translate(356, 260)">
+				<rect width="262" height="66" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="28" class="mono" font-size="12.5" font-weight="700" fill="#f0f6fc">2. :app compile</text>
+				<text x="16" y="48" class="sans" font-size="11" fill="#8b949e">Incremental Java compilation</text>
+			</g>
+			<line x1="487" y1="326" x2="487" y2="352" stroke="#3fb950" stroke-width="2" marker-end="url(#arr-green)"/>
+			<g id="s7-step3" transform="translate(356, 358)">
+				<rect width="262" height="66" rx="9" fill="#161b22" stroke="#30363d"/>
+				<text x="16" y="28" class="mono" font-size="12.5" font-weight="700" fill="#f0f6fc">3. --tests ParserTest</text>
+				<text x="16" y="48" class="sans" font-size="11" fill="#8b949e">Targeted test, no HTML overhead</text>
+			</g>
+
+			<!-- Arrow to result -->
+			<line x1="638" y1="280" x2="664" y2="280" stroke="#3fb950" stroke-width="3" marker-end="url(#arr-green)"/>
+
+			<!-- Right: Instant PASS card -->
+			<g id="s7-pass-card" opacity="0.2">
+				<rect x="670" y="138" width="262" height="284" rx="14" fill="#102216" stroke="#3fb950" stroke-width="2"/>
+				<circle cx="801" cy="218" r="36" fill="#238636"/>
+				<path d="M 784 218 L 796 230 L 820 204" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+				<text x="801" y="294" class="sans" font-size="22" font-weight="800" text-anchor="middle" fill="#56d364">INSTANT PASS</text>
+				<text x="801" y="336" class="mono" font-size="34" font-weight="800" text-anchor="middle" fill="#f0f6fc">0.8s</text>
+				<rect x="706" y="360" width="190" height="32" rx="16" fill="#161b22" stroke="#2ea043"/>
+				<text x="801" y="380" class="mono" font-size="11" text-anchor="middle" fill="#8b949e">15s timeout guardrail</text>
+			</g>
+		</g>
+
+		<!-- Bottom Timeline Bar -->
+		<rect x="28" y="494" width="904" height="5" rx="2.5" fill="#21262d"/>
+		<rect id="progress-fill" x="28" y="494" width="0" height="5" rx="2.5" fill="#58a6ff"/>
+	</svg>
+</div>
+
+<div id="controls">
+	<button onclick="togglePlay()" id="btn-play">Pause</button>
+	<button onclick="jumpTo(0.3)">1. Scattered</button>
+	<button onclick="jumpTo(3.2)">2. Reactor</button>
+	<button onclick="jumpTo(6.1)">3. Views</button>
+	<button onclick="jumpTo(9.0)">4. Clones</button>
+	<button onclick="jumpTo(12.8)">5. Merge</button>
+	<button onclick="jumpTo(16.0)">6. JAR Deps</button>
+	<button onclick="jumpTo(19.6)">7. Quickcheck</button>
+	<span id="time-readout" class="mono">0.0s</span>
+</div>
+
+<script>
+	// Scene start/end timestamps (seconds)
+	const BEATS = [
+		{ start: 0.0,  end: 2.7,  color: '#f85149', title: '1. Many repos, each with its own build setup',     cmd: '(duplicated gradle / maven configs)', prompt: '#' },
+		{ start: 2.7,  end: 5.7,  color: '#58a6ff', title: '2. Drop parent/ in -> everything enters reactor',  cmd: './gradlew projects', prompt: '$' },
+		{ start: 5.7,  end: 8.5,  color: '#58a6ff', title: '3. Slice 100+ repos into focused views',           cmd: './gradlew createView --module=text', prompt: '$' },
+		{ start: 8.5,  end: 12.2, color: '#e3b341', title: '4. Parallel clones with auto-branches per module', cmd: './gradlew viewClone --slug=feat-a', prompt: '$' },
+		{ start: 12.2, end: 15.4, color: '#3fb950', title: '5. Merge every clone back into main atomically',   cmd: './gradlew viewMerge --verify', prompt: '$' },
+		{ start: 15.4, end: 19.0, color: '#58a6ff', title: '6. Swap upstream modules for pre-built JARs',      cmd: './gradlew :app:test -Preactor.deps.binary=*', prompt: '$' },
+		{ start: 19.0, end: 22.4, color: '#3fb950', title: '7. Quick test profile -> instant feedback',        cmd: './gradlew :app:quickcheck --tests ParserTest', prompt: '$' }
+	];
+
+	const params = new URLSearchParams(location.search);
+	if (params.get('capture') === '1') document.body.classList.add('capture');
+	const part = params.get('part'); // optional: '1' (beats 1-5) or '2' (beats 6-7)
+	const RANGE_START = part === '2' ? BEATS[5].start : 0.0;
+	const RANGE_END   = part === '1' ? BEATS[4].end   : BEATS[6].end;
+	const DURATION    = RANGE_END - RANGE_START;
+
+	// 9 modules for Beats 1 & 2 (smooth glide from scattered 3x3 into 4-column reactor DAG)
+	const MODS = [
+		{ name: 'base', s1: [110, 96],  s2: [288, 254], setup: 'build + versions + wrapper' },
+		{ name: 'io',   s1: [406, 96],  s2: [456, 178], setup: 'build + versions + wrapper' },
+		{ name: 'net',  s1: [702, 96],  s2: [456, 330], setup: 'build + versions + wrapper' },
+		{ name: 'text', s1: [110, 220], s2: [614, 138], setup: 'build + versions + wrapper' },
+		{ name: 'json', s1: [406, 220], s2: [614, 254], setup: 'build + versions + wrapper' },
+		{ name: 'http', s1: [702, 220], s2: [614, 370], setup: 'build + versions + wrapper' },
+		{ name: 'csv',  s1: [110, 344], s2: [774, 138], setup: 'build + versions + wrapper' },
+		{ name: 'app',  s1: [406, 344], s2: [774, 254], setup: 'build + versions + wrapper' },
+		{ name: 'cli',  s1: [702, 344], s2: [774, 370], setup: 'build + versions + wrapper' }
+	];
+
+	const modContainer = document.getElementById('s12-modules');
+	const modEls = MODS.map(m => {
+		const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+		const card = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+		card.setAttribute('rx', '8');
+		card.setAttribute('fill', '#161b22');
+		card.setAttribute('stroke', '#30363d');
+		card.setAttribute('stroke-width', '1.5');
+
+		const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+		title.setAttribute('class', 'mono');
+		title.setAttribute('font-size', '13.5');
+		title.setAttribute('font-weight', '700');
+		title.setAttribute('fill', '#f0f6fc');
+		title.textContent = m.name;
+
+		const ownG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+		const ownBg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+		ownBg.setAttribute('x', '10');
+		ownBg.setAttribute('y', '42');
+		ownBg.setAttribute('width', '156');
+		ownBg.setAttribute('height', '26');
+		ownBg.setAttribute('rx', '5');
+		ownBg.setAttribute('fill', '#da3633');
+		ownBg.setAttribute('fill-opacity', '0.18');
+		ownBg.setAttribute('stroke', '#f85149');
+		const ownTxt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+		ownTxt.setAttribute('x', '88');
+		ownTxt.setAttribute('y', '59');
+		ownTxt.setAttribute('class', 'mono');
+		ownTxt.setAttribute('font-size', '9.5');
+		ownTxt.setAttribute('text-anchor', 'middle');
+		ownTxt.setAttribute('fill', '#ffa198');
+		ownTxt.textContent = m.setup;
+		ownG.appendChild(ownBg);
+		ownG.appendChild(ownTxt);
+
+		g.appendChild(card);
+		g.appendChild(title);
+		g.appendChild(ownG);
+		modContainer.appendChild(g);
+		return { g, card, title, ownG, m };
+	});
+
+	// Beat 3 mini-grid (20 tiles representing 100+ repos)
+	const miniNames = [
+		'auth','base','bench','cache','cli',
+		'codec','csv','db','diff','events',
+		'graph','http','io','json','log',
+		'math','net','sql','text','+90...'
+	];
+	const viewASet = new Set(['base', 'io', 'text']);
+	const viewBSet = new Set(['base', 'net', 'http']);
+	const miniGroup = document.getElementById('s3-mini-grid');
+	const miniTiles = {};
+	miniNames.forEach((name, i) => {
+		const col = i % 5;
+		const row = Math.floor(i / 5);
+		const x = 48 + col * 78;
+		const y = 142 + row * 76;
+		const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+		g.setAttribute('transform', `translate(${x},${y})`);
+		const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+		rect.setAttribute('width', '68');
+		rect.setAttribute('height', '58');
+		rect.setAttribute('rx', '8');
+		rect.setAttribute('fill', '#161b22');
+		rect.setAttribute('stroke', '#21262d');
+		const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+		txt.setAttribute('x', '34');
+		txt.setAttribute('y', '34');
+		txt.setAttribute('class', 'mono');
+		txt.setAttribute('font-size', '11');
+		txt.setAttribute('text-anchor', 'middle');
+		txt.setAttribute('fill', '#6e7681');
+		txt.textContent = name;
+		g.appendChild(rect);
+		g.appendChild(txt);
+		miniGroup.appendChild(g);
+		miniTiles[name] = { rect, txt };
+	});
+
+	function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+	function lerp(a, b, t) { return a + (b - a) * clamp01(t); }
+	function smooth(a, b, t) {
+		const x = clamp01((t - a) / (b - a));
+		return x * x * (3 - 2 * x);
+	}
+
+	function setStageOpacity(id, t, start, end) {
+		const fade = 0.22;
+		let op = 0;
+		if (t >= start && t <= end) {
+			op = 1;
+			if (t < start + fade && start > RANGE_START) op = smooth(start, start + fade, t);
+			if (t > end - fade && end < RANGE_END) op = Math.min(op, 1 - smooth(end - fade, end, t));
+		}
+		document.getElementById(id).setAttribute('opacity', op.toFixed(3));
+	}
+
+	function setBadge(bgId, txtId, active, label, fill, stroke, textColor) {
+		const bg = document.getElementById(bgId);
+		const txt = document.getElementById(txtId);
+		if (active) {
+			bg.setAttribute('fill', fill);
+			bg.setAttribute('fill-opacity', '0.32');
+			bg.setAttribute('stroke', stroke);
+			txt.setAttribute('fill', textColor);
+			txt.textContent = label;
+		} else {
+			bg.setAttribute('fill', '#21262d');
+			bg.setAttribute('fill-opacity', '1');
+			bg.setAttribute('stroke', '#30363d');
+			txt.setAttribute('fill', '#8b949e');
+			txt.textContent = 'clean';
+		}
+	}
+
+	function setSlowBox(idx, state) {
+		const g = document.getElementById(`s6-slow-${idx}`);
+		const r = g.querySelector('rect');
+		const sub = g.querySelector('.sub');
+		if (state === 'active') {
+			r.setAttribute('fill', '#2a1d10');
+			r.setAttribute('stroke', '#e3b341');
+			sub.setAttribute('fill', '#e3b341');
+			sub.textContent = idx === 4 ? 'testing...' : 'compiling...';
+		} else if (state === 'done') {
+			r.setAttribute('fill', '#1c1917');
+			r.setAttribute('stroke', '#6e7681');
+			sub.setAttribute('fill', '#8b949e');
+			sub.textContent = idx === 4 ? 'done (14.8s)' : 'compiled';
+		} else {
+			r.setAttribute('fill', '#161b22');
+			r.setAttribute('stroke', '#30363d');
+			sub.setAttribute('fill', '#6e7681');
+			sub.textContent = 'waiting';
+		}
+	}
+
+	function renderFrame(localT) {
+		const t = RANGE_START + (((localT % DURATION) + DURATION) % DURATION);
+		const rel = t - RANGE_START;
+		document.getElementById('time-readout').textContent = `${rel.toFixed(1)}s / ${DURATION.toFixed(1)}s`;
+		document.getElementById('progress-fill').setAttribute('width', (904 * (rel / DURATION)).toFixed(1));
+
+		const beat = BEATS.find(b => t >= b.start && t < b.end) || BEATS[BEATS.length - 1];
+		document.getElementById('headline').textContent = beat.title;
+		document.getElementById('cmd-text').textContent = beat.cmd;
+		document.getElementById('cmd-prompt').textContent = beat.prompt;
+		document.getElementById('progress-fill').setAttribute('fill', beat.color);
+
+		// Stage visibility
+		setStageOpacity('stage-12', t, BEATS[0].start, BEATS[1].end);
+		setStageOpacity('stage-3',  t, BEATS[2].start, BEATS[2].end);
+		setStageOpacity('stage-4',  t, BEATS[3].start, BEATS[3].end);
+		setStageOpacity('stage-5',  t, BEATS[4].start, BEATS[4].end);
+		setStageOpacity('stage-6',  t, BEATS[5].start, BEATS[5].end);
+		setStageOpacity('stage-7',  t, BEATS[6].start, BEATS[6].end);
+
+		// ===== Beats 1 & 2 animation =====
+		if (t <= BEATS[1].end) {
+			const morph = smooth(BEATS[1].start + 0.15, BEATS[1].start + 1.35, t);
+			const parentIn = smooth(BEATS[1].start, BEATS[1].start + 0.8, t);
+			document.getElementById('s2-parent').setAttribute('opacity', parentIn.toFixed(3));
+			document.getElementById('s2-parent').setAttribute('transform', `translate(${lerp(-90, 0, parentIn).toFixed(1)}, 0)`);
+			document.getElementById('s2-reactor-frame').setAttribute('opacity', smooth(BEATS[1].start + 0.5, BEATS[1].start + 1.2, t).toFixed(3));
+			document.getElementById('s2-edges').setAttribute('opacity', smooth(BEATS[1].start + 1.0, BEATS[1].start + 1.7, t).toFixed(3));
+
+			modEls.forEach(({ g, card, title, ownG, m }) => {
+				const x = lerp(m.s1[0], m.s2[0], morph);
+				const y = lerp(m.s1[1], m.s2[1], morph);
+				const w = lerp(176, 114, morph);
+				const h = lerp(78, 48, morph);
+				g.setAttribute('transform', `translate(${x.toFixed(1)}, ${y.toFixed(1)})`);
+				card.setAttribute('width', w.toFixed(1));
+				card.setAttribute('height', h.toFixed(1));
+				card.setAttribute('stroke', morph > 0.5 ? '#58a6ff' : '#6e3630');
+				title.setAttribute('x', (w / 2).toFixed(1));
+				title.setAttribute('y', lerp(28, 29, morph).toFixed(1));
+				title.setAttribute('text-anchor', 'middle');
+				ownG.setAttribute('opacity', (1 - smooth(BEATS[1].start + 0.05, BEATS[1].start + 0.6, t)).toFixed(3));
+			});
+		}
+
+		// ===== Beat 3 animation =====
+		if (t >= BEATS[2].start && t <= BEATS[2].end) {
+			const lt = t - BEATS[2].start;
+			const showA = smooth(0.25, 0.8, lt);
+			const showB = smooth(1.05, 1.6, lt);
+			document.getElementById('s3-view-a').setAttribute('opacity', showA.toFixed(3));
+			document.getElementById('s3-view-b').setAttribute('opacity', showB.toFixed(3));
+			miniNames.forEach(name => {
+				const tile = miniTiles[name];
+				if (viewASet.has(name) && showA > 0.5) {
+					tile.rect.setAttribute('fill', '#1f6feb');
+					tile.rect.setAttribute('fill-opacity', '0.3');
+					tile.rect.setAttribute('stroke', '#58a6ff');
+					tile.txt.setAttribute('fill', '#f0f6fc');
+				} else if (viewBSet.has(name) && showB > 0.5) {
+					tile.rect.setAttribute('fill', '#8957e5');
+					tile.rect.setAttribute('fill-opacity', '0.3');
+					tile.rect.setAttribute('stroke', '#a371f7');
+					tile.txt.setAttribute('fill', '#f0f6fc');
+				} else {
+					tile.rect.setAttribute('fill', '#161b22');
+					tile.rect.setAttribute('fill-opacity', '0.45');
+					tile.rect.setAttribute('stroke', '#21262d');
+					tile.txt.setAttribute('fill', '#484f58');
+				}
+			});
+		}
+
+		// ===== Beat 4 animation =====
+		if (t >= BEATS[3].start && t <= BEATS[3].end) {
+			const lt = t - BEATS[3].start;
+			const inA = smooth(0.15, 0.7, lt);
+			const inB = smooth(0.65, 1.2, lt);
+			document.getElementById('s4-clone-a').setAttribute('opacity', inA.toFixed(3));
+			document.getElementById('s4-clone-b').setAttribute('opacity', inB.toFixed(3));
+
+			setBadge('s4-a-base-bg', 's4-a-base-txt', lt > 1.4, '+1 commit',  '#9e6a03', '#e3b341', '#e3b341');
+			setBadge('s4-a-text-bg', 's4-a-text-txt', lt > 1.8, '+2 commits', '#9e6a03', '#e3b341', '#e3b341');
+			setBadge('s4-b-net-bg',  's4-b-net-txt',  lt > 1.6, '+1 commit',  '#8957e5', '#bc8cff', '#d2a8ff');
+			setBadge('s4-b-http-bg', 's4-b-http-txt', lt > 2.0, '+1 commit',  '#8957e5', '#bc8cff', '#d2a8ff');
+		}
+
+		// ===== Beat 5 animation =====
+		if (t >= BEATS[4].start && t <= BEATS[4].end) {
+			const lt = t - BEATS[4].start;
+			document.getElementById('s5-chk-a').setAttribute('opacity', lt > 0.35 ? '1' : '0.2');
+			document.getElementById('s5-chk-b').setAttribute('opacity', lt > 0.55 ? '1' : '0.2');
+
+			const pA = smooth(0.55, 1.25, lt);
+			const pB = smooth(0.95, 1.65, lt);
+			document.getElementById('s5-arr-a').setAttribute('stroke-dashoffset', lerp(200, 0, pA).toFixed(1));
+			document.getElementById('s5-arr-b').setAttribute('stroke-dashoffset', lerp(200, 0, pB).toFixed(1));
+
+			const mergedMap = [
+				['s5-m-base', lt > 1.2],
+				['s5-m-text', lt > 1.35],
+				['s5-m-net',  lt > 1.6],
+				['s5-m-http', lt > 1.75]
+			];
+			mergedMap.forEach(([id, done]) => {
+				const g = document.getElementById(id);
+				const r = g.querySelector('rect');
+				const st = g.querySelector('.st');
+				if (done) {
+					r.setAttribute('fill', '#112418');
+					r.setAttribute('stroke', '#3fb950');
+					st.setAttribute('fill', '#56d364');
+					st.textContent = 'merged -> main';
+				} else {
+					r.setAttribute('fill', '#161b22');
+					r.setAttribute('stroke', '#30363d');
+					st.setAttribute('fill', '#8b949e');
+					st.textContent = 'pending';
+				}
+			});
+		}
+
+		// ===== Beat 6 animation =====
+		if (t >= BEATS[5].start && t <= BEATS[5].end) {
+			const lt = t - BEATS[5].start;
+			// Slow lane crawls across 0..2.8s
+			const slowP = clamp01(lt / 2.8);
+			document.getElementById('s6-slow-time').textContent = (slowP * 14.8).toFixed(1) + 's';
+			for (let i = 0; i < 5; i++) {
+				const segStart = i * 0.2;
+				const segEnd = (i + 1) * 0.2;
+				if (slowP < segStart) setSlowBox(i, 'wait');
+				else if (slowP < segEnd) setSlowBox(i, 'active');
+				else setSlowBox(i, 'done');
+			}
+
+			// Fast lane skips straight to :app:test and finishes in 0.9s of animation (2.1s label)
+			const arcP = smooth(0.3, 0.9, lt);
+			document.getElementById('s6-skip-arc').setAttribute('stroke-dashoffset', lerp(660, 0, arcP).toFixed(1));
+			const fastApp = document.getElementById('s6-fast-app');
+			const fastR = fastApp.querySelector('rect');
+			const fastSub = fastApp.querySelector('.sub');
+			const fastP = clamp01((lt - 0.5) / 0.8);
+			document.getElementById('s6-fast-time').textContent = (fastP * 2.1).toFixed(1) + 's';
+			if (lt < 0.7) {
+				fastR.setAttribute('fill', '#161b22');
+				fastR.setAttribute('stroke', '#30363d');
+				fastSub.setAttribute('fill', '#8b949e');
+				fastSub.textContent = 'waiting';
+			} else if (lt < 1.3) {
+				fastR.setAttribute('fill', '#132419');
+				fastR.setAttribute('stroke', '#3fb950');
+				fastSub.setAttribute('fill', '#56d364');
+				fastSub.textContent = 'testing...';
+			} else {
+				fastR.setAttribute('fill', '#132a1b');
+				fastR.setAttribute('stroke', '#3fb950');
+				fastSub.setAttribute('fill', '#56d364');
+				fastSub.textContent = 'PASS (2.1s)';
+			}
+		}
+
+		// ===== Beat 7 animation =====
+		if (t >= BEATS[6].start && t <= BEATS[6].end) {
+			const lt = t - BEATS[6].start;
+			[['s7-step1', 0.25], ['s7-step2', 0.6], ['s7-step3', 0.95]].forEach(([id, thr]) => {
+				const g = document.getElementById(id);
+				const r = g.querySelector('rect');
+				const on = lt > thr;
+				r.setAttribute('stroke', on ? '#3fb950' : '#30363d');
+				r.setAttribute('fill', on ? '#112418' : '#161b22');
+			});
+			const passOp = smooth(1.05, 1.4, lt);
+			document.getElementById('s7-pass-card').setAttribute('opacity', lerp(0.18, 1, passOp).toFixed(3));
+		}
+	}
+
+	window.seekTo = function(seconds) {
+		playing = false;
+		renderFrame(seconds);
+	};
+	window.DURATION = DURATION;
+
+	let playing = params.get('capture') !== '1';
+	let startMs = performance.now();
+	let currentT = 0;
+
+	function tick(now) {
+		if (playing) {
+			currentT = ((now - startMs) / 1000) % DURATION;
+			renderFrame(currentT);
+		}
+		requestAnimationFrame(tick);
+	}
+
+	function togglePlay() {
+		playing = !playing;
+		document.getElementById('btn-play').textContent = playing ? 'Pause' : 'Play';
+		if (playing) startMs = performance.now() - currentT * 1000;
+	}
+
+	function jumpTo(absSeconds) {
+		currentT = Math.max(0, absSeconds - RANGE_START);
+		startMs = performance.now() - currentT * 1000;
+		renderFrame(currentT);
+	}
+
+	renderFrame(0);
+	requestAnimationFrame(tick);
+</script>
+</body>
+</html>

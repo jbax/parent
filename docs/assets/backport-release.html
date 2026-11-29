@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8"/>
+	<title>gradle-parent backport and release (folder tree)</title>
+	<style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: #010409;
+            color: #e6edf3;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 16px;
+        }
+        body.capture {
+            padding: 0;
+            background: #0d1117;
+            display: block;
+            min-height: 0;
+            overflow: hidden;
+        }
+        #stage-wrap { width: 960px; height: 520px; }
+        svg { display: block; width: 960px; height: 520px; }
+        .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+        .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+        #controls {
+            margin-top: 12px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            align-items: center;
+            font-size: 12px;
+            color: #8b949e;
+        }
+        body.capture #controls { display: none; }
+        #controls button {
+            background: #21262d;
+            color: #e6edf3;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 5px 9px;
+            cursor: pointer;
+            font-size: 11.5px;
+        }
+        #controls button:hover { background: #30363d; }
+	</style>
+</head>
+<body>
+<div id="stage-wrap">
+	<svg id="diagram" viewBox="0 0 960 520" xmlns="http://www.w3.org/2000/svg">
+		<defs>
+			<marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#58a6ff"/>
+			</marker>
+			<g id="ico-folder">
+				<path d="M 1 3 Q 1 1.5 2.5 1.5 L 6 1.5 L 7.5 3.2 L 13 3.2 Q 14.5 3.2 14.5 4.7 L 14.5 11.5 Q 14.5 13 13 13 L 2.5 13 Q 1 13 1 11.5 Z" fill="currentColor"/>
+			</g>
+			<g id="ico-file">
+				<path d="M 2.5 1 L 9.5 1 L 13 4.5 L 13 13 L 2.5 13 Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+				<path d="M 9.2 1 L 9.2 4.8 L 13 4.8" fill="none" stroke="currentColor" stroke-width="1.3"/>
+			</g>
+			<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+				<stop offset="0%" stop-color="#0d1117"/>
+				<stop offset="100%" stop-color="#111822"/>
+			</linearGradient>
+		</defs>
+
+		<!-- Outer Card -->
+		<rect x="0.5" y="0.5" width="959" height="519" rx="14" fill="url(#bg)" stroke="#30363d"/>
+
+		<!-- Header -->
+		<g id="header">
+			<text id="headline" x="26" y="40" class="sans" font-size="16" font-weight="700" fill="#f0f6fc"></text>
+			<rect x="462" y="16" width="474" height="34" rx="8" fill="#161b22" stroke="#30363d"/>
+			<text x="476" y="38" class="mono" font-size="12" font-weight="700" fill="#3fb950">$</text>
+			<text id="cmd-text" x="490" y="38" class="mono" font-size="11.2" fill="#e6edf3"></text>
+			<line x1="24" y1="62" x2="936" y2="62" stroke="#21262d" stroke-width="1"/>
+		</g>
+
+		<!-- ========== LEFT PANE: PROJECT FOLDER TREE ========== -->
+		<rect x="24" y="74" width="560" height="404" rx="12" fill="#0d121a" stroke="#30363d"/>
+		<text x="42" y="95" class="mono" font-size="10.5" font-weight="700" fill="#8b949e">PROJECT FOLDERS</text>
+		<text x="562" y="95" class="mono" font-size="10.5" text-anchor="end" fill="#6e7681">BRANCH / STATUS</text>
+
+		<!-- Row highlights -->
+		<rect id="hl-main-io"   x="34" y="182" width="540" height="24" rx="5" fill="#238636" fill-opacity="0"/>
+		<rect id="hl-main-text" x="34" y="208" width="540" height="24" rx="5" fill="#1f6feb" fill-opacity="0"/>
+		<rect id="hl-main-http" x="34" y="234" width="540" height="24" rx="5" fill="#238636" fill-opacity="0"/>
+		<rect id="hl-clone-bg"  x="34" y="300" width="540" height="134" rx="8" fill="#9e6a03" fill-opacity="0" stroke="#d29922" stroke-opacity="0"/>
+		<rect id="hl-rel-bg"    x="34" y="438" width="540" height="26" rx="6" fill="#238636" fill-opacity="0" stroke="#3fb950" stroke-opacity="0"/>
+
+		<!-- Tree guide lines: workspace/ -->
+		<line x1="47" y1="126" x2="47" y2="246" stroke="#30363d" stroke-width="1.2"/>
+		<line x1="47" y1="142" x2="60" y2="142" stroke="#30363d" stroke-width="1.2"/>
+		<line x1="47" y1="168" x2="60" y2="168" stroke="#30363d" stroke-width="1.2"/>
+		<line x1="47" y1="194" x2="60" y2="194" stroke="#30363d" stroke-width="1.2"/>
+		<line x1="47" y1="220" x2="60" y2="220" stroke="#30363d" stroke-width="1.2"/>
+		<line x1="47" y1="246" x2="60" y2="246" stroke="#30363d" stroke-width="1.2"/>
+
+		<!-- workspace/ root -->
+		<g transform="translate(40, 104)">
+			<use href="#ico-folder" x="0" y="6" style="color:#3fb950"/>
+			<text x="21" y="17" class="mono" font-size="13" font-weight="700" fill="#f0f6fc">workspace/</text>
+			<rect x="410" y="3" width="112" height="19" rx="9.5" fill="#238636" fill-opacity="0.22" stroke="#2ea043"/>
+			<text x="466" y="16" class="mono" font-size="10" font-weight="700" text-anchor="middle" fill="#56d364">main · JDK 27</text>
+		</g>
+
+		<!-- workspace/parent/ -->
+		<g transform="translate(64, 130)">
+			<use href="#ico-folder" x="0" y="6" style="color:#58a6ff"/>
+			<text x="21" y="17" class="mono" font-size="12.5" font-weight="700" fill="#79c0ff">parent/</text>
+			<text x="498" y="17" class="mono" font-size="10.5" text-anchor="end" fill="#6e7681">shared gradle config</text>
+		</g>
+
+		<!-- workspace/base/ -->
+		<g transform="translate(64, 156)">
+			<use href="#ico-folder" x="0" y="6" style="color:#8b949e"/>
+			<text x="21" y="17" class="mono" font-size="12.5" fill="#e6edf3">base/</text>
+			<text x="498" y="17" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+		</g>
+
+		<!-- workspace/io/ -->
+		<g transform="translate(64, 182)">
+			<use href="#ico-folder" x="0" y="6" style="color:#8b949e"/>
+			<text x="21" y="17" class="mono" font-size="12.5" fill="#e6edf3">io/</text>
+			<text id="st-main-io" x="498" y="17" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+		</g>
+
+		<!-- workspace/text/ -->
+		<g transform="translate(64, 208)">
+			<use href="#ico-folder" x="0" y="6" style="color:#8b949e"/>
+			<text x="21" y="17" class="mono" font-size="12.5" font-weight="700" fill="#f0f6fc">text/</text>
+			<rect x="68" y="4" width="52" height="17" rx="4" fill="#1f6feb" fill-opacity="0.22" stroke="#388bfd"/>
+			<text x="94" y="16" class="mono" font-size="9.5" font-weight="700" text-anchor="middle" fill="#79c0ff">v1.2.0</text>
+			<text id="st-main-text" x="498" y="17" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+		</g>
+
+		<!-- workspace/http/ -->
+		<g transform="translate(64, 234)">
+			<use href="#ico-folder" x="0" y="6" style="color:#8b949e"/>
+			<text x="21" y="17" class="mono" font-size="12.5" fill="#e6edf3">http/</text>
+			<text id="st-main-http" x="498" y="17" class="mono" font-size="10.5" text-anchor="end" fill="#56d364">main</text>
+		</g>
+
+		<!-- Subtle separator between workspace/ and views/ -->
+		<line x1="40" y1="268" x2="564" y2="268" stroke="#21262d" stroke-width="1"/>
+
+		<!-- views/ root -->
+		<g transform="translate(40, 276)">
+			<use href="#ico-folder" x="0" y="6" style="color:#d29922"/>
+			<text x="21" y="17" class="mono" font-size="13" font-weight="700" fill="#f0f6fc">views/</text>
+			<text id="st-views-root" x="522" y="17" class="mono" font-size="10.5" text-anchor="end" fill="#6e7681">temporary worktrees</text>
+		</g>
+
+		<!-- views/jdk21-fix/ subtree (fades in Beat 1, vanishes Beat 5) -->
+		<g id="tree-clone" opacity="0">
+			<!-- Guide lines -->
+			<line x1="47" y1="298" x2="47" y2="314" stroke="#d29922" stroke-width="1.2"/>
+			<line x1="47" y1="314" x2="60" y2="314" stroke="#d29922" stroke-width="1.2"/>
+
+			<line x1="71" y1="324" x2="71" y2="366" stroke="#9e6a03" stroke-width="1.2"/>
+			<line x1="71" y1="340" x2="88" y2="340" stroke="#9e6a03" stroke-width="1.2"/>
+			<line x1="71" y1="366" x2="88" y2="366" stroke="#9e6a03" stroke-width="1.2"/>
+
+			<!-- jdk21-fix/ -->
+			<g transform="translate(64, 302)">
+				<use href="#ico-folder" x="0" y="6" style="color:#e3b341"/>
+				<text x="21" y="17" class="mono" font-size="12.5" font-weight="700" fill="#e3b341">jdk21-fix/</text>
+				<rect x="330" y="3" width="168" height="19" rx="9.5" fill="#9e6a03" fill-opacity="0.3" stroke="#d29922"/>
+				<text x="414" y="16" class="mono" font-size="9.8" font-weight="600" text-anchor="middle" fill="#e3b341">view/jdk21-fix · JDK 21</text>
+			</g>
+
+			<!-- jdk21-fix/modules/base/ -->
+			<g transform="translate(92, 328)">
+				<use href="#ico-folder" x="0" y="6" style="color:#8b949e"/>
+				<text x="21" y="17" class="mono" font-size="12" fill="#c9d1d9">modules/base/</text>
+				<text x="470" y="17" class="mono" font-size="10.2" text-anchor="end" fill="#8b949e">worktree @ v1.2.0</text>
+			</g>
+
+			<!-- jdk21-fix/modules/text/ -->
+			<g transform="translate(92, 354)">
+				<use href="#ico-folder" x="0" y="6" style="color:#e3b341"/>
+				<text x="21" y="17" class="mono" font-size="12" font-weight="700" fill="#f0f6fc">modules/text/</text>
+				<text id="st-clone-text" x="470" y="17" class="mono" font-size="10.2" text-anchor="end" fill="#e3b341">worktree @ v1.2.0</text>
+			</g>
+
+			<!-- Files inside modules/text/ (appear Beat 2) -->
+			<g id="tree-clone-files" opacity="0">
+				<line x1="99" y1="376" x2="99" y2="418" stroke="#484f58" stroke-width="1.2"/>
+				<line x1="99" y1="392" x2="116" y2="392" stroke="#484f58" stroke-width="1.2"/>
+				<line x1="99" y1="418" x2="116" y2="418" stroke="#484f58" stroke-width="1.2"/>
+
+				<!-- Compat21.java (backport only) -->
+				<g id="row-compat" transform="translate(120, 380)">
+					<use href="#ico-file" x="0" y="6" style="color:#e3b341"/>
+					<text x="20" y="17" class="mono" font-size="12" fill="#f0f6fc">Compat21.java</text>
+					<rect id="pill-compat-bg" x="304" y="3" width="138" height="19" rx="9.5" fill="#9e6a03" fill-opacity="0.28" stroke="#d29922"/>
+					<text id="pill-compat-txt" x="373" y="16" class="mono" font-size="9.5" font-weight="600" text-anchor="middle" fill="#e3b341">JDK 21 shim only</text>
+				</g>
+
+				<!-- Parser.java (general bugfix) -->
+				<g id="row-parser" transform="translate(120, 406)">
+					<use href="#ico-file" x="0" y="6" style="color:#58a6ff"/>
+					<text x="20" y="17" class="mono" font-size="12" font-weight="700" fill="#79c0ff">Parser.java</text>
+					<rect id="pill-parser-bg" x="304" y="3" width="138" height="19" rx="9.5" fill="#1f6feb" fill-opacity="0.28" stroke="#58a6ff"/>
+					<text id="pill-parser-txt" x="373" y="16" class="mono" font-size="9.5" font-weight="600" text-anchor="middle" fill="#79c0ff">bugfix (also main)</text>
+				</g>
+			</g>
+		</g>
+
+		<!-- views/rel-1.2.1/ detached release checkout (appears Beat 3, vanishes Beat 5) -->
+		<g id="tree-release" opacity="0">
+			<line x1="47" y1="314" x2="47" y2="451" stroke="#2ea043" stroke-width="1.2"/>
+			<line x1="47" y1="451" x2="60" y2="451" stroke="#2ea043" stroke-width="1.2"/>
+			<g transform="translate(64, 439)">
+				<use href="#ico-folder" x="0" y="6" style="color:#3fb950"/>
+				<text x="21" y="17" class="mono" font-size="12" font-weight="700" fill="#56d364">rel-1.2.1/</text>
+				<text x="498" y="17" class="mono" font-size="10.2" text-anchor="end" fill="#56d364">detached @ text_jdk21.1.2.1</text>
+			</g>
+		</g>
+
+		<!-- Empty views/ message in Beat 5 -->
+		<text id="views-empty" x="66" y="318" class="mono" font-size="11.5" fill="#56d364" opacity="0">(clean - temporary clones &amp; branches deleted)</text>
+
+		<!-- Clean cherry-pick arrow in gutter between panes (x=593) from Parser.java (y=419) to workspace/text/ (y=221) -->
+		<path id="arrow-cherry"
+			  d="M 564 419 L 588 419 Q 593 419 593 414 L 593 226 Q 593 221 588 221 L 568 221"
+			  fill="none" stroke="#58a6ff" stroke-width="2.8" stroke-dasharray="260" stroke-dashoffset="260" marker-end="url(#arr-blue)"/>
+
+		<!-- ========== RIGHT PANE: 3 CLEAN STATUS CARDS ========== -->
+
+		<!-- Card 1: Main Reactor Live Activity -->
+		<g id="card-main">
+			<rect x="606" y="74" width="330" height="122" rx="12" fill="#0f1812" stroke="#2ea043"/>
+			<circle id="live-dot" cx="624" cy="96" r="4.5" fill="#3fb950"/>
+			<text x="636" y="100" class="sans" font-size="13" font-weight="700" fill="#56d364">Main Reactor (JDK 27)</text>
+			<text x="920" y="100" class="mono" font-size="10" text-anchor="end" fill="#8b949e">uninterrupted</text>
+
+			<text id="log-1" x="624" y="126" class="mono" font-size="11" fill="#8b949e">waiting for commits...</text>
+			<text id="log-2" x="624" y="148" class="mono" font-size="11" fill="#8b949e"></text>
+			<text id="log-3" x="624" y="170" class="mono" font-size="11" fill="#79c0ff"></text>
+		</g>
+
+		<!-- Card 2: Current Step Detail -->
+		<g id="card-step">
+			<rect id="card-step-box" x="606" y="210" width="330" height="114" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
+			<text id="step-kicker" x="624" y="236" class="mono" font-size="10.5" font-weight="700" fill="#e3b341">STEP 1</text>
+			<text id="step-line1" x="624" y="264" class="sans" font-size="13.5" font-weight="700" fill="#f0f6fc"></text>
+			<text id="step-line2" x="624" y="287" class="sans" font-size="11.5" fill="#8b949e"></text>
+			<text id="step-line3" x="624" y="307" class="mono" font-size="11" fill="#79c0ff"></text>
+		</g>
+
+		<!-- Card 3: Published Backport Artifact -->
+		<g id="card-artifact" opacity="0.32">
+			<rect id="art-box" x="606" y="338" width="330" height="140" rx="12" fill="#11161f" stroke="#30363d" stroke-width="1.5"/>
+			<text id="art-title" x="624" y="366" class="sans" font-size="13" font-weight="700" fill="#8b949e">Backport Maven Repository</text>
+
+			<rect id="art-jar-bg" x="624" y="380" width="294" height="32" rx="6" fill="#161b22" stroke="#30363d"/>
+			<text id="art-jar-txt" x="771" y="400" class="mono" font-size="12" font-weight="700" text-anchor="middle" fill="#6e7681">text-jdk21-1.2.1.jar</text>
+
+			<rect x="624" y="420" width="294" height="26" rx="6" fill="#161b22" stroke="#30363d"/>
+			<text id="art-pom-txt" x="771" y="437" class="mono" font-size="10.5" text-anchor="middle" fill="#6e7681">POM: base -&gt; base-jdk21</text>
+
+			<text id="art-status" x="771" y="466" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#6e7681">not published yet</text>
+		</g>
+
+		<!-- Bottom Timeline Progress -->
+		<rect x="24" y="494" width="912" height="5" rx="2.5" fill="#21262d"/>
+		<rect id="progress-fill" x="24" y="494" width="0" height="5" rx="2.5" fill="#e3b341"/>
+	</svg>
+</div>
+
+<div id="controls">
+	<button onclick="togglePlay()" id="btn-play">Pause</button>
+	<button onclick="jumpTo(0.3)">1. Spawn @ tag</button>
+	<button onclick="jumpTo(3.6)">2. Fix &amp; test JDK 21</button>
+	<button onclick="jumpTo(7.2)">3. Tag &amp; publish</button>
+	<button onclick="jumpTo(11.0)">4. Cherry-pick fix</button>
+	<button onclick="jumpTo(14.2)">5. Destroy tree</button>
+	<span id="time-readout" class="mono">0.0s / 16.8s</span>
+</div>
+
+<script>
+	const DURATION = 16.8;
+	const BEATS = [
+		{ start: 0.0,  end: 3.3,  color: '#e3b341', title: '1. Spawn worktree clone at tag v1.2.0',      cmd: './gradlew viewClone --slug=jdk21-fix --base=v1.2.0' },
+		{ start: 3.3,  end: 6.8,  color: '#58a6ff', title: '2. Fix & test on JDK 21 inside the clone',   cmd: './gradlew :text:test -PtargetJdk=21' },
+		{ start: 6.8,  end: 10.6, color: '#3fb950', title: '3. Tag & release -jdk21 from detached view', cmd: './gradlew :text:prepareRelease -PtargetJdk=21' },
+		{ start: 10.6, end: 13.8, color: '#58a6ff', title: '4. Cherry-pick only the bugfix into main',   cmd: 'git -C workspace/text cherry-pick <fix>' },
+		{ start: 13.8, end: 16.8, color: '#3fb950', title: '5. Destroy clones - main stayed clean',      cmd: './gradlew viewDestroy --view=jdk21-fix --force' }
+	];
+
+	const params = new URLSearchParams(location.search);
+	if (params.get('capture') === '1') document.body.classList.add('capture');
+
+	function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+	function lerp(a, b, t) { return a + (b - a) * clamp01(t); }
+	function smooth(a, b, t) {
+		const x = clamp01((t - a) / (b - a));
+		return x * x * (3 - 2 * x);
+	}
+
+	function flash(center, t) {
+		const d = Math.abs(t - center);
+		return d < 0.9 ? (1 - d / 0.9) * 0.28 : 0;
+	}
+
+	function renderFrame(rawT) {
+		const t = ((rawT % DURATION) + DURATION) % DURATION;
+		document.getElementById('time-readout').textContent = `${t.toFixed(1)}s / ${DURATION.toFixed(1)}s`;
+		document.getElementById('progress-fill').setAttribute('width', (912 * (t / DURATION)).toFixed(1));
+
+		const beat = BEATS.find(b => t >= b.start && t < b.end) || BEATS[BEATS.length - 1];
+		document.getElementById('headline').textContent = beat.title;
+		document.getElementById('cmd-text').textContent = (t >= 8.4 && t < 10.6)
+			? './gradlew viewFromTag --tag=text_jdk21.1.2.1 -> publish'
+			: beat.cmd;
+		document.getElementById('progress-fill').setAttribute('fill', beat.color);
+
+		// Live heartbeat on Main Reactor card
+		const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 5.0));
+		document.getElementById('live-dot').setAttribute('opacity', pulse.toFixed(3));
+
+		// Regular commits landing on main while backport work proceeds
+		const httpCommit1 = t >= 1.6;
+		const ioCommit1   = t >= 5.0;
+		const textFixMain = t >= 11.9;
+
+		document.getElementById('hl-main-http').setAttribute('fill-opacity', flash(1.8, t).toFixed(3));
+		document.getElementById('hl-main-io').setAttribute('fill-opacity', flash(5.2, t).toFixed(3));
+		document.getElementById('hl-main-text').setAttribute('fill-opacity', (textFixMain ? Math.max(0.14, flash(12.0, t)) : 0).toFixed(3));
+
+		document.getElementById('st-main-http').textContent = httpCommit1 ? 'main (+1 feature)' : 'main';
+		document.getElementById('st-main-io').textContent   = ioCommit1   ? 'main (+1 commit)'  : 'main';
+		document.getElementById('st-main-text').textContent = textFixMain ? 'main (+Parser.java fix)' : 'main';
+		document.getElementById('st-main-text').setAttribute('fill', textFixMain ? '#79c0ff' : '#56d364');
+
+		// Main Reactor live log lines
+		document.getElementById('log-1').textContent = httpCommit1 ? '[OK] http/ +1 feature commit (JDK 27)' : '     Active on JDK 27...';
+		document.getElementById('log-1').setAttribute('fill', httpCommit1 ? '#56d364' : '#6e7681');
+		document.getElementById('log-2').textContent = ioCommit1   ? '[OK] io/   +1 buffer commit (JDK 27)'  : '';
+		document.getElementById('log-2').setAttribute('fill', '#56d364');
+		document.getElementById('log-3').textContent = textFixMain ? '[OK] text/ Parser.java fix merged!'   : '';
+
+		// Left Tree: Clone visibility (appears Beat 1, vanishes Beat 5)
+		const cloneIn  = smooth(0.4, 1.0, t);
+		const cloneOut = t >= 14.1 ? 1 - smooth(14.1, 14.9, t) : 1;
+		const cloneOp  = cloneIn * cloneOut;
+		document.getElementById('tree-clone').setAttribute('opacity', cloneOp.toFixed(3));
+		document.getElementById('hl-clone-bg').setAttribute('fill-opacity', (0.09 * cloneOp).toFixed(3));
+		document.getElementById('hl-clone-bg').setAttribute('stroke-opacity', (0.55 * cloneOp).toFixed(3));
+
+		// Left Tree: Edited files inside jdk21-fix/modules/text/
+		const filesIn = smooth(3.6, 4.3, t);
+		document.getElementById('tree-clone-files').setAttribute('opacity', filesIn.toFixed(3));
+
+		// Beat 4: Dim Compat21.java and highlight Parser.java + cherry-pick arrow
+		const shimDim = t >= 11.0 ? lerp(1, 0.32, smooth(11.0, 11.5, t)) : 1;
+		document.getElementById('row-compat').setAttribute('opacity', shimDim.toFixed(3));
+		document.getElementById('pill-compat-txt').textContent = t >= 11.0 ? 'stays on backport' : 'JDK 21 shim only';
+		document.getElementById('pill-parser-txt').textContent = t >= 11.4 ? 'cherry-picked -> main' : 'bugfix (also main)';
+
+		const cherryP = smooth(11.1, 12.0, t);
+		const cherryFade = t >= 14.0 ? 1 - smooth(14.0, 14.6, t) : 1;
+		const cherryEl = document.getElementById('arrow-cherry');
+		cherryEl.setAttribute('stroke-dashoffset', lerp(260, 0, cherryP).toFixed(1));
+		cherryEl.setAttribute('opacity', (cherryP > 0 ? cherryFade : 0).toFixed(3));
+
+		// Beat 3: Tag in clone + Detached rel-1.2.1/ row
+		const tagged = t >= 7.2;
+		document.getElementById('st-clone-text').textContent = tagged ? 'tag: text_jdk21.1.2.1' : 'worktree @ v1.2.0';
+		document.getElementById('st-clone-text').setAttribute('fill', tagged ? '#56d364' : '#e3b341');
+
+		const relIn  = smooth(8.2, 8.8, t);
+		const relOp  = relIn * cloneOut;
+		document.getElementById('tree-release').setAttribute('opacity', relOp.toFixed(3));
+		document.getElementById('hl-rel-bg').setAttribute('fill-opacity', (0.12 * relOp).toFixed(3));
+		document.getElementById('hl-rel-bg').setAttribute('stroke-opacity', (0.6 * relOp).toFixed(3));
+
+		// Beat 5: Empty views/ notice
+		const emptyOp = smooth(14.8, 15.5, t);
+		document.getElementById('views-empty').setAttribute('opacity', emptyOp.toFixed(3));
+		document.getElementById('st-views-root').textContent = emptyOp > 0.5 ? 'empty' : 'temporary worktrees';
+
+		// Card 2: Current Step text
+		const stepBox = document.getElementById('card-step-box');
+		const kicker  = document.getElementById('step-kicker');
+		const l1      = document.getElementById('step-line1');
+		const l2      = document.getElementById('step-line2');
+		const l3      = document.getElementById('step-line3');
+
+		if (t < 3.3) {
+			stepBox.setAttribute('stroke', '#d29922');
+			kicker.setAttribute('fill', '#e3b341');
+			kicker.textContent = 'STEP 1 · ISOLATE';
+			l1.textContent = 'Clone checked out at v1.2.0';
+			l2.textContent = 'Only :text and :base live under views/';
+			l3.textContent = 'workspace/ stays untouched on main';
+		} else if (t < 6.8) {
+			const passed = t >= 5.2;
+			stepBox.setAttribute('stroke', passed ? '#3fb950' : '#58a6ff');
+			kicker.setAttribute('fill', passed ? '#56d364' : '#79c0ff');
+			kicker.textContent = 'STEP 2 · BACKPORT & TEST';
+			l1.textContent = passed ? 'JDK 21 test suite PASSED' : 'Compiling with --release 21...';
+			l2.textContent = 'Compat21.java + Parser.java edited in clone';
+			l3.textContent = 'Tests run on JDK 21 toolchain';
+		} else if (t < 10.6) {
+			stepBox.setAttribute('stroke', '#3fb950');
+			kicker.setAttribute('fill', '#56d364');
+			kicker.textContent = 'STEP 3 · TAG & PUBLISH';
+			l1.textContent = t < 8.4 ? 'Tagged text_jdk21.1.2.1 in clone' : 'Published from detached rel-1.2.1/';
+			l2.textContent = 'Exact tag strips dev timestamp cleanly';
+			l3.textContent = 'POM rewrites base -> base-jdk21';
+		} else if (t < 13.8) {
+			stepBox.setAttribute('stroke', '#58a6ff');
+			kicker.setAttribute('fill', '#79c0ff');
+			kicker.textContent = 'STEP 4 · SELECTIVE MERGE';
+			l1.textContent = 'Only Parser.java goes into main';
+			l2.textContent = 'Compat21.java stays out of JDK 27 code';
+			l3.textContent = 'workspace/text/ verified on JDK 27';
+		} else {
+			stepBox.setAttribute('stroke', '#3fb950');
+			kicker.setAttribute('fill', '#56d364');
+			kicker.textContent = 'STEP 5 · CLEANUP';
+			l1.textContent = 'Temporary views destroyed';
+			l2.textContent = 'Worktrees & view branches removed';
+			l3.textContent = 'Main never stopped · JDK 21 jar live';
+		}
+
+		// Card 3: Published Artifact (lights up at Beat 3 and stays lit)
+		const pub = smooth(9.0, 9.6, t);
+		document.getElementById('card-artifact').setAttribute('opacity', lerp(0.32, 1, pub).toFixed(3));
+		document.getElementById('art-box').setAttribute('stroke', pub > 0.5 ? '#3fb950' : '#30363d');
+		document.getElementById('art-box').setAttribute('fill', pub > 0.5 ? '#102216' : '#11161f');
+		document.getElementById('art-title').setAttribute('fill', pub > 0.5 ? '#56d364' : '#8b949e');
+		document.getElementById('art-jar-bg').setAttribute('stroke', pub > 0.5 ? '#2ea043' : '#30363d');
+		document.getElementById('art-jar-txt').setAttribute('fill', pub > 0.5 ? '#f0f6fc' : '#6e7681');
+		document.getElementById('art-pom-txt').setAttribute('fill', pub > 0.5 ? '#79c0ff' : '#6e7681');
+		document.getElementById('art-status').setAttribute('fill', pub > 0.5 ? '#56d364' : '#6e7681');
+		document.getElementById('art-status').textContent = pub > 0.5 ? 'PUBLISHED TO BACKPORT REPO' : 'waiting for release...';
+	}
+
+	window.seekTo = function(seconds) {
+		playing = false;
+		renderFrame(seconds);
+	};
+	window.DURATION = DURATION;
+
+	let playing = params.get('capture') !== '1';
+	let startMs = performance.now();
+	let currentT = 0;
+
+	function tick(now) {
+		if (playing) {
+			currentT = ((now - startMs) / 1000) % DURATION;
+			renderFrame(currentT);
+		}
+		requestAnimationFrame(tick);
+	}
+
+	function togglePlay() {
+		playing = !playing;
+		document.getElementById('btn-play').textContent = playing ? 'Pause' : 'Play';
+		if (playing) startMs = performance.now() - currentT * 1000;
+	}
+
+	function jumpTo(t) {
+		currentT = t;
+		startMs = performance.now() - currentT * 1000;
+		renderFrame(t);
+	}
+
+	renderFrame(0);
+	requestAnimationFrame(tick);
+</script>
+</body>
+</html>

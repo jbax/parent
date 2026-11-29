@@ -6,6 +6,28 @@ Everything runs in java through the gradle wrapper. Building, testing, checking 
 
 ## What this build system does
 
+### 1. It brings scattered repositories into one reactor
+
+Supports focused views, parallel clones, and one atomic merge:
+
+@@EMBED(docs/assets/overview-part1.gif, Repositories beside parent become one reactor then focused views parallel clones and one atomic merge)
+
+### 2. Enables profiles and binary dependencies:
+
+Here upstream modules swap for pre-built jars and the same test run comes back through `quickcheck`
+
+@@EMBED(docs/assets/overview-part2.gif, Upstream modules swap for pre-built jars and a quickcheck run returns in under a second)
+
+### 3. Independent clones without a mess.
+
+Here we clone the worktree at an old tag, fix and test on JDK 21, tag and publish from the detached view, cherry-pick only the fix, then clean up the clone:
+
+@@EMBED(docs/assets/backport-release.gif, Backport flow in a worktree clone from a JDK 21 fix to the cleanup of the clone)
+
+All while the work on the main reactor goes on unaffected. You can work on many parallel views at the same time.
+
+#### Summary
+
 It should allow you to use gradle **WELL** and painlessly even if you don't know anything about it and doesn't care to learn (and re-learn every time you switch projects)
 
 I have always hated on gradle because it can be HARD to get it doing what you want and every new project is a new "adventure" filled of script hell no one understands. Maven and declarative build configs are WAY easier - learn the recipe and repeat it everywhere. But maven can way too slow - especially if you have many large subprojects or modules. Reusing your configs also means some degree of copy-pasting which I find annoying to say the least.
@@ -45,7 +67,7 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    - @@LINK(shading-conventions.gradle.kts, shadeEmbed / shadeBundle / postShadeJar): bundle third-party libraries cleanly inside java modules or package standalone runnable jars. See @@SECTION_LINK(shading-and-jpms.md, Shading and non-modular dependencies)
    - @@LINK(static-analysis-conventions.gradle.kts, SpotBugs & PMD CPD), @@LINK(testing-conventions.gradle.kts, opt-in JaCoCo): keep normal `:test` loops fast (jacoco instrumentation only activates when a `jacoco*` task is requested, matching spotbugs and CPD) and inspect module dependencies in a browser. See @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits)
    - @@LINK(ReactorProfiles.kt, gradle/profiles.properties) and @@LINK(BinaryDependencySupport.kt, reactor.deps.binary): run shorthand profiles with guardrails and timeouts (`quickcheck`, `deployall`), override any setting via `-P`/`-D`, and swap unchanged upstream modules for pre-built jars during highly iterative work that doesn't need most of the default "perfect build with javadocs and coverage and whatever". See @@SECTION_LINK(fast-builds-and-profiles.md, Fast builds, named profiles, and binary dependencies)
-        
+
 6. **Custom stuff I ported from old java code into gradle tasks**
    - @@LINK(CouplingUiTask.kt, couplingUi): to inspect module dependencies in a browser - to help clear silly and unused dependencies, and to help keep `module-info.java` files tight. See @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits)
    - @@LINK(RenderDocsTask.kt, render-docs): a hopefully decent markdown template to help write guides like this one. If checks every markdown link, heading, and code snippet when building documentation. Since I'm dumb and I kept editing the rendered markdown instead of the template, `render-docs --check` ensures no drift and rescues direct edits to the rendered file back into the templates. See @@SECTION_LINK(writing-documentation.md, Writing live documentation with render-docs)

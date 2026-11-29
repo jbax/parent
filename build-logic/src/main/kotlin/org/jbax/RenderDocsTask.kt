@@ -10,7 +10,7 @@ import java.io.*
 import java.nio.file.*
 import java.security.*
 
-/// Renders Markdown documentation templates with verified links, live snippets, properties, and assets.
+/// Renders Markdown documentation templates with verified links, live snippets, properties, and embedded assets.
 /// Collects and reports all validation errors together with available candidates/sections, detects direct
 /// edits to rendered docs via `build/render-docs/state.properties` and `git status` without overwriting
 /// newer template edits, and supports `--check` drift verification.
@@ -104,7 +104,6 @@ abstract class RenderDocsTask : DefaultTask() {
 	) {
 		private val resolver = FileResolver(projDir, discoverSearchRoots())
 		private val errors = mutableListOf<String>()
-		private val pendingAssetCopies = mutableListOf<Pair<File, File>>()
 		private var allTemplates: List<File> = emptyList()
 
 		fun execute() {
@@ -126,7 +125,7 @@ abstract class RenderDocsTask : DefaultTask() {
 			val headingsByDest = LinkedHashMap<File, List<HeadingInfo>>()
 			templates.forEach { template ->
 				val destFile = destinationFor(template)
-				val expanded = expandTemplate(template, destFile, File(outputDir, "resources"), linkedSetOf(template.canonicalFile))
+				val expanded = expandTemplate(template, destFile, linkedSetOf(template.canonicalFile))
 				expandedByTemplate[template.canonicalFile] = expanded
 				headingsByDest[destFile.canonicalFile] = expanded.headings
 			}
@@ -228,10 +227,6 @@ abstract class RenderDocsTask : DefaultTask() {
 			}
 
 			if (!checkOnlyMode) {
-				pendingAssetCopies.forEach { (source, destAsset) ->
-					destAsset.parentFile.mkdirs()
-					Files.copy(source.toPath(), destAsset.toPath(), StandardCopyOption.REPLACE_EXISTING)
-				}
 				renderedByTemplate.forEach { (_, pair) ->
 					pair.first.parentFile.mkdirs()
 					pair.first.writeText(pair.second.rendered, Charsets.UTF_8)
@@ -293,7 +288,6 @@ abstract class RenderDocsTask : DefaultTask() {
 		private fun expandTemplate(
 			template: File,
 			destFile: File,
-			resourcesDir: File,
 			activeStack: MutableSet<File>
 		): ExpandedTemplate {
 			val rawLines = template.readLines(Charsets.UTF_8)
@@ -310,7 +304,7 @@ abstract class RenderDocsTask : DefaultTask() {
 					val trimmed = rawLine.trim()
 					if (trimmed.startsWith("@@") && !trimmed.startsWith("@@LINK(") && !trimmed.startsWith("@@SECTION_LINK(") && !trimmed.startsWith("@@PROPERTY(")) {
 						val blockOut = StringBuilder()
-						handleBlockDirective(blockOut, trimmed, template, lineNo, destFile, resourcesDir, activeStack)
+						handleBlockDirective(blockOut, trimmed, template, lineNo, destFile, activeStack)
 						val renderedBlockLines = splitNormalizedLines(normalizeNewlines(blockOut.toString()))
 						units += TemplateUnit(lineNo, rawLine, true, renderedBlockLines)
 					} else {
@@ -370,10 +364,9 @@ abstract class RenderDocsTask : DefaultTask() {
 		private fun renderNestedTemplate(
 			template: File,
 			destFile: File,
-			resourcesDir: File,
 			activeStack: MutableSet<File>
 		): String {
-			val expanded = expandTemplate(template, destFile, resourcesDir, activeStack)
+			val expanded = expandTemplate(template, destFile, activeStack)
 			return finalizeTemplate(expanded, emptyMap()).rendered
 		}
 
@@ -383,7 +376,6 @@ abstract class RenderDocsTask : DefaultTask() {
 			template: File,
 			lineNo: Int,
 			destFile: File,
-			resourcesDir: File,
 			activeStack: MutableSet<File>
 		) {
 			val match = DIRECTIVE_CALL.matchEntire(line)
@@ -487,7 +479,7 @@ abstract class RenderDocsTask : DefaultTask() {
 						return
 					}
 					try {
-						val nested = renderNestedTemplate(file, destFile, resourcesDir, activeStack)
+						val nested = renderNestedTemplate(file, destFile, activeStack)
 						out.append(nested)
 						if (!nested.endsWith('\n')) out.append('\n')
 					} finally {
@@ -503,10 +495,7 @@ abstract class RenderDocsTask : DefaultTask() {
 					}
 					val altText = args.getOrNull(1) ?: ""
 					val source = resolver.resolve(target, template, lineNo) ?: return
-					val owner = resolver.ownerModule(source)
-					val destAsset = if (owner == projDir.name) File(resourcesDir, source.name) else File(resourcesDir, "$owner/${source.name}")
-					if (!checkOnlyMode) pendingAssetCopies += source to destAsset
-					out.append("![$altText](${relativeLink(destFile.parentFile, destAsset)})\n")
+					out.append("![$altText](${relativeLink(destFile.parentFile, source)})\n")
 				}
 
 				else -> recordError(template, lineNo, "Unknown documentation directive: @@$directive")
@@ -620,7 +609,6 @@ abstract class RenderDocsTask : DefaultTask() {
 			currentHeadings: List<HeadingInfo>,
 			headingsByDest: Map<File, List<HeadingInfo>>
 		) {
-			val pendingAssetFiles = pendingAssetCopies.map { it.second.canonicalFile }.toSet()
 			forEachMarkdownLine(content.lines()) { lineNo, line ->
 				transformOutsideCodeSpans(line) { segment ->
 					MARKDOWN_LINK.findAll(segment).forEach { match ->
@@ -641,7 +629,7 @@ abstract class RenderDocsTask : DefaultTask() {
 						val pathPart = raw.substringBefore('#')
 						val anchor = raw.substringAfter('#', "")
 						val resolved = File(destFile.parentFile, pathPart).canonicalFile
-						val willExist = resolved.exists() || resolved in headingsByDest || resolved in pendingAssetFiles
+						val willExist = resolved.exists() || resolved in headingsByDest
 						if (!willExist) {
 							val suggestions = suggestRelativeTargets(pathPart, destFile.parentFile)
 							recordError(

@@ -187,13 +187,13 @@ Open `http://127.0.0.1:8080/coupling_viewer.html` in your browser.
 
 Select tabs `1. WEAK`, `2. TRANS`, `3. UNUSED`, or `4. EXCL` on the left sidebar and click any edge to inspect the exact referenced types, the exact source files using them, and the isolated summary record at the bottom. You can adjust `WEAK <=`, `CONS <=`, or `BASE KEYS` in the top-left bar and click `Run` to re-execute `analyzeCoupling` live, or click `Mark as Resolved` to record an intentional edge in `ignored_entries.txt` so future audits stay noise-free:
 
-![Coupling Viewer showing Action 1 Weak Dependencies with app -> base selected](resources/coupling-viewer-weak.png)
+![Coupling Viewer showing Action 1 Weak Dependencies with app -> base selected](assets/coupling-viewer-weak.png)
 
 #### Exploring the module dependency hierarchy (`5. TREE`)
 
 Switch to the `5. TREE` tab (`module_hierarchy.dot`) and select any module to highlight its tiered dependency tree, direct dependencies, and full transitive subtree:
 
-![Coupling Viewer showing the Module Hierarchy Graph with app selected](resources/coupling-viewer-hierarchy.png)
+![Coupling Viewer showing the Module Hierarchy Graph with app selected](assets/coupling-viewer-hierarchy.png)
 
 ## Part 4: Testing `parent` itself (`build-logic`)
 

@@ -6,6 +6,28 @@ Everything runs in java through the gradle wrapper. Building, testing, checking 
 
 ## What this build system does
 
+### 1. It brings scattered repositories into one reactor
+
+Supports focused views, parallel clones, and one atomic merge:
+
+![Repositories beside parent become one reactor then focused views parallel clones and one atomic merge](docs/assets/overview-part1.gif)
+
+### 2. Enables profiles and binary dependencies:
+
+Here upstream modules swap for pre-built jars and the same test run comes back through `quickcheck`
+
+![Upstream modules swap for pre-built jars and a quickcheck run returns in under a second](docs/assets/overview-part2.gif)
+
+### 3. Independent clones without a mess.
+
+Here we clone the worktree at an old tag, fix and test on JDK 21, tag and publish from the detached view, cherry-pick only the fix, then clean up the clone:
+
+![Backport flow in a worktree clone from a JDK 21 fix to the cleanup of the clone](docs/assets/backport-release.gif)
+
+All while the work on the main reactor goes on unaffected. You can work on many parallel views at the same time.
+
+#### Summary
+
 It should allow you to use gradle **WELL** and painlessly even if you don't know anything about it and doesn't care to learn (and re-learn every time you switch projects)
 
 I have always hated on gradle because it can be HARD to get it doing what you want and every new project is a new "adventure" filled of script hell no one understands. Maven and declarative build configs are WAY easier - learn the recipe and repeat it everywhere. But maven can way too slow - especially if you have many large subprojects or modules. Reusing your configs also means some degree of copy-pasting which I find annoying to say the least.
@@ -45,7 +67,7 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    - [shadeEmbed / shadeBundle / postShadeJar](build-logic/src/main/kotlin/org/jbax/shading-conventions.gradle.kts): bundle third-party libraries cleanly inside java modules or package standalone runnable jars. See [Shading and non-modular dependencies](docs/shading-and-jpms.md#shading-and-non-modular-dependencies)
    - [SpotBugs & PMD CPD](build-logic/src/main/kotlin/org/jbax/static-analysis-conventions.gradle.kts), [opt-in JaCoCo](build-logic/src/main/kotlin/org/jbax/testing-conventions.gradle.kts): keep normal `:test` loops fast (jacoco instrumentation only activates when a `jacoco*` task is requested, matching spotbugs and CPD) and inspect module dependencies in a browser. See [Quality, static analysis, dependencies, and coupling audits](docs/quality-and-coupling.md#quality-static-analysis-dependencies-and-coupling-audits)
    - [gradle/profiles.properties](build-logic/src/main/kotlin/org/jbax/ReactorProfiles.kt) and [reactor.deps.binary](build-logic/src/main/kotlin/org/jbax/BinaryDependencySupport.kt): run shorthand profiles with guardrails and timeouts (`quickcheck`, `deployall`), override any setting via `-P`/`-D`, and swap unchanged upstream modules for pre-built jars during highly iterative work that doesn't need most of the default "perfect build with javadocs and coverage and whatever". See [Fast builds, named profiles, and binary dependencies](docs/fast-builds-and-profiles.md#fast-builds-named-profiles-and-binary-dependencies)
-        
+
 6. **Custom stuff I ported from old java code into gradle tasks**
    - [couplingUi](build-logic/src/main/kotlin/org/jbax/CouplingUiTask.kt): to inspect module dependencies in a browser - to help clear silly and unused dependencies, and to help keep `module-info.java` files tight. See [Quality, static analysis, dependencies, and coupling audits](docs/quality-and-coupling.md#quality-static-analysis-dependencies-and-coupling-audits)
    - [render-docs](build-logic/src/main/kotlin/org/jbax/RenderDocsTask.kt): a hopefully decent markdown template to help write guides like this one. If checks every markdown link, heading, and code snippet when building documentation. Since I'm dumb and I kept editing the rendered markdown instead of the template, `render-docs --check` ensures no drift and rescues direct edits to the rendered file back into the templates. See [Writing live documentation with render-docs](docs/writing-documentation.md#writing-live-documentation-with-render-docs)
@@ -411,8 +433,8 @@ Sample output:
 
 ```text
 --- Build System Audit Result ---
-Active Gradle Version: 9.9.0
-[OK] 'libs' Catalog: Resolved (105 libraries)
+Active Gradle Version: 9.9.3
+[OK] 'libs' Catalog: Resolved (4 libraries)
 
 [OK] All modules have healthy infrastructure links!
 -----------------------------------
@@ -440,6 +462,7 @@ To upgrade gradle across `parent/` and all generated views:
 
 ```bash
 ./gradlew wrapper --gradle-version latest --distribution-type bin
+./gradlew :wrapper
 ./gradlew help --warning-mode all
 ./gradlew --stop
 ```

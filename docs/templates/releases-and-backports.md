@@ -302,7 +302,7 @@ When `targetJdk` is older than `libs.versions.java`, the build handles four thin
 
 ### End-to-end backport release flow
 
-You can prepare and tag a backport (say `text` `5.5.0` for JDK 17) inside an isolated worktree clone without touching your main workspace, then publish strictly from a detached `viewFromTag` checkout:
+You can prepare and tag a backport (say `text` `5.5.0` for JDK 17) inside an isolated worktree clone without touching your main workspace, then publish strictly from a detached `viewFromTag` checkout
 
 1. Create a shared view and worktree clone from `parent/`:
    ```bash

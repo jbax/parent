@@ -113,8 +113,9 @@ class RenderDocsTaskTest {
 		assertTrue(readme.contains("String msg = \"hello\";"), readme)
 		assertFalse(readme.contains("real"), readme)
 		assertTrue(readme.contains("public class Demo"), readme)
-		assertTrue(readme.contains("![Architecture](docs/resources/mod-b/diagram.png)"), readme)
-		assertTrue(File(modA, "docs/resources/mod-b/diagram.png").isFile)
+		assertTrue(readme.contains("![Architecture](../mod-b/assets/diagram.png)"), readme)
+		assertFalse(File(modA, "docs/resources").exists(), "render-docs must not copy assets into a second folder")
+		assertTrue(File(modB, "assets/diagram.png").isFile)
 		assertTrue(File(modA, "docs/guide.md").isFile)
 	}
 
