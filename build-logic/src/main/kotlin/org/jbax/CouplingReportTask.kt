@@ -146,7 +146,7 @@ abstract class CouplingReportTask : DefaultTask() {
 						val pkg = PACKAGE_REGEX.find(text)?.groupValues?.get(1).orEmpty()
 						if (pkg.isNotEmpty()) {
 							packageModule[pkg] = module.name
-							val declared = TYPE_DECL_REGEX.findAll(text).map { it.groupValues[1] }.filter { it !in JAVA_KEYWORDS }
+							val declared = TYPE_DECL_REGEX.findAll(COMMENT_REGEX.replace(text, " ")).map { it.groupValues[1] }.filter { it !in JAVA_KEYWORDS }
 							packageTypes.getOrPut(pkg) { linkedSetOf() }.addAll(declared)
 						}
 						sources += Triple(module, java, file)
@@ -454,7 +454,8 @@ abstract class CouplingReportTask : DefaultTask() {
 		private val REQ_PLAIN_REGEX = Regex("""(?m)^\s*requires\s+(?:static\s+)?([a-zA-Z0-9_.-]+);""")
 		private val GRADLE_DEP_REGEX = Regex("""(api|implementation)\s*(?:\(\s*)?(?:project\s*\(\s*(?:path\s*=\s*)?)?['"](?::)?([a-zA-Z0-9_.-]+)['"]""")
 		private val PACKAGE_REGEX = Regex("""(?m)^\s*package\s+([a-zA-Z0-9_.]+);""")
-		private val TYPE_DECL_REGEX = Regex("""\b(?:class|interface|enum|record|@interface)\s+([A-Za-z0-9_]+)\b""")
+		private val TYPE_DECL_REGEX = Regex("""\b(?:class|interface|enum|record|@interface)\s+([A-Z][A-Za-z0-9_]*)\b""")
+		private val COMMENT_REGEX = Regex("""(?s)/\*.*?\*/|//[^\n]*""")
 		private val IMPORT_REGEX = Regex("""(?m)^\s*import\s+(?:static\s+)?([a-zA-Z0-9_.]+)\.([A-Za-z0-9_*]+);""")
 		private val TOKEN_REGEX = Regex("""\b[A-Za-z0-9_]+\b""")
 	}

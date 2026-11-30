@@ -68,7 +68,6 @@ testng = "7.10.2"
 junit4 = "4.13.2"
 junit5 = "5.10.2"
 junit-platform = "1.10.2"
-univocity = "2.9.1"
 vineflower = "1.12.0"
 webdrivermanager = "6.0.0"
 wiremock = "3.13.2"
@@ -177,7 +176,6 @@ junit4 = { module = "junit:junit", version.ref = "junit4" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
 junit-vintage-engine = { module = "org.junit.vintage:junit-vintage-engine", version.ref = "junit5" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
-univocity-parsers = { group = "com.univocity", name = "univocity-parsers", version.ref = "univocity" }
 vineflower = { group = "org.vineflower", name = "vineflower", version.ref = "vineflower" }
 webdrivermanager = { group = "io.github.bonigarcia", name = "webdrivermanager", version.ref = "webdrivermanager" }
 wiremock-standalone = { group = "org.wiremock", name = "wiremock-standalone", version.ref = "wiremock" }

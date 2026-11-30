@@ -12,7 +12,7 @@ plugins {
 
 val projectPathNamespace = project.name.replace("-", ".")
 val reactorBasePackage = getReactorConfig().value(ReactorConfig.KEY_BASE_PACKAGE, ReactorConfig.DEFAULT_BASE_PACKAGE)
-val shadedBase = "$reactorBasePackage.$projectPathNamespace.shaded"
+val shadedBase = if (projectPathNamespace.endsWith(".shaded")) "$reactorBasePackage.$projectPathNamespace" else "$reactorBasePackage.$projectPathNamespace.shaded"
 val licenseNames = setOf("LICENSE", "LICENSE.TXT", "NOTICE", "NOTICE.TXT")
 
 class ShadeEmbedSpec(val jar: File, val relocations: List<Pair<String, String>>, val libName: String)
