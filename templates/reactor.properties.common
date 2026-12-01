@@ -11,6 +11,9 @@ reactor.group=com.example
 # Target bytecode and API level (positive integer up to libs.versions.java; setting 21 publishes "text-jdk21").
 reactor.target.jdk=27
 
+# Whitespace-separated javac compiler arguments passed to every JavaCompile task (blank disables all extra flags).
+reactor.java.compiler.args=-parameters
+
 # Derive OSS module versions from Git tags instead of commit counts (boolean; tag "v1.2.0" or "text_jdk27.1.2.0" + 3 commits -> "1.2.0.3").
 reactor.version.tag-based=true
 

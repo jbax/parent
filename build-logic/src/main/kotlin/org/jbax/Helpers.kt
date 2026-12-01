@@ -134,6 +134,7 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_IGNORED_DIRS = "reactor.ignored.dirs"
 		const val KEY_NESTED_BUILDS = "reactor.nested.builds"
 		const val KEY_TARGET_JDK = "reactor.target.jdk"
+		const val KEY_JAVA_COMPILER_ARGS = "reactor.java.compiler.args"
 		const val KEY_VERSION_QUALIFIER = "reactor.version.qualifier"
 		const val KEY_VERSION_TAG_BASED = "reactor.version.tag-based"
 		const val KEY_VERSION_INITIAL = "reactor.version.initial"
@@ -223,6 +224,9 @@ fun parseCsvList(raw: String): List<String> =
 
 fun parseCsvSet(raw: String): Set<String> = parseCsvList(raw).toSet()
 
+fun parseWhitespaceArgs(raw: String): List<String> =
+	raw.trim().takeIf { it.isNotEmpty() }?.split(Regex("\\s+")).orEmpty()
+
 fun expandHomePath(path: String): String =
 	if (path == "~" || path.startsWith("~/") || path.startsWith("~\\")) {
 		System.getProperty("user.home") + path.removePrefix("~")
@@ -253,9 +257,15 @@ private fun readReactorPropertyFiles(rootDir: File, buildDir: String? = null): M
 	values.putAll(readPropertiesFile(File(rootDir, "gradle/reactor.common.properties")))
 	values.putAll(readPropertiesFile(File(rootDir, "gradle/reactor.properties")))
 	values.putAll(readPropertiesFile(File(rootDir, "gradle/$localReactorPropertyFileName")))
-	mergeExtensionSettings(extensionLocalSettingsFiles(rootDir, values, localReactorPropertyFileName), values, "reactor")
-	values.putAll(readPropertiesFile(File(rootDir, ReactorConfig.FILE_GRADLE_PROPS)))
-	values.putAll(readPropertiesFile(File(rootDir, ReactorConfig.FILE_VIEW_PROPS)))
+	val gradleProps = readPropertiesFile(File(rootDir, ReactorConfig.FILE_GRADLE_PROPS))
+	val viewProps = readPropertiesFile(File(rootDir, ReactorConfig.FILE_VIEW_PROPS))
+	val extDirsLookup = LinkedHashMap(values).apply {
+		putAll(gradleProps)
+		putAll(viewProps)
+	}
+	mergeExtensionSettings(extensionLocalSettingsFiles(rootDir, extDirsLookup, localReactorPropertyFileName), values, "reactor")
+	values.putAll(gradleProps)
+	values.putAll(viewProps)
 	return values
 }
 
