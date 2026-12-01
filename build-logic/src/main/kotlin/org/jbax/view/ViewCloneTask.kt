@@ -16,6 +16,7 @@ abstract class ViewCloneTask : ViewTask() {
 	@get:Input @get:Optional abstract val sourceView: Property<String>
 	@get:Input @get:Optional abstract val slug: Property<String>
 	@get:Input @get:Optional abstract val base: Property<String>
+	@get:Input @get:Optional abstract val branch: Property<String>
 
 	@Option(option = "source-view", description = "Shared plain view directory or absolute path.")
 	fun setSourceOption(value: String) { sourceView.set(value) }
@@ -23,6 +24,8 @@ abstract class ViewCloneTask : ViewTask() {
 	fun setSlugOption(value: String) { slug.set(value) }
 	@Option(option = "base", description = "Optional base revision for all participants.")
 	fun setBaseOption(value: String) { base.set(value) }
+	@Option(option = "branch", description = "Optional Git branch name for all participants (defaults to view/<timestamp>-<slug>).")
+	fun setBranchOption(value: String) { branch.set(value) }
 
 	@TaskAction
 	fun cloneView() {
@@ -31,12 +34,14 @@ abstract class ViewCloneTask : ViewTask() {
 	}
 
 	private fun cloneInto(root: File) {
-		val usage = ViewSupport.usage("viewClone", "--source-view=<name|path> --slug=<slug> [--base=<rev>] [--views-root=<dir>]")
+		val usage = ViewSupport.usage("viewClone", "--source-view=<name|path> --slug=<slug> [--branch=<name>] [--base=<rev>] [--views-root=<dir>]")
 		val sourceValue = sourceView.orNull?.takeIf { it.isNotBlank() }
 			?: ViewSupport.currentView(taskProjectDir)?.path
 			?: throw GradleException("$usage\n${ViewSupport.availableLine("Shared views", ViewSupport.availableViews(root, setOf(ReactorViewKind.SHARED)))}")
 		val slugValue = slug.orNull?.takeIf { it.isNotBlank() } ?: throw GradleException(usage)
 		ViewSupport.validateSlug(slugValue)
+		val explicitBranch = branch.orNull?.trim()?.takeIf { it.isNotEmpty() }
+		if (explicitBranch != null) ViewSupport.validateBranchName(explicitBranch)
 		val source = resolvePath(root, sourceValue)
 		val target = File(root, slugValue)
 		if (!File(source, ReactorConfig.FILE_VIEW_MANIFEST).isFile) {
@@ -59,7 +64,7 @@ abstract class ViewCloneTask : ViewTask() {
 				?.takeIf { GitRepo(it).isGitRepo() }?.let { module to it }
 		}
 		val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyMMddHHmm"))
-		val branch = "view/$stamp-$slugValue"
+		val targetBranch = explicitBranch ?: "view/$stamp-$slugValue"
 		val sourceParticipants = manifest.participants.associateBy { it.name }
 		val created = mutableListOf<Pair<File, File>>()
 		val createdBranches = mutableListOf<File>()
@@ -69,12 +74,17 @@ abstract class ViewCloneTask : ViewTask() {
 			val git = GitRepo(repo)
 			if (!git.isGitRepo()) throw GradleException("$label is not a Git repository: $repo")
 			val participantBase = git.resolveBase(base.orNull)
-			git.run("worktree", "add", "-b", branch, worktree.path, participantBase)
-			created += repo to worktree
-			createdBranches += repo
+			if (explicitBranch != null && git.branchExists(targetBranch)) {
+				git.run("worktree", "add", worktree.path, targetBranch)
+				created += repo to worktree
+			} else {
+				git.run("worktree", "add", "-b", targetBranch, worktree.path, participantBase)
+				created += repo to worktree
+				createdBranches += repo
+			}
 			cloneParticipants += extra + mapOf(
 				ViewParticipant.FIELD_REPO to repo.path, ViewParticipant.FIELD_WORKTREE to worktree.path,
-				ViewParticipant.FIELD_BASE to participantBase, ViewParticipant.FIELD_BRANCH to branch
+				ViewParticipant.FIELD_BASE to participantBase, ViewParticipant.FIELD_BRANCH to targetBranch
 			)
 		}
 
@@ -107,7 +117,7 @@ abstract class ViewCloneTask : ViewTask() {
 					)
 				)
 			}
-			writeProperties(source, target, manifest, slugValue, stamp, branch, cloneParticipants)
+			writeProperties(source, target, manifest, slugValue, stamp, targetBranch, cloneParticipants)
 			ViewSupport.rewriteRefreshHook(root, source, target, slugValue)
 			if (cloneParticipants.any { it[ViewParticipant.FIELD_KIND] == ViewParticipant.KIND_NESTED_BUILD }) {
 				val buildDirName = taskConfig.value(ReactorConfig.KEY_BUILD_DIR, ReactorConfig.DEFAULT_BUILD_DIR)
@@ -131,7 +141,7 @@ abstract class ViewCloneTask : ViewTask() {
 					.set(ViewManifest.FIELD_ORDER, plan.order)
 					.set(ViewManifest.FIELD_CYCLES, plan.cycles)
 					.set(ViewManifest.FIELD_PLAN_HASH, plan.planHash)
-					.set(ViewManifest.FIELD_BRANCH, branch)
+					.set(ViewManifest.FIELD_BRANCH, targetBranch)
 					.set(ViewManifest.FIELD_TIMESTAMP, stamp)
 					.set(ViewManifest.FIELD_CREATED_AT, OffsetDateTime.now().toString())
 					.set(ViewManifest.FIELD_PARTICIPANTS, cloneParticipants)
@@ -139,9 +149,9 @@ abstract class ViewCloneTask : ViewTask() {
 					.set(ViewManifest.FIELD_RETIRED_PARTICIPANTS, emptyList<Map<String, Any?>>())
 			)
 			logger.lifecycle("View clone ready: {}", target.absolutePath)
-			logger.lifecycle("Branch: {}", branch)
+			logger.lifecycle("Branch: {}", targetBranch)
 		} catch (e: Exception) {
-			ViewSupport.rollbackWorktrees(created, target, root, slugValue, createdBranches, branch)
+			ViewSupport.rollbackWorktrees(created, target, root, slugValue, createdBranches, targetBranch)
 			throw e
 		}
 	}

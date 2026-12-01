@@ -92,6 +92,56 @@ class ViewOperationsTest {
 	}
 
 	@Test
+	fun `clone supports explicit plain branch names`() {
+		val (pv, base, text) = fixture()
+		val task = pv.project.task<ViewCloneTask>("viewClone-oss")
+		task.sourceView.set(File(pv.views, "source").path)
+		task.slug.set("wave1-oss")
+		task.branch.set("oss")
+		task.viewsRoot.set(pv.views.path)
+		task.cloneView()
+		val clone = File(pv.views, "wave1-oss")
+		assertEquals("oss", manifest(clone)["branch"])
+		assertEquals("oss", GitRepo(File(clone, "modules/base")).branch())
+		assertEquals("oss", GitRepo(File(clone, "modules/text")).branch())
+		assertEquals("oss", readPropertiesFile(File(clone, ReactorConfig.FILE_VIEW_PROPS))[ReactorConfig.KEY_VIEW_BRANCH])
+		ViewSupport.validateWorktreeTree(clone, ViewManifest.read(clone))
+		val bad = pv.project.task<ViewCloneTask>("viewClone-bad-branch")
+		bad.sourceView.set(File(pv.views, "source").path)
+		bad.slug.set("bad-oss")
+		bad.branch.set("bad..branch")
+		bad.viewsRoot.set(pv.views.path)
+		assertThrows(GradleException::class.java) { bad.cloneView() }
+		assertTrue(GitRepo(base).branchExists("oss"))
+		assertTrue(GitRepo(text).branchExists("oss"))
+	}
+
+	@Test
+	fun `clone attaches pre-existing explicit branch and creates it for new participants`() {
+		val (pv, base, text) = fixture()
+		val baseGit = GitRepo(base)
+		baseGit.run("checkout", "-b", "oss")
+		baseGit.commitFile("oss-marker.txt", "wave1\n", "wave1 oss commit")
+		val ossSha = baseGit.requireHeadSha()
+		baseGit.run("checkout", "main")
+		assertFalse(GitRepo(text).branchExists("oss"))
+
+		val task = pv.project.task<ViewCloneTask>("viewClone-reuse-oss")
+		task.sourceView.set(File(pv.views, "source").path)
+		task.slug.set("wave2-oss")
+		task.branch.set("oss")
+		task.viewsRoot.set(pv.views.path)
+		task.cloneView()
+
+		val clone = File(pv.views, "wave2-oss")
+		assertEquals("oss", GitRepo(File(clone, "modules/base")).branch())
+		assertEquals(ossSha, GitRepo(File(clone, "modules/base")).requireHeadSha())
+		assertTrue(File(clone, "modules/base/oss-marker.txt").isFile)
+		assertEquals("oss", GitRepo(File(clone, "modules/text")).branch())
+		ViewSupport.validateWorktreeTree(clone, ViewManifest.read(clone))
+	}
+
+	@Test
 	fun `clone shares one build-logic between the root build and nested build scaffolds`() {
 		val base = repo("base")
 		val nested = repo("reports")

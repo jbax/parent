@@ -598,6 +598,18 @@ internal object ViewSupport {
 		}
 	}
 
+	fun validateBranchName(value: String) {
+		val invalid = value.isEmpty() ||
+			value.startsWith("-") || value.startsWith("/") || value.endsWith("/") ||
+			value.startsWith(".") || value.endsWith(".") || value.endsWith(".lock") ||
+			value.contains("..") || value.contains("//") || value.contains("@{") ||
+			value.contains("/.") || value.contains(".lock/") ||
+			value.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f || it in "~^:?*[\\" }
+		if (invalid) {
+			throw GradleException("Invalid Git branch name '$value'")
+		}
+	}
+
 	fun usage(task: String, args: String) = "Usage: ./gradlew $task $args"
 
 	fun availableLine(label: String, values: List<String>) =

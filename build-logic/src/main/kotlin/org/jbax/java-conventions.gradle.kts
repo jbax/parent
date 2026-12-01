@@ -30,9 +30,11 @@ dependencies {
 	}
 }
 
-/// Keep parameter names in class files and target older bytecode/API levels for backports.
+val configuredCompilerArgs = parseWhitespaceArgs(getReactorConfig().rawValue(ReactorConfig.KEY_JAVA_COMPILER_ARGS).orEmpty())
+
+/// Apply configured `reactor.java.compiler.args` and target older bytecode/API levels for backports.
 tasks.withType<JavaCompile>().configureEach {
-	options.compilerArgs.add("-parameters")
+	if (configuredCompilerArgs.isNotEmpty()) options.compilerArgs.addAll(configuredCompilerArgs)
 	if (targetJdk < latestJdk) options.release.set(targetJdk)
 }
 
