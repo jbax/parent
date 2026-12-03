@@ -1,3 +1,4 @@
+import org.gradle.jvm.tasks.*
 import org.gradle.plugin.use.*
 import org.jetbrains.kotlin.gradle.dsl.*
 
@@ -5,21 +6,39 @@ plugins {
 	`kotlin-dsl`
 }
 
+val testGuards = sourceSets.create("testGuards")
+
 /// Resolves a `[plugins]` alias to its marker coordinate, so `libs.versions.toml` needs no duplicate `[libraries]` entries.
 fun pluginArtifact(plugin: Provider<PluginDependency>): Provider<String> =
 	plugin.map { "${it.pluginId}:${it.pluginId}.gradle.plugin:${it.version.requiredVersion}" }
 
 dependencies {
+	"testGuardsCompileOnly"(libs.testng)
+
 	implementation(pluginArtifact(libs.plugins.foojay))
 	implementation(pluginArtifact(libs.plugins.shadow))
 	implementation(pluginArtifact(libs.plugins.spotbugs))
 	implementation(pluginArtifact(libs.plugins.cpd))
 
 	testImplementation(libs.junit.jupiter)
+	testImplementation(libs.testng)
+	testImplementation(testGuards.output)
 	testImplementation(gradleTestKit())
 	testImplementation(libs.wiremock.standalone)
 	testImplementation(fileTree(File(gradle.gradleHomeDir, "lib/plugins")) { include("bcpg-*.jar", "bcprov-*.jar", "bcutil-*.jar") })
 	testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+val testGuardsJar = tasks.register<Jar>("testGuardsJar") {
+	archiveFileName.set("testng-guards.jar")
+	destinationDirectory.set(layout.buildDirectory.dir("generated-test-guards"))
+	from(testGuards.output)
+}
+
+tasks.processResources {
+	from(testGuardsJar) {
+		into("org/jbax/testguards")
+	}
 }
 
 tasks.test {
@@ -37,7 +56,7 @@ kotlin {
 }
 
 tasks.withType<JavaCompile>().configureEach {
-	options.release.set(bytecodeTarget)
+	options.release.set(if (name == "compileTestGuardsJava") 11 else bytecodeTarget)
 }
 
 

@@ -88,6 +88,8 @@ tasks.withType<Test>().configureEach {
 	forwardedTestProperties.forEach { forwardConfiguredProperty(it) }
 }
 
+configureStrictTestEnforcement()
+
 gradle.taskGraph.whenReady {
 	val jacocoInGraph = jacocoExplicitlyRequested || allTasks.any {
 		it.name.startsWith("jacoco", ignoreCase = true)

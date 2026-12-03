@@ -4,6 +4,7 @@ import org.gradle.api.*
 import org.gradle.api.artifacts.*
 import org.gradle.api.initialization.*
 import org.gradle.api.logging.*
+import org.gradle.api.plugins.*
 import org.gradle.api.provider.*
 import org.jbax.plan.*
 import org.jbax.view.*
@@ -89,11 +90,7 @@ class ReactorConfig(private val values: Map<String, String>) {
 	fun strictBoolean(key: String): Boolean? {
 		val raw = values[key]?.trim() ?: return null
 		if (raw.isEmpty()) return null
-		return when (raw.lowercase()) {
-			"true" -> true
-			"false" -> false
-			else -> throw GradleException("Invalid boolean for '$key': '$raw' (expected 'true' or 'false' in gradle/reactor.properties or -P$key=...).")
-		}
+		return parseStrictBoolean(raw, key, "expected 'true' or 'false' in gradle/reactor.properties or -P$key=...")
 	}
 
 	fun optionalDuration(key: String): Duration? {
@@ -150,6 +147,7 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_PRIVATE_TEST_ROOT = "reactor.test.private.root"
 		const val KEY_TEST_TIMEOUT = "reactor.test.timeout"
 		const val KEY_TEST_REPORTS = "reactor.test.reports"
+		const val KEY_TEST_STRICT = "reactor.test.strict"
 		const val KEY_TEST_FORWARD_PROPERTIES = "reactor.test.forward-properties"
 		const val KEY_CPD_MIN_TOKENS = "reactor.cpd.min-tokens"
 		const val KEY_COUPLING_UI_PORT = "reactor.coupling.ui.port"
@@ -237,11 +235,22 @@ fun expandHomePath(path: String): String =
 fun resolvePath(baseDir: File, path: String): File =
 	File(expandHomePath(path)).let { if (it.isAbsolute) it else File(baseDir, it.path) }
 
-fun Project.extraString(key: String): String? =
-	if (extensions.extraProperties.has(key)) extensions.extraProperties.get(key)?.toString() else null
+fun parseStrictBoolean(raw: Any?, source: String, hint: String = "expected Boolean or 'true'/'false'"): Boolean = when (raw) {
+	is Boolean -> raw
+	is String -> when (raw.trim().lowercase()) {
+		"true" -> true
+		"false" -> false
+		else -> throw GradleException("Invalid boolean for '$source': '$raw' ($hint).")
+	}
+	else -> throw GradleException("Invalid boolean for '$source': '$raw' ($hint).")
+}
 
-fun Project.extraBoolean(key: String): Boolean =
-	extensions.extraProperties.has(key) && extensions.extraProperties.get(key) == true
+fun ExtensionAware.extraPropertyOrNull(key: String): Any? =
+	extensions.extraProperties.takeIf { it.has(key) }?.get(key)
+
+fun Project.extraString(key: String): String? = extraPropertyOrNull(key)?.toString()
+
+fun Project.extraBoolean(key: String): Boolean = extraPropertyOrNull(key) == true
 
 internal fun readPropertiesFile(file: File): Map<String, String> {
 	if (!file.isFile) return emptyMap()
@@ -308,7 +317,7 @@ private fun inheritedReactorGradleDirectory(rootDir: File, buildDir: String?): F
 	return resolvePath(rootDir, "../$name/gradle").takeIf { it.isDirectory }
 }
 
-private fun cliReactorValue(projectProperties: Map<String, String>, key: String): String? =
+internal fun cliReactorValue(projectProperties: Map<String, String>, key: String): String? =
 	projectProperties[key] ?: System.getProperty(key)
 
 private fun isReactorConfigKey(key: String): Boolean =
