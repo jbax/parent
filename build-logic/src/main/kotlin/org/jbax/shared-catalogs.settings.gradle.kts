@@ -7,6 +7,7 @@ plugins {
 }
 
 /// Registers java toolchain downloads and wires the shared `libs` and `release` catalogs from the nearest reactor `gradle/` directory
+propagateStrictTestsSetting()
 val reactorBuildDirectory = reactorBuildDirectoryName()
 val catalogSearchDirs = listOf(
 	File(settings.rootDir, "gradle"),

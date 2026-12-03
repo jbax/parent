@@ -4,6 +4,7 @@ import org.gradle.api.*
 import org.jbax.view.*
 
 /// Reactor module selection: includes all sibling modules or a focused `reactor.view` slice.
+propagateStrictTestsSetting()
 val reactorConfig = getReactorConfig()
 if (!reactorConfig.rawValue(ReactorConfig.KEY_DEPS_BINARY).isNullOrBlank()) {
 	val reactorGroup = reactorConfig.rawValue(ReactorConfig.KEY_GROUP)?.trim().orEmpty()
