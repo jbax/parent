@@ -27,7 +27,6 @@ guava = "33.7.1-jre"
 guava-testlib = "33.7.1-jre"
 hash4j = "0.31.0"
 h2 = "2.2.224"
-hibernate-core = "4.3.7.Final"
 hsqldb = "2.7.2"
 icu4j = "78.3"
 icu4j-localespi = "77.1"
@@ -110,7 +109,6 @@ guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
 guava-testlib = { group = "com.google.guava", name = "guava-testlib", version.ref = "guava-testlib" }
 hash4j = { group = "com.dynatrace.hash4j", name = "hash4j", version.ref = "hash4j" }
 h2 = { group = "com.h2database", name = "h2", version.ref = "h2" }
-hibernate-core = { group = "org.hibernate", name = "hibernate-core", version.ref = "hibernate-core" }
 hsqldb = { group = "org.hsqldb", name = "hsqldb", version.ref = "hsqldb" }
 icu4j = { group = "com.ibm.icu", name = "icu4j", version.ref = "icu4j" }
 icu4j-charset = { group = "com.ibm.icu", name = "icu4j-charset", version.ref = "icu4j" }
