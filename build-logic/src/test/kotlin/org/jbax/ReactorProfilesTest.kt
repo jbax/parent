@@ -1,6 +1,9 @@
 package org.jbax
 
+import org.gradle.api.*
+import org.gradle.testfixtures.*
 import org.gradle.testkit.runner.*
+import org.jbax.view.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -460,5 +463,282 @@ class ReactorProfilesTest {
 		).buildAndFail()
 		assertTrue(rejectAssemble.output.contains("Profile 'quickcheck' rejects task ':app:"), rejectAssemble.output)
 		assertNull(rejectAssemble.task(":app:compileJava"), "Rejected assemble must fail before compiling")
+	}
+
+	@Test
+	fun `locked per-view default profile blocks CLI overrides, bare gradlew, and direct test bypasses`() {
+		val root = createSampleReactor("locked-view-profile")
+		File(root, "gradle/profiles.properties").appendText(
+			"""
+			strictloop.run=compile
+			strictloop.choose=test --tests *, test
+			strictloop.reject=javadoc, jar, check, build, --rerun-tasks
+			strictloop.timeout=60s
+			strictloop.lock=true
+			strictloop.reactor.test.timeout=60s
+			""".trimIndent() + "\n"
+		)
+		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=strictloop\nreactor.profile.lock=true\n")
+
+		// 1. Bare `./gradlew` rejected immediately.
+		val bare = runGradle(root).buildAndFail()
+		assertTrue(bare.output.contains("PROFILE_LOCKED"), bare.output)
+
+		// 2. CLI tampering with profile timeout, reactor.test.timeout, or reactor.profile rejected.
+		val tamperTimeout = runGradle(root, ":app:strictloop", "--tests", "AlphaTest", "-Pstrictloop.timeout=10m").buildAndFail()
+		assertTrue(tamperTimeout.output.contains("PROFILE_LOCKED"), tamperTimeout.output)
+
+		val tamperTestTimeout = runGradle(root, ":app:strictloop", "--tests", "AlphaTest", "-Preactor.test.timeout=10m").buildAndFail()
+		assertTrue(tamperTestTimeout.output.contains("PROFILE_LOCKED"), tamperTestTimeout.output)
+
+		val tamperDefaultProfile = runGradle(root, ":app:test", "-Preactor.profile=").buildAndFail()
+		assertTrue(tamperDefaultProfile.output.contains("PROFILE_LOCKED"), tamperDefaultProfile.output)
+
+		// 3. Direct `:app:test` bypass rejected.
+		val directTest = runGradle(root, ":app:test").buildAndFail()
+		assertTrue(directTest.output.contains("PROFILE_LOCKED"), directTest.output)
+		assertTrue(directTest.output.contains(":app:test"), directTest.output)
+
+		// 4. Direct compileJava still works under the default profile, and shorthand `:app:strictloop --tests AlphaTest` succeeds.
+		val compileOnly = runGradle(root, ":app:compileJava").build()
+		assertEquals(TaskOutcome.SUCCESS, compileOnly.task(":app:compileJava")?.outcome)
+
+		val ok = runGradle(root, ":app:strictloop", "--tests", "AlphaTest").build()
+		assertEquals(TaskOutcome.SUCCESS, ok.task(":app:strictloop")?.outcome)
+		assertEquals(TaskOutcome.SUCCESS, ok.task(":app:test")?.outcome)
+	}
+
+	@Test
+	fun `profile lock parsing, validation, view selection, and CLI override guard work strictly`() {
+		val root = File(tempDir, "profile-lock-unit").apply { mkdirs() }
+		File(root, "gradle/profiles.properties").apply {
+			parentFile.mkdirs()
+			writeText(
+				"""
+				quickcheck.run=compile
+				quickcheck.timeout=30s
+				strict.run=compile
+				strict.timeout=15s
+				strict.lock=true
+				""".trimIndent() + "\n"
+			)
+		}
+
+		validateProfileName(root, emptyMap(), "quickcheck")
+		validateProfileName(root, emptyMap(), "strict")
+		val unknownErr = assertThrows(GradleException::class.java) { validateProfileName(root, emptyMap(), "nope") }
+		assertTrue(unknownErr.message!!.contains("Available profiles: quickcheck, strict"), unknownErr.message)
+
+		// Profile locked via <name>.lock=true rejects CLI overrides, while unlocked profiles still accept CLI overrides.
+		val unlockedOverride = loadReactorProfiles(root, emptyMap(), mapOf("quickcheck.timeout" to "45s"))
+		assertEquals(Duration.ofSeconds(45), unlockedOverride["quickcheck"]?.timeout)
+		assertTrue(unlockedOverride["strict"]?.locked == true)
+		val lockedFieldErr = assertThrows(GradleException::class.java) {
+			loadReactorProfiles(root, emptyMap(), mapOf("strict.timeout" to "10m"))
+		}
+		assertTrue(lockedFieldErr.message!!.contains(PROFILE_LOCKED_PREFIX), lockedFieldErr.message)
+
+		// Profile locked solely via reactor.profile.lock=true also blocks -P<profile>.* overrides.
+		val viewLockedConfig = mapOf(
+			ReactorConfig.KEY_PROFILE to "quickcheck",
+			ReactorConfig.KEY_PROFILE_LOCK to "true"
+		)
+		val viewLockedFieldErr = assertThrows(GradleException::class.java) {
+			loadReactorProfiles(root, viewLockedConfig, mapOf("quickcheck.timeout" to "10m"))
+		}
+		assertTrue(viewLockedFieldErr.message!!.contains(PROFILE_LOCKED_PREFIX), viewLockedFieldErr.message)
+
+		// resolveViewProfileSettings handles explicit, inherited, unlock (--no-lock-profile), and invalid combinations.
+		assertEquals(
+			ViewProfileSelection("quickcheck", true),
+			resolveViewProfileSettings(root, emptyMap(), "quickcheck", true, emptyMap())
+		)
+		assertEquals(
+			ViewProfileSelection("quickcheck", true),
+			resolveViewProfileSettings(root, emptyMap(), null, null, viewLockedConfig)
+		)
+		assertEquals(
+			ViewProfileSelection("quickcheck", false),
+			resolveViewProfileSettings(root, emptyMap(), null, false, viewLockedConfig)
+		)
+		assertEquals(
+			ViewProfileSelection("strict", true),
+			resolveViewProfileSettings(root, emptyMap(), "strict", null, viewLockedConfig)
+		)
+		val lockWithoutProfile = assertThrows(GradleException::class.java) {
+			resolveViewProfileSettings(root, emptyMap(), null, true, emptyMap())
+		}
+		assertTrue(lockWithoutProfile.message!!.contains("--lock-profile requires --profile"), lockWithoutProfile.message)
+
+		assertThrows(GradleException::class.java) {
+			resolveViewProfileSettings(root, emptyMap(), null, null, mapOf(ReactorConfig.KEY_PROFILE_LOCK to "yes"))
+		}
+
+		// Invalid boolean in <name>.lock fails strictly.
+		File(root, "gradle/profiles.properties").writeText("quickcheck.run=compile\nquickcheck.lock=yes\n")
+		assertThrows(GradleException::class.java) { loadReactorProfiles(root, emptyMap(), emptyMap()) }
+	}
+
+	@Test
+	fun `view-level profile lock blocks profile-field tampering, source-file swaps, direct filtered tests, and misconfiguration`() {
+		val root = createSampleReactor("view-lock-bypasses")
+		File(root, "gradle/profiles.properties").appendText(
+			"""
+
+			filteredonly.run=compile
+			filteredonly.choose=test --tests *
+			filteredonly.timeout=30s
+			filteredonly.lock=true
+			""".trimIndent() + "\n"
+		)
+
+		// 1. Invoking a <name>.lock=true profile directly cannot swap profiles.properties via CLI.
+		val swapProfilesOnDirect = runGradle(
+			root, ":app:filteredonly", "--tests", "AlphaTest",
+			"-Preactor.profiles.file=nonexistent.properties"
+		).buildAndFail()
+		assertTrue(swapProfilesOnDirect.output.contains(PROFILE_LOCKED_PREFIX), swapProfilesOnDirect.output)
+
+		// 2. Misconfigured reactor.profile.lock=true without reactor.profile fails loudly.
+		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile.lock=true\n")
+		val missingProfile = runGradle(root, ":app:compileJava").buildAndFail()
+		assertTrue(missingProfile.output.contains("requires reactor.profile to be set"), missingProfile.output)
+
+		// 3. Invalid boolean for reactor.profile.lock fails loudly.
+		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=quickcheck\nreactor.profile.lock=yes\n")
+		val badBool = runGradle(root, ":app:compileJava").buildAndFail()
+		assertTrue(badBool.output.contains("Invalid boolean"), badBool.output)
+
+		// 4. Locking an otherwise-unlocked profile (quickcheck) via reactor.profile.lock=true closes all CLI bypasses.
+		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=quickcheck\nreactor.profile.lock=true\n")
+		listOf(
+			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Pquickcheck.timeout=10m"),
+			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Pquickcheck.reject="),
+			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Preactor.profiles.file=other.properties"),
+			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Preactor.extensions.dir=/tmp"),
+			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Preactor.extensions.enabled=false"),
+			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Preactor.profile.lock=false"),
+			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Preactor.test.timeout=10m"),
+			arrayOf(":app:test", "--tests", "AlphaTest")
+		).forEach { args ->
+			val res = runGradle(root, *args).buildAndFail()
+			assertTrue(res.output.contains(PROFILE_LOCKED_PREFIX), "Expected PROFILE_LOCKED for ${args.joinToString(" ")}:\n${res.output}")
+		}
+		val unlockedProfileRun = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest").build()
+		assertEquals(TaskOutcome.SUCCESS, unlockedProfileRun.task(":app:quickcheck")?.outcome)
+
+		// 5. Filtered-only locked profile hints `<pattern>` (not `<pattern|*>`) when rejecting direct :test.
+		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=filteredonly\n")
+		val directOnFiltered = runGradle(root, ":app:test").buildAndFail()
+		assertTrue(directOnFiltered.output.contains(PROFILE_LOCKED_PREFIX), directOnFiltered.output)
+		assertTrue(directOnFiltered.output.contains("--tests <pattern>"), directOnFiltered.output)
+		assertFalse(directOnFiltered.output.contains("<pattern|*>"), directOnFiltered.output)
+	}
+
+	@Test
+	fun `createView and viewClone validate, persist, inherit, and unlock default view profiles`() {
+		val parent = File(tempDir, "view-profile-parent").apply { mkdirs() }
+		File(parent, "settings.gradle.kts").writeText("rootProject.name = \"view-profile-lab\"\n")
+		File(parent, "build.gradle.kts").writeText("// parent\n")
+		File(parent, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		File(parent, "gradle.properties").writeText("")
+		File(parent, "build-logic").mkdirs()
+		File(parent, "gradle/reactor.properties").apply {
+			parentFile.mkdirs()
+			writeText(
+				"""
+				reactor.name=view-profile-lab
+				reactor.modules.dir=modules
+				reactor.ignored.dirs=parent,gradle,build,.gradle,.git
+				reactor.profiles.file=gradle/profiles.properties
+				""".trimIndent() + "\n"
+			)
+		}
+		File(parent, "gradle/profiles.properties").writeText(
+			"""
+			quickcheck.run=compile
+			quickcheck.choose=test --tests *, test
+			quickcheck.timeout=30s
+			deployall.run=clean compile test
+			""".trimIndent() + "\n"
+		)
+		val appDir = File(parent, "modules/app").apply { mkdirs() }
+		File(appDir, "build.gradle.kts").writeText("plugins { id(\"java\") }\n")
+		appDir.gitInitAndCommit("init app", branch = "main")
+		val viewsDir = File(tempDir, "views").apply { mkdirs() }
+
+		fun newCreateView(name: String): CreateViewTask {
+			val proj = ProjectBuilder.builder().withProjectDir(parent).build()
+			return proj.tasks.register("createView_$name", CreateViewTask::class.java).get()
+		}
+
+		fun newViewClone(name: String): ViewCloneTask {
+			val proj = ProjectBuilder.builder().withProjectDir(parent).build()
+			return proj.tasks.register("viewClone_$name", ViewCloneTask::class.java).get()
+		}
+
+		// 1. Unknown --profile and --lock-profile without --profile fail before creating the view directory.
+		val badProfile = newCreateView("badProfile").apply {
+			module.set("app"); viewName.set("bad-profile"); viewsRoot.set(viewsDir.path); profile.set("unknown")
+		}
+		assertThrows(GradleException::class.java) { badProfile.createView() }
+		assertFalse(File(viewsDir, "bad-profile").exists())
+
+		val badLock = newCreateView("badLock").apply {
+			module.set("app"); viewName.set("bad-lock"); viewsRoot.set(viewsDir.path); lockProfile.set(true)
+		}
+		assertThrows(GradleException::class.java) { badLock.createView() }
+		assertFalse(File(viewsDir, "bad-lock").exists())
+
+		// 2. createView with --profile and --lock-profile writes both to gradle.view.properties.
+		newCreateView("locked").apply {
+			module.set("app"); viewName.set("locked-app"); viewsRoot.set(viewsDir.path)
+			profile.set("quickcheck"); lockProfile.set(true)
+		}.createView()
+		val lockedViewProps = readPropertiesFile(File(viewsDir, "locked-app/${ReactorConfig.FILE_VIEW_PROPS}"))
+		assertEquals("quickcheck", lockedViewProps[ReactorConfig.KEY_PROFILE])
+		assertEquals("true", lockedViewProps[ReactorConfig.KEY_PROFILE_LOCK])
+
+		// 3. Refreshing createView without flags preserves both profile and lock.
+		newCreateView("refresh").apply {
+			module.set("app"); viewName.set("locked-app"); viewsRoot.set(viewsDir.path)
+		}.createView()
+		val refreshedProps = readPropertiesFile(File(viewsDir, "locked-app/${ReactorConfig.FILE_VIEW_PROPS}"))
+		assertEquals("quickcheck", refreshedProps[ReactorConfig.KEY_PROFILE])
+		assertEquals("true", refreshedProps[ReactorConfig.KEY_PROFILE_LOCK])
+
+		// 4. viewClone inherits profile and lock by default, and supports overriding/unlocking via --profile / --no-lock-profile.
+		newViewClone("inherit").apply {
+			sourceView.set("locked-app"); slug.set("clone-inherited"); viewsRoot.set(viewsDir.path)
+		}.cloneView()
+		val inheritedCloneProps = readPropertiesFile(File(viewsDir, "clone-inherited/${ReactorConfig.FILE_VIEW_PROPS}"))
+		assertEquals("quickcheck", inheritedCloneProps[ReactorConfig.KEY_PROFILE])
+		assertEquals("true", inheritedCloneProps[ReactorConfig.KEY_PROFILE_LOCK])
+
+		newViewClone("override").apply {
+			sourceView.set("locked-app"); slug.set("clone-unlocked"); viewsRoot.set(viewsDir.path)
+			profile.set("deployall"); lockProfile.set(false)
+		}.cloneView()
+		val unlockedCloneProps = readPropertiesFile(File(viewsDir, "clone-unlocked/${ReactorConfig.FILE_VIEW_PROPS}"))
+		assertEquals("deployall", unlockedCloneProps[ReactorConfig.KEY_PROFILE])
+		assertNull(unlockedCloneProps[ReactorConfig.KEY_PROFILE_LOCK])
+
+		// 5. Re-running createView with --no-lock-profile (lockProfile=false) removes reactor.profile.lock while keeping profile.
+		newCreateView("unlock").apply {
+			module.set("app"); viewName.set("locked-app"); viewsRoot.set(viewsDir.path); lockProfile.set(false)
+		}.createView()
+		val unlockedViewProps = readPropertiesFile(File(viewsDir, "locked-app/${ReactorConfig.FILE_VIEW_PROPS}"))
+		assertEquals("quickcheck", unlockedViewProps[ReactorConfig.KEY_PROFILE])
+		assertNull(unlockedViewProps[ReactorConfig.KEY_PROFILE_LOCK])
+
+		// 6. viewClone with --lock-profile on a plain view that has no profile fails cleanly without creating target dir.
+		newCreateView("plain").apply {
+			module.set("app"); viewName.set("plain-app"); viewsRoot.set(viewsDir.path)
+		}.createView()
+		val badCloneLock = newViewClone("badLock").apply {
+			sourceView.set("plain-app"); slug.set("clone-bad-lock"); viewsRoot.set(viewsDir.path); lockProfile.set(true)
+		}
+		assertThrows(GradleException::class.java) { badCloneLock.cloneView() }
+		assertFalse(File(viewsDir, "clone-bad-lock").exists())
 	}
 }

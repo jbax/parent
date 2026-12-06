@@ -27,7 +27,8 @@ internal data class ReactorProfile(
 	val choose: List<ProfileChoice>,
 	val reject: List<String>,
 	val timeout: Duration?,
-	val propertyOverrides: Map<String, String>
+	val propertyOverrides: Map<String, String>,
+	val locked: Boolean = false
 ) {
 	fun expandedRunTasks(): List<String> = expandProfileTasks(run)
 
@@ -42,8 +43,39 @@ internal data class ReactorProfile(
 	fun rejectedTaskPatterns(): List<String> = reject.filterNot { it.startsWith("--") }
 }
 
+internal const val PROFILE_LOCKED_PREFIX = "PROFILE_LOCKED"
+
 private val PROFILE_NAME_REGEX = Regex("""^[A-Za-z][A-Za-z0-9_-]*$""")
-private val PROFILE_STANDARD_KEYS = setOf("run", "choose", "reject", "timeout")
+private val PROFILE_STANDARD_KEYS = setOf("run", "choose", "reject", "timeout", "lock")
+
+internal fun profileLockedException(detail: String): GradleException =
+	GradleException("$PROFILE_LOCKED_PREFIX: $detail")
+
+internal fun parseOptionalBoolean(raw: String?, source: String): Boolean =
+	raw?.trim()?.takeIf { it.isNotEmpty() }?.let { parseStrictBoolean(it, source, "expected true or false") } ?: false
+
+/// Resolved default profile and lock setting for a generated view or worktree clone.
+internal data class ViewProfileSelection(val profile: String?, val locked: Boolean)
+
+/// Resolves and validates `--profile` / `--lock-profile` options layered over any inherited view properties.
+internal fun resolveViewProfileSettings(
+	rootDir: File,
+	configValues: Map<String, String>,
+	explicitProfileRaw: String?,
+	explicitLock: Boolean?,
+	inheritedProps: Map<String, String>
+): ViewProfileSelection {
+	val explicitProfile = explicitProfileRaw?.trim()?.takeIf { it.isNotEmpty() }
+	if (explicitProfile != null) validateProfileName(rootDir, configValues, explicitProfile)
+	val resolvedProfile = explicitProfile
+		?: inheritedProps[ReactorConfig.KEY_PROFILE]?.trim()?.takeIf { it.isNotEmpty() }
+	val inheritedLock = parseOptionalBoolean(inheritedProps[ReactorConfig.KEY_PROFILE_LOCK], ReactorConfig.KEY_PROFILE_LOCK)
+	val resolvedLock = explicitLock ?: inheritedLock
+	if (resolvedLock && resolvedProfile == null) {
+		throw GradleException("--lock-profile requires --profile=<name> (or an existing default profile on the view).")
+	}
+	return ViewProfileSelection(resolvedProfile, resolvedLock)
+}
 
 /// Expands profile task shorthands such as `compile` into concrete Gradle task names.
 internal fun expandProfileTasks(tokens: List<String>): List<String> =
@@ -119,7 +151,8 @@ private fun siblingLocalProfilesFile(mainFile: File): File = if (mainFile.name.e
 internal fun loadReactorProfiles(
 	rootDir: File,
 	configValues: Map<String, String>,
-	projectProperties: Map<String, String>
+	projectProperties: Map<String, String>,
+	applyCli: Boolean = true
 ): Map<String, ReactorProfile> {
 	val files = resolveProfilesFiles(rootDir, configValues)
 	if (files.isEmpty()) return emptyMap()
@@ -150,15 +183,31 @@ internal fun loadReactorProfiles(
 		val dot = key.indexOf('.')
 		if (dot > 0) key.substring(0, dot) else null
 	}.toSet()
-
-	fun applyProfileOverride(key: String, value: String) {
-		val dot = key.indexOf('.')
-		if (dot > 0 && key.substring(0, dot) in declaredProfileNames) {
-			rawEntries[key] = stripInlineComment(value)
+	val lockedProfileNames = buildSet {
+		declaredProfileNames.forEach { name ->
+			if (parseOptionalBoolean(rawEntries["$name.lock"], "$name.lock")) add(name)
+		}
+		if (parseOptionalBoolean(configValues[ReactorConfig.KEY_PROFILE_LOCK], ReactorConfig.KEY_PROFILE_LOCK)) {
+			configValues[ReactorConfig.KEY_PROFILE]?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
 		}
 	}
-	System.getProperties().stringPropertyNames().forEach { key -> applyProfileOverride(key, System.getProperty(key)) }
-	projectProperties.forEach(::applyProfileOverride)
+
+	if (applyCli) {
+		fun applyProfileOverride(key: String, value: String) {
+			val dot = key.indexOf('.')
+			if (dot > 0) {
+				val profileName = key.substring(0, dot)
+				if (profileName in declaredProfileNames) {
+					if (profileName in lockedProfileNames) {
+						throw profileLockedException("Profile '$profileName' is locked and cannot be overridden via CLI property '$key'.")
+					}
+					rawEntries[key] = stripInlineComment(value)
+				}
+			}
+		}
+		System.getProperties().stringPropertyNames().forEach { key -> applyProfileOverride(key, System.getProperty(key)) }
+		projectProperties.forEach(::applyProfileOverride)
+	}
 
 	val grouped = LinkedHashMap<String, MutableMap<String, String>>()
 	rawEntries.forEach { (fullKey, value) ->
@@ -172,10 +221,7 @@ internal fun loadReactorProfiles(
 			throw GradleException("Invalid profile name '$profileName' in '$fullKey'; expected [A-Za-z][A-Za-z0-9_-]*.")
 		}
 		if (field !in PROFILE_STANDARD_KEYS && !field.startsWith("reactor.")) {
-			throw GradleException(
-				"Unknown profile property '$fullKey' in ${files.first().path}. " +
-					"Expected <profile>.{run|choose|reject|timeout} or <profile>.reactor.<property>."
-			)
+			throw GradleException("Unknown profile property '$fullKey' in ${files.first().path}. Expected <profile>.{run|choose|reject|timeout|lock} or <profile>.reactor.<property>.")
 		}
 		grouped.computeIfAbsent(profileName) { LinkedHashMap() }[field] = value
 	}
@@ -187,11 +233,21 @@ internal fun loadReactorProfiles(
 		val reject = fields["reject"]?.let(::parseProfileCsv).orEmpty()
 		val timeout = fields["timeout"]?.trim()?.takeIf { it.isNotEmpty() }
 			?.let { parseReactorDuration(it, "$name.timeout") }
+		val locked = parseOptionalBoolean(fields["lock"], "$name.lock")
 		val overrides = LinkedHashMap<String, String>()
 		fields.forEach { (k, v) -> if (k.startsWith("reactor.")) overrides[k] = v }
-		profiles[name] = ReactorProfile(name, run, choose, reject, timeout, overrides)
+		profiles[name] = ReactorProfile(name, run, choose, reject, timeout, overrides, locked)
 	}
 	return profiles
+}
+
+/// Validates that `profileName` is declared in the reactor's profiles files.
+internal fun validateProfileName(rootDir: File, configValues: Map<String, String>, profileName: String) {
+	val profiles = loadReactorProfiles(rootDir, configValues, emptyMap(), applyCli = false)
+	if (profileName !in profiles) {
+		val available = if (profiles.isEmpty()) "(none configured)" else profiles.keys.sorted().joinToString(", ")
+		throw GradleException("Unknown profile '$profileName'. Available profiles: $available")
+	}
 }
 
 /// Identifies the active profile from `reactor.profile` or from invoked shorthand task names.
@@ -417,6 +473,10 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	if (!isRoot) return
 
 	val activeProfile = resolveActiveProfile(profiles, config.allValues(), gradle.startParameter.taskNames) ?: return
+	val effectiveLocked = activeProfile.locked || parseOptionalBoolean(config.rawValue(ReactorConfig.KEY_PROFILE_LOCK), ReactorConfig.KEY_PROFILE_LOCK)
+	if (effectiveLocked && gradle.startParameter.taskNames.isEmpty()) {
+		throw profileLockedException("Profile '${activeProfile.name}' is locked as the default profile; bare './gradlew' is not allowed. " +"Run './gradlew :<module>:${activeProfile.name} ...'.")
+	}
 
 	val budgetServiceProvider = activeProfile.timeout?.let { timeout ->
 		gradle.sharedServices.registerIfAbsent("reactorProfileBudget", ProfileBudgetService::class.java) {
@@ -427,7 +487,7 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	}
 
 	gradle.taskGraph.whenReady {
-		enforceActiveProfile(activeProfile, this, allTasks, budgetServiceProvider)
+		enforceActiveProfile(activeProfile, effectiveLocked, this, allTasks, budgetServiceProvider)
 	}
 }
 
@@ -442,6 +502,7 @@ private val UPSTREAM_ARTIFACT_TASK_NAMES = setOf("jar", "shadowJar", "testJar")
 
 private fun Project.enforceActiveProfile(
 	profile: ReactorProfile,
+	locked: Boolean,
 	taskGraph: TaskExecutionGraph,
 	graphTasks: List<Task>,
 	budgetServiceProvider: Provider<ProfileBudgetService>?
@@ -544,6 +605,13 @@ private fun Project.enforceActiveProfile(
 				}
 			}
 		}
+	} else if (locked && profile.hasTestChoice()) {
+		val directTests = graphTasks.filterIsInstance<Test>()
+		if (directTests.isNotEmpty()) {
+			val testPatternHint = if (profile.allowsAllTests()) "<pattern|*>" else "<pattern>"
+			throw profileLockedException("Profile '${profile.name}' is locked and requires running tests through the '${profile.name}' profile task " +"(e.g. './gradlew :<module>:${profile.name} --tests $testPatternHint'). Direct test task(s) rejected: ${directTests.joinToString(", ") { it.path }}."
+			)
+		}
 	} else if (profile.choose.isNotEmpty() && profile.hasTestChoice() && !profile.allowsAllTests()) {
 		val unfilteredTests = graphTasks.filterIsInstance<Test>().filter { t ->
 			val cliPatterns = runCatching {
@@ -554,10 +622,7 @@ private fun Project.enforceActiveProfile(
 			cliPatterns.isEmpty() && t.filter.includePatterns.isEmpty()
 		}
 		if (unfilteredTests.isNotEmpty()) {
-			throw GradleException(
-				"Profile '${profile.name}' requires filtered tests (${profile.name}.choose=${profile.choose.joinToString(", ") { it.raw }}); " +
-					"unfiltered test task(s) rejected: ${unfilteredTests.joinToString(", ") { it.path }}."
-			)
+			throw GradleException("Profile '${profile.name}' requires filtered tests (${profile.name}.choose=${profile.choose.joinToString(", ") { it.raw }}); " +"unfiltered test task(s) rejected: ${unfilteredTests.joinToString(", ") { it.path }}.")
 		}
 	}
 
