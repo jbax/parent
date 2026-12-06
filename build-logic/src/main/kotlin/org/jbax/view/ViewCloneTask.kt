@@ -17,6 +17,8 @@ abstract class ViewCloneTask : ViewTask() {
 	@get:Input @get:Optional abstract val slug: Property<String>
 	@get:Input @get:Optional abstract val base: Property<String>
 	@get:Input @get:Optional abstract val branch: Property<String>
+	@get:Input @get:Optional abstract val profile: Property<String>
+	@get:Input @get:Optional abstract val lockProfile: Property<Boolean>
 
 	@Option(option = "source-view", description = "Shared plain view directory or absolute path.")
 	fun setSourceOption(value: String) { sourceView.set(value) }
@@ -26,6 +28,10 @@ abstract class ViewCloneTask : ViewTask() {
 	fun setBaseOption(value: String) { base.set(value) }
 	@Option(option = "branch", description = "Optional Git branch name for all participants (defaults to view/<timestamp>-<slug>).")
 	fun setBranchOption(value: String) { branch.set(value) }
+	@Option(option = "profile", description = "Optional default reactor profile for this clone (written as reactor.profile in gradle.view.properties).")
+	fun setProfileOption(value: String) { profile.set(value) }
+	@Option(option = "lock-profile", description = "Lock the clone's default profile against CLI overrides and direct test bypasses (reactor.profile.lock=true).")
+	fun setLockProfileOption(value: Boolean) { lockProfile.set(value) }
 
 	@TaskAction
 	fun cloneView() {
@@ -34,7 +40,7 @@ abstract class ViewCloneTask : ViewTask() {
 	}
 
 	private fun cloneInto(root: File) {
-		val usage = ViewSupport.usage("viewClone", "--source-view=<name|path> --slug=<slug> [--branch=<name>] [--base=<rev>] [--views-root=<dir>]")
+		val usage = ViewSupport.usage("viewClone", "--source-view=<name|path> --slug=<slug> [--branch=<name>] [--base=<rev>] [--profile=<name>] [--lock-profile] [--views-root=<dir>]")
 		val sourceValue = sourceView.orNull?.takeIf { it.isNotBlank() }
 			?: ViewSupport.currentView(taskProjectDir)?.path
 			?: throw GradleException("$usage\n${ViewSupport.availableLine("Shared views", ViewSupport.availableViews(root, setOf(ReactorViewKind.SHARED)))}")
@@ -47,6 +53,14 @@ abstract class ViewCloneTask : ViewTask() {
 		if (!File(source, ReactorConfig.FILE_VIEW_MANIFEST).isFile) {
 			throw GradleException("Not a shared plain view: $source\n${ViewSupport.availableLine("Shared views", ViewSupport.availableViews(root, setOf(ReactorViewKind.SHARED)))}")
 		}
+		val sourceViewProps = readPropertiesFile(File(source, ReactorConfig.FILE_VIEW_PROPS))
+		val profileSelection = resolveViewProfileSettings(
+			rootDir = taskRootDir,
+			configValues = taskConfig.allValues(),
+			explicitProfileRaw = profile.orNull,
+			explicitLock = lockProfile.orNull,
+			inheritedProps = sourceViewProps
+		)
 		if (target.exists()) throw GradleException("Clone already exists: $target")
 		val manifest = ViewManifest.read(source)
 		manifest.requireKind(ReactorViewKind.SHARED, source)
@@ -117,7 +131,7 @@ abstract class ViewCloneTask : ViewTask() {
 					)
 				)
 			}
-			writeProperties(source, target, manifest, slugValue, stamp, targetBranch, cloneParticipants)
+			writeProperties(sourceViewProps, target, manifest, slugValue, stamp, targetBranch, cloneParticipants, profileSelection)
 			ViewSupport.rewriteRefreshHook(root, source, target, slugValue)
 			if (cloneParticipants.any { it[ViewParticipant.FIELD_KIND] == ViewParticipant.KIND_NESTED_BUILD }) {
 				val buildDirName = taskConfig.value(ReactorConfig.KEY_BUILD_DIR, ReactorConfig.DEFAULT_BUILD_DIR)
@@ -156,7 +170,16 @@ abstract class ViewCloneTask : ViewTask() {
 		}
 	}
 
-	private fun writeProperties(source: File, target: File, manifest: ViewManifest, slugValue: String, stamp: String, branch: String, participants: List<Map<String, Any?>>) {
+	private fun writeProperties(
+		sourceViewProps: Map<String, String>,
+		target: File,
+		manifest: ViewManifest,
+		slugValue: String,
+		stamp: String,
+		branch: String,
+		participants: List<Map<String, Any?>>,
+		profileSelection: ViewProfileSelection
+	) {
 		val props = linkedMapOf(
 			ReactorConfig.KEY_NAME to "$slugValue-view",
 			ReactorConfig.KEY_VIEW to manifest.targets.joinToString(","),
@@ -168,8 +191,10 @@ abstract class ViewCloneTask : ViewTask() {
 			if (manifest.mode == ReactorViewPlanner.MODE_DEPENDENTS) put(ReactorConfig.KEY_VIEW_DEPENDENTS, "true")
 			if (participants.any { it[ViewParticipant.FIELD_KIND] == ViewParticipant.KIND_PRIVATE_TESTS }) put(ReactorConfig.KEY_PRIVATE_TEST_ROOT, ReactorConfig.DIR_TESTS)
 			val extDirs = resolvedExtensionsDirs(taskRootDir, taskConfig).map { it.canonicalFile.invariantSeparatorsPath }
-				.ifEmpty { parseCsvList(readPropertiesFile(File(source, ReactorConfig.FILE_VIEW_PROPS))[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty()) }
+				.ifEmpty { parseCsvList(sourceViewProps[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty()) }
 			if (extDirs.isNotEmpty()) put(ReactorConfig.KEY_EXTENSIONS_DIR, extDirs.joinToString(","))
+			if (profileSelection.profile != null) put(ReactorConfig.KEY_PROFILE, profileSelection.profile)
+			if (profileSelection.locked) put(ReactorConfig.KEY_PROFILE_LOCK, "true")
 		}
 		ViewSupport.writeProperties(target, props)
 	}

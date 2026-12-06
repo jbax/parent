@@ -161,6 +161,7 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_DOCS_SCM_BRANCH = "reactor.docs.scm.branch"
 		const val KEY_PROFILES_FILE = "reactor.profiles.file"
 		const val KEY_PROFILE = "reactor.profile"
+		const val KEY_PROFILE_LOCK = "reactor.profile.lock"
 		const val KEY_DEPS_BINARY = "reactor.deps.binary"
 		const val KEY_DEPS_BINARY_ALLOW_WORKTREE = "reactor.deps.binary.allow-worktree-versions"
 		const val KEY_EXTENSIONS_DIR = "reactor.extensions.dir"
@@ -329,22 +330,76 @@ private fun loadReactorConfig(
 	requestedTasks: List<String> = emptyList()
 ): ReactorConfig {
 	val values = readReactorPropertyFiles(rootDir, cliReactorValue(projectProperties, ReactorConfig.KEY_BUILD_DIR))
+	val fileProfileName = values[ReactorConfig.KEY_PROFILE]?.trim().orEmpty()
+	val fileProfileLocked = parseOptionalBoolean(values[ReactorConfig.KEY_PROFILE_LOCK], ReactorConfig.KEY_PROFILE_LOCK)
+	if (fileProfileLocked && fileProfileName.isEmpty()) {
+		throw GradleException("Invalid configuration: ${ReactorConfig.KEY_PROFILE_LOCK}=true requires ${ReactorConfig.KEY_PROFILE} to be set.")
+	}
+	val fileProfiles = loadReactorProfiles(rootDir, values, emptyMap(), applyCli = false)
+	val fileDefaultProfile = fileProfileName.takeIf { it.isNotEmpty() }?.let { fileProfiles[it] }
+	val defaultProfileLocked = fileProfileLocked || (fileDefaultProfile?.locked == true)
+	val invokedLockedInFile = requestedTasks
+		.map { it.substringAfterLast(':') }
+		.firstOrNull { fileProfiles[it]?.locked == true }
+
+	val cliKeys = LinkedHashSet<String>().apply {
+		addAll(projectProperties.keys)
+		System.getProperties().stringPropertyNames().forEach { key ->
+			if (isReactorConfigKey(key) || key in values || key.substringBefore('.') in fileProfiles) {
+				add(key)
+			}
+		}
+	}
+	val profileSourceKeys = setOf(ReactorConfig.KEY_PROFILES_FILE, ReactorConfig.KEY_EXTENSIONS_DIR, ReactorConfig.KEY_EXTENSIONS_ENABLED)
+	if (defaultProfileLocked) {
+		val forbiddenDefaultKeys = profileSourceKeys + setOf(ReactorConfig.KEY_PROFILE, ReactorConfig.KEY_PROFILE_LOCK)
+		val tampered = cliKeys.filter { it in forbiddenDefaultKeys }.sorted()
+		if (tampered.isNotEmpty()) {
+			throw profileLockedException(
+				"CLI override(s) ${tampered.joinToString(", ")} are forbidden because this view's default profile '$fileProfileName' is locked."
+			)
+		}
+	} else if (invokedLockedInFile != null) {
+		val tampered = cliKeys.filter { it in profileSourceKeys }.sorted()
+		if (tampered.isNotEmpty()) {
+			throw profileLockedException(
+				"Profile '$invokedLockedInFile' is locked and forbids CLI override(s) ${tampered.joinToString(", ")}."
+			)
+		}
+	}
+
 	val knownKeys = values.keys.toSet()
 
-	fun applyCliOverrides(target: MutableMap<String, String>) {
+	fun applyCliOverrides(target: MutableMap<String, String>, skipKeys: Set<String> = emptySet()) {
 		System.getProperties().stringPropertyNames()
-			.filter { it in knownKeys || isReactorConfigKey(it) }
+			.filter { (it in knownKeys || isReactorConfigKey(it)) && it !in skipKeys }
 			.forEach { target[it] = System.getProperty(it) }
-		projectProperties.forEach { (key, value) -> target[key] = value }
+		projectProperties.forEach { (key, value) -> if (key !in skipKeys) target[key] = value }
 	}
 
 	applyCliOverrides(values)
 
 	val profiles = loadReactorProfiles(rootDir, values, projectProperties)
 	val activeProfile = resolveActiveProfile(profiles, values, requestedTasks)
-	if (activeProfile != null && activeProfile.propertyOverrides.isNotEmpty()) {
-		activeProfile.propertyOverrides.forEach { (k, v) -> values[k] = v }
-		applyCliOverrides(values)
+	if (activeProfile != null) {
+		val effectiveLocked = activeProfile.locked || defaultProfileLocked
+		if (effectiveLocked) {
+			val lockedReactorKeys = buildSet {
+				add(ReactorConfig.KEY_TEST_TIMEOUT)
+				addAll(activeProfile.propertyOverrides.keys)
+			}
+			val tampered = cliKeys.filter { it in lockedReactorKeys }.sorted()
+			if (tampered.isNotEmpty()) {
+				throw profileLockedException(
+					"Profile '${activeProfile.name}' is locked and forbids CLI override(s) ${tampered.joinToString(", ")}."
+				)
+			}
+		}
+		if (activeProfile.propertyOverrides.isNotEmpty()) {
+			activeProfile.propertyOverrides.forEach { (k, v) -> values[k] = v }
+			val skipKeys = if (effectiveLocked) activeProfile.propertyOverrides.keys else emptySet()
+			applyCliOverrides(values, skipKeys)
+		}
 	}
 	return ReactorConfig(values)
 }

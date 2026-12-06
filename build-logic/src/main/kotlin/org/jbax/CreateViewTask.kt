@@ -15,6 +15,8 @@ abstract class CreateViewTask : ViewTask() {
 	@get:Input @get:Optional abstract val viewName: Property<String>
 	@get:Input @get:Optional abstract val jvmArgs: Property<String>
 	@get:Input @get:Optional abstract val dependents: Property<Boolean>
+	@get:Input @get:Optional abstract val profile: Property<String>
+	@get:Input @get:Optional abstract val lockProfile: Property<Boolean>
 
 	@Option(option = "module", description = "Target reactor module (required).")
 	fun setModuleOption(value: String) { module.set(value) }
@@ -24,6 +26,10 @@ abstract class CreateViewTask : ViewTask() {
 	fun setJvmArgsOption(value: String) { jvmArgs.set(value) }
 	@Option(option = "dependents", description = "Include modules that depend on the target.")
 	fun setDependentsOption(value: Boolean) { dependents.set(value) }
+	@Option(option = "profile", description = "Optional default reactor profile for this view (written as reactor.profile in gradle.view.properties).")
+	fun setProfileOption(value: String) { profile.set(value) }
+	@Option(option = "lock-profile", description = "Lock the view's default profile against CLI overrides and direct test bypasses (reactor.profile.lock=true).")
+	fun setLockProfileOption(value: Boolean) { lockProfile.set(value) }
 
 	@TaskAction
 	fun createView() {
@@ -32,7 +38,7 @@ abstract class CreateViewTask : ViewTask() {
 		val discoveredModules = reactorModules(taskRootDir, taskModulesRoot, taskConfig.ignoredDirs())
 		val availableModules = if (activeView.isNotBlank()) taskSubprojectNames else discoveredModules.map { it.name }.sorted()
 		if (moduleName.isEmpty()) {
-			throw GradleException("Usage: ./gradlew createView --module=<name> [--view-name=<slug>] [--dependents]\nAvailable modules: ${availableModules.joinToString(", ")}")
+			throw GradleException("Usage: ./gradlew createView --module=<name> [--view-name=<slug>] [--dependents] [--profile=<name>] [--lock-profile]\nAvailable modules: ${availableModules.joinToString(", ")}")
 		}
 		ViewSupport.validateSlug(moduleName)
 
@@ -59,6 +65,14 @@ abstract class CreateViewTask : ViewTask() {
 		) {
 			throw GradleException("Refusing to overwrite ${viewDir.absolutePath}: it is a ${existingKind?.id ?: "qualified"} view/clone, not a shared plain view.")
 		}
+		val preservedProps = readPreservedViewProperties(viewDir)
+		val profileSelection = resolveViewProfileSettings(
+			rootDir = taskRootDir,
+			configValues = taskConfig.allValues(),
+			explicitProfileRaw = profile.orNull,
+			explicitLock = lockProfile.orNull,
+			inheritedProps = preservedProps
+		)
 
 		val isDependents = dependents.getOrElse(false)
 		val mode = if (isDependents) ReactorViewPlanner.MODE_DEPENDENTS else ReactorViewPlanner.MODE_DEPENDENCIES
@@ -81,7 +95,7 @@ abstract class CreateViewTask : ViewTask() {
 
 		ViewSupport.copyBuildDefinition(parentDir, viewDir)
 		if (!File(viewDir, "gradlew").isFile) throw GradleException("Failed to copy gradlew into ${viewDir.absolutePath}")
-		writeViewProperties(viewDir, reactorRoot, moduleName, name, isDependents)
+		writeViewProperties(viewDir, reactorRoot, moduleName, name, isDependents, preservedProps, profileSelection)
 		writeGradleProperties(parentDir, viewDir, heap)
 		writeSettings(parentDir, viewDir, name)
 		writeRefreshHook(hookDir, hookFile, parentDir, viewDir, heap)
@@ -99,13 +113,25 @@ abstract class CreateViewTask : ViewTask() {
 			.save(File(viewDir, ReactorConfig.FILE_GRADLE_PROPS))
 	}
 
-	/// View/clone identity is immutable state; the refresh hook never rewrites it.
-	private fun writeViewProperties(viewDir: File, reactorRoot: File, moduleName: String, viewName: String, dependents: Boolean) {
-		val preservedKeys = setOf("reactor.view.nested")
+	private fun readPreservedViewProperties(viewDir: File): Map<String, String> {
+		val preservedKeys = setOf("reactor.view.nested", ReactorConfig.KEY_PROFILE, ReactorConfig.KEY_PROFILE_LOCK)
 		fun isPreserved(key: String): Boolean = key.startsWith("reactor.test.private.") || key in preservedKeys
 		val preserved = linkedMapOf<String, String>()
 		readPropertiesFile(File(viewDir, ReactorConfig.FILE_GRADLE_PROPS)).filterKeys(::isPreserved).forEach { (k, v) -> preserved[k] = v }
 		readPropertiesFile(File(viewDir, ReactorConfig.FILE_VIEW_PROPS)).filterKeys(::isPreserved).forEach { (k, v) -> preserved[k] = v }
+		return preserved
+	}
+
+	/// View/clone identity is immutable state; the refresh hook never rewrites it.
+	private fun writeViewProperties(
+		viewDir: File,
+		reactorRoot: File,
+		moduleName: String,
+		viewName: String,
+		dependents: Boolean,
+		preserved: Map<String, String>,
+		profileSelection: ViewProfileSelection
+	) {
 		val props = linkedMapOf(
 			ReactorConfig.KEY_NAME to "${taskConfig.value(ReactorConfig.KEY_NAME, "reactor").removeSuffix("-reactor")}-view-$viewName",
 			ReactorConfig.KEY_VIEW to moduleName,
@@ -116,6 +142,8 @@ abstract class CreateViewTask : ViewTask() {
 			val extDirs = resolvedExtensionsDirs(taskRootDir, taskConfig)
 			if (extDirs.isNotEmpty()) put(ReactorConfig.KEY_EXTENSIONS_DIR, extDirs.joinToString(",") { it.canonicalFile.invariantSeparatorsPath })
 			putAll(preserved)
+			if (profileSelection.profile != null) put(ReactorConfig.KEY_PROFILE, profileSelection.profile) else remove(ReactorConfig.KEY_PROFILE)
+			if (profileSelection.locked) put(ReactorConfig.KEY_PROFILE_LOCK, "true") else remove(ReactorConfig.KEY_PROFILE_LOCK)
 		}
 		ViewSupport.writeProperties(viewDir, props)
 	}

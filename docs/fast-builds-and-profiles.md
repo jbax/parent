@@ -47,6 +47,7 @@ For machine-local defaults that git ignores, put overrides in `gradle/reactor.lo
 | `reactor.notify.timeout` | `3s` | HTTP connect and read timeout for webhook conflict alerts (`ms`/`s`/`m`/`h`; blank uses JVM default). |
 | `reactor.profiles.file` | `gradle/profiles.properties` | Path to named build profiles (a sibling `.local.properties` file overlays automatically if present). |
 | `reactor.profile` | blank | Active profile enforced in guard mode on every gradle command (override via `-Preactor.profile=<name>`). |
+| `reactor.profile.lock` | `false` | Lock `reactor.profile` against CLI overrides, bare `./gradlew`, and direct `:test` bypasses (requires `reactor.profile`). |
 | `reactor.deps.binary` | blank | Upstream module dependencies resolved from pre-built jars instead of compiling their sources. |
 | `reactor.deps.binary.allow-worktree-versions` | `false` | Permit worktree-qualified versions like `1.0.210-2611271430` when resolving unpinned latest binary jars. |
 
@@ -57,8 +58,10 @@ Named profiles live in [gradle/profiles.properties](../gradle/profiles.propertie
 ```properties
 # Named reactor execution profiles loaded via reactor.profiles.file (optional local overrides in gradle/profiles.local.properties or in any reactor.extensions.dir folder).
 # Each profile <name> registers a shorthand Gradle task (e.g. ./gradlew :module:quickcheck --tests FooTest or ./gradlew deployall)
-# and can also guard arbitrary invocations via -Preactor.profile=<name> or reactor.profile=<name> in gradle/reactor.local.properties.
-# Any profile entry can be overridden from the command line via -P<profile>.<key>=<value> (e.g. -Pquickcheck.timeout=30s).
+# and can also guard arbitrary invocations via -Preactor.profile=<name> or reactor.profile=<name> in gradle/reactor.local.properties or gradle.view.properties
+# (views can set a default profile with `./gradlew createView --profile=<name>` / `./gradlew viewClone --profile=<name>` and `--lock-profile`).
+# Any profile entry can be overridden from the command line via -P<profile>.<key>=<value> (e.g. -Pquickcheck.timeout=30s)
+# unless `<profile>.lock=true` or `reactor.profile.lock=true` is set, which forbids CLI overrides, bare `./gradlew`, and direct `:test` bypasses.
 
 # Fast inner-loop compile and targeted/full test check with strict guardrails and timeout.
 quickcheck.run=compile
@@ -93,7 +96,7 @@ When a profile's `<name>.choose` lists non-test task choices instead of tests, p
 
 ### Profile fields
 
-Each profile supports five property types:
+Each profile supports six property types:
 
 | Field | Example | What it does |
 |---|---|---|
@@ -101,7 +104,8 @@ Each profile supports five property types:
 | `<name>.choose` | `test --tests *, test` | Comma-separated choices the caller must pick from (`test --tests *` allows filtered `--tests`, `test` allows `--tests *` / all tests, and other entries name task sets chosen via `--choose=<entry>`). |
 | `<name>.reject` | `javadoc, spotbugs*, jacoco*, --rerun-tasks` | Comma-separated task name globs (`*` / `?`) or `--rerun-tasks` blocked whenever the profile is active. Rejecting `--rerun-tasks` guides callers toward single-task `--rerun` (like `:text:test --rerun --tests FooTest`). |
 | `<name>.timeout` | `15s` or `30m` | Wall-clock budget for the whole command (`ms`, `s`, `m`, or `h`). Clamps every `Test` task's `timeout` to the remaining budget and fails with `PROFILE_TIMEOUT_EXCEEDED` plus a `TOP_TASKS` timing list if exceeded. |
-| `<name>.reactor.<key>` | `quickcheck.reactor.test.reports=false` | Profile-specific override for any `reactor.*` property. Explicit `-P` / `-D` CLI flags still win over profile defaults. |
+| `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` CLI tampering (profile keys, `reactor.test.timeout`, profile overrides, and profile source paths), bare `./gradlew`, and direct `:test` bypasses. |
+| `<name>.reactor.<key>` | `quickcheck.reactor.test.reports=false` | Profile-specific override for any `reactor.*` property. Explicit `-P` / `-D` CLI flags win over profile defaults unless the profile is locked. |
 
 ### Enforcing a profile in guard mode
 
@@ -116,6 +120,17 @@ You don't have to invoke the shorthand task name to benefit from a profile's `re
 ```
 
 If you want guard mode active by default on your machine, pin `reactor.profile=quickcheck` in `gradle/reactor.local.properties` (and override it per run with `-Preactor.profile=` when you need a full build).
+
+### Per-view default profiles and locking
+
+When creating a shared view or worktree clone, you can pin a default profile (and optionally lock it) in `gradle.view.properties`:
+
+```bash
+./gradlew createView --module=text --profile=quickcheck --lock-profile
+./gradlew viewClone --source-view=text --slug=fix-parser --profile=quickcheck --lock-profile
+```
+
+`viewClone` inherits the source view's `reactor.profile` and `reactor.profile.lock` automatically unless overridden with `--profile=<name>` or `--no-lock-profile`. When a profile is locked (via `reactor.profile.lock=true` or `<name>.lock=true`), CLI tampering with profile fields, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout`, or any `<name>.reactor.*` override fails with `PROFILE_LOCKED`, alongside bare `./gradlew` and direct `:test` bypasses.
 
 ## Part 4: Binary jar dependency substitution (`reactor.deps.binary`)
 
