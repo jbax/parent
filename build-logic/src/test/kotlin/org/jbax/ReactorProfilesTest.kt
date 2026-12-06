@@ -633,6 +633,27 @@ class ReactorProfilesTest {
 		assertTrue(directOnFiltered.output.contains(PROFILE_LOCKED_PREFIX), directOnFiltered.output)
 		assertTrue(directOnFiltered.output.contains("--tests <pattern>"), directOnFiltered.output)
 		assertFalse(directOnFiltered.output.contains("<pattern|*>"), directOnFiltered.output)
+
+		// 6. IntelliJ Gradle sync (-Didea.sync.active=true with no build/test tasks) succeeds on locked views,
+		// while passing -Didea.sync.active=true on :test, rejected tasks, or timeout overrides still fails with PROFILE_LOCKED.
+		assertTrue(isIdeSyncInvocation(emptyList(), mapOf("idea.sync.active" to "true")) { null })
+		assertTrue(isIdeSyncInvocation(listOf(":prepareKotlinBuildScriptModel", "ijDownloadSources1"), mapOf("idea.sync.active" to "true")) { null })
+		assertFalse(isIdeSyncInvocation(emptyList(), emptyMap()) { null })
+		assertFalse(isIdeSyncInvocation(listOf(":app:test"), mapOf("idea.sync.active" to "true")) { null })
+		assertFalse(isIdeSyncInvocation(listOf(":app:build"), mapOf("idea.sync.active" to "true")) { null })
+
+		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=quickcheck\nreactor.profile.lock=true\n")
+		val ideSyncOk = runGradle(root, "-Didea.sync.active=true").build()
+		assertEquals(TaskOutcome.SUCCESS, ideSyncOk.task(":help")?.outcome)
+
+		val spoofedTest = runGradle(root, ":app:test", "-Didea.sync.active=true").buildAndFail()
+		assertTrue(spoofedTest.output.contains(PROFILE_LOCKED_PREFIX), spoofedTest.output)
+
+		val spoofedTimeout = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "-Pquickcheck.timeout=10m", "-Didea.sync.active=true").buildAndFail()
+		assertTrue(spoofedTimeout.output.contains(PROFILE_LOCKED_PREFIX), spoofedTimeout.output)
+
+		val spoofedBuild = runGradle(root, ":app:build", "-Didea.sync.active=true").buildAndFail()
+		assertTrue(spoofedBuild.output.contains("rejects task"), spoofedBuild.output)
 	}
 
 	@Test

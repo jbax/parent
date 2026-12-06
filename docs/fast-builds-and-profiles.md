@@ -130,7 +130,7 @@ When creating a shared view or worktree clone, you can pin a default profile (an
 ./gradlew viewClone --source-view=text --slug=fix-parser --profile=quickcheck --lock-profile
 ```
 
-`viewClone` inherits the source view's `reactor.profile` and `reactor.profile.lock` automatically unless overridden with `--profile=<name>` or `--no-lock-profile`. When a profile is locked (via `reactor.profile.lock=true` or `<name>.lock=true`), CLI tampering with profile fields, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout`, or any `<name>.reactor.*` override fails with `PROFILE_LOCKED`, alongside bare `./gradlew` and direct `:test` bypasses.
+`viewClone` inherits the source view's `reactor.profile` and `reactor.profile.lock` automatically unless overridden with `--profile=<name>` or `--no-lock-profile`. When a profile is locked (via `reactor.profile.lock=true` or `<name>.lock=true`), CLI tampering with profile fields, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout`, or any `<name>.reactor.*` override fails with `PROFILE_LOCKED`, alongside bare `./gradlew` and direct `:test` bypasses. IntelliJ Gradle import/sync (`-Didea.sync.active=true` with no build or test tasks) is exempted automatically so locked views still open cleanly in the IDE without allowing test or timeout bypasses.
 
 ## Part 4: Binary jar dependency substitution (`reactor.deps.binary`)
 

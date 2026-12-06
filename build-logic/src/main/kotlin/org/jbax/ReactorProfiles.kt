@@ -54,6 +54,21 @@ internal fun profileLockedException(detail: String): GradleException =
 internal fun parseOptionalBoolean(raw: String?, source: String): Boolean =
 	raw?.trim()?.takeIf { it.isNotEmpty() }?.let { parseStrictBoolean(it, source, "expected true or false") } ?: false
 
+/// True when Gradle is running an IntelliJ IDEA project import/sync (`-Didea.sync.active=true` with no build/test
+/// tasks requested). Build, packaging, and test tasks always return false so agents cannot abuse the flag.
+internal fun isIdeSyncInvocation(
+	taskNames: List<String>,
+	systemPropertiesArgs: Map<String, String>,
+	systemPropertyLookup: (String) -> String? = System::getProperty
+): Boolean {
+	val syncFlag = systemPropertiesArgs["idea.sync.active"] ?: systemPropertyLookup("idea.sync.active")
+	if (!syncFlag?.trim().equals("true", ignoreCase = true)) return false
+	return taskNames.all { raw ->
+		val simple = raw.substringAfterLast(':')
+		simple == "prepareKotlinBuildScriptModel" || simple.startsWith("ij")
+	}
+}
+
 /// Resolved default profile and lock setting for a generated view or worktree clone.
 internal data class ViewProfileSelection(val profile: String?, val locked: Boolean)
 
@@ -474,11 +489,15 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 
 	val activeProfile = resolveActiveProfile(profiles, config.allValues(), gradle.startParameter.taskNames) ?: return
 	val effectiveLocked = activeProfile.locked || parseOptionalBoolean(config.rawValue(ReactorConfig.KEY_PROFILE_LOCK), ReactorConfig.KEY_PROFILE_LOCK)
-	if (effectiveLocked && gradle.startParameter.taskNames.isEmpty()) {
-		throw profileLockedException("Profile '${activeProfile.name}' is locked as the default profile; bare './gradlew' is not allowed. " +"Run './gradlew :<module>:${activeProfile.name} ...'.")
+	val ideSync = isIdeSyncInvocation(gradle.startParameter.taskNames, gradle.startParameter.systemPropertiesArgs)
+	if (effectiveLocked && gradle.startParameter.taskNames.isEmpty() && !ideSync) {
+		throw profileLockedException(
+			"Profile '${activeProfile.name}' is locked as the default profile; bare './gradlew' is not allowed. " +
+				"Run './gradlew :<module>:${activeProfile.name} ...'."
+		)
 	}
 
-	val budgetServiceProvider = activeProfile.timeout?.let { timeout ->
+	val budgetServiceProvider = if (ideSync) null else activeProfile.timeout?.let { timeout ->
 		gradle.sharedServices.registerIfAbsent("reactorProfileBudget", ProfileBudgetService::class.java) {
 			parameters.profileName.set(activeProfile.name)
 			parameters.timeoutMillis.set(timeout.toMillis())
@@ -487,6 +506,7 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	}
 
 	gradle.taskGraph.whenReady {
+		if (ideSync && allTasks.none { it is Test }) return@whenReady
 		enforceActiveProfile(activeProfile, effectiveLocked, this, allTasks, budgetServiceProvider)
 	}
 }
