@@ -2,12 +2,16 @@ package org.jbax
 
 import org.gradle.api.*
 import org.gradle.api.execution.*
+import org.gradle.api.invocation.*
+import org.gradle.api.logging.*
+import org.gradle.api.logging.configuration.*
 import org.gradle.api.provider.*
 import org.gradle.api.services.*
 import org.gradle.api.tasks.*
 import org.gradle.api.tasks.options.*
 import org.gradle.api.tasks.testing.*
 import java.io.*
+import java.lang.reflect.*
 import java.time.*
 import java.util.concurrent.*
 
@@ -26,6 +30,7 @@ internal data class ReactorProfile(
 	val run: List<String>,
 	val choose: List<ProfileChoice>,
 	val reject: List<String>,
+	val require: List<String> = emptyList(),
 	val timeout: Duration?,
 	val propertyOverrides: Map<String, String>,
 	val locked: Boolean = false
@@ -38,15 +43,109 @@ internal data class ReactorProfile(
 
 	fun allowsFilteredTests(): Boolean = choose.isEmpty() || choose.any { it is ProfileChoice.FilteredTests || it is ProfileChoice.AllTests }
 
-	fun rejectsRerunTasks(): Boolean = reject.any { it.equals("--rerun-tasks", ignoreCase = true) }
+	fun rejectedFlags(): List<String> = reject.filter { it.startsWith("--") }
 
 	fun rejectedTaskPatterns(): List<String> = reject.filterNot { it.startsWith("--") }
+
+	fun requiredFlags(): List<String> = require.filter { it.startsWith("--") }
+
+	fun requiredTaskPatterns(): List<String> = require.filterNot { it.startsWith("--") }
 }
 
 internal const val PROFILE_LOCKED_PREFIX = "PROFILE_LOCKED"
+internal const val DEFAULT_PROFILE_NAME = "default"
 
 private val PROFILE_NAME_REGEX = Regex("""^[A-Za-z][A-Za-z0-9_-]*$""")
-private val PROFILE_STANDARD_KEYS = setOf("run", "choose", "reject", "timeout", "lock")
+private val PROFILE_STANDARD_KEYS = setOf("run", "choose", "reject", "require", "timeout", "lock")
+
+private fun startParameterOptionBoolean(gradle: Gradle, getterName: String): Boolean? = runCatching {
+	val sp = gradle.startParameter
+	val valueObj = sp.javaClass.getMethod(getterName).invoke(sp) ?: return@runCatching null
+	valueObj.javaClass.getMethod("get").invoke(valueObj) as? Boolean
+}.getOrNull()
+
+private val GLOBAL_CLI_FLAG_CHECKS: Map<String, (Gradle, (String) -> String?) -> Boolean> = mapOf(
+	"--no-daemon" to { g, lookup -> isSingleUseDaemon(g, lookup) },
+	"--daemon" to { g, lookup -> !isSingleUseDaemon(g, lookup) },
+	"--rerun-tasks" to { g, _ -> g.startParameter.isRerunTasks },
+	"--dry-run" to { g, _ -> g.startParameter.isDryRun },
+	"--continue" to { g, _ -> g.startParameter.isContinueOnFailure },
+	"--continuous" to { g, _ -> g.startParameter.isContinuous },
+	"--parallel" to { g, _ -> g.startParameter.isParallelProjectExecutionEnabled },
+	"--no-parallel" to { g, _ -> !g.startParameter.isParallelProjectExecutionEnabled },
+	"--configure-on-demand" to { g, _ -> g.startParameter.isConfigureOnDemand },
+	"--no-configure-on-demand" to { g, _ -> !g.startParameter.isConfigureOnDemand },
+	"--no-rebuild" to { g, _ -> !g.startParameter.isBuildProjectDependencies },
+	"--build-cache" to { g, _ -> g.startParameter.isBuildCacheEnabled },
+	"--no-build-cache" to { g, _ -> !g.startParameter.isBuildCacheEnabled },
+	"--offline" to { g, _ -> g.startParameter.isOffline },
+	"--refresh-dependencies" to { g, _ -> g.startParameter.isRefreshDependencies },
+	"--profile" to { g, _ -> g.startParameter.isProfile },
+	"--scan" to { g, _ -> g.startParameter.isBuildScan },
+	"--no-scan" to { g, _ -> g.startParameter.isNoBuildScan },
+	"--write-locks" to { g, _ -> g.startParameter.isWriteDependencyLocks },
+	"--refresh-keys" to { g, _ -> g.startParameter.isRefreshKeys },
+	"--export-keys" to { g, _ -> g.startParameter.isExportKeys },
+	"--init-script" to { g, _ -> g.startParameter.initScripts.isNotEmpty() },
+	"--configuration-cache" to { g, _ -> startParameterOptionBoolean(g, "getConfigurationCache") == true },
+	"--no-configuration-cache" to { g, _ -> startParameterOptionBoolean(g, "getConfigurationCache") == false },
+	"--quiet" to { g, _ -> g.startParameter.logLevel == LogLevel.QUIET },
+	"--warn" to { g, _ -> g.startParameter.logLevel == LogLevel.WARN },
+	"--info" to { g, _ -> g.startParameter.logLevel == LogLevel.INFO },
+	"--debug" to { g, _ -> g.startParameter.logLevel == LogLevel.DEBUG },
+	"--stacktrace" to { g, _ ->
+		g.startParameter.showStacktrace == ShowStacktrace.ALWAYS || g.startParameter.showStacktrace == ShowStacktrace.ALWAYS_FULL
+	},
+	"--full-stacktrace" to { g, _ -> g.startParameter.showStacktrace == ShowStacktrace.ALWAYS_FULL }
+)
+
+private fun hasTaskRequestFlag(gradle: Gradle, flag: String): Boolean {
+	val matchPrefix = if ('=' in flag) null else "$flag="
+	return gradle.startParameter.taskRequests.any { request ->
+		request.args.any { arg -> arg == flag || (matchPrefix != null && arg.startsWith(matchPrefix)) }
+	}
+}
+
+/// Evaluates whether a CLI flag (global Gradle flag or arbitrary task option) is active for this build.
+internal fun isCliFlagActive(
+	gradle: Gradle,
+	rawFlag: String,
+	systemPropertyLookup: (String) -> String? = System::getProperty
+): Boolean {
+	val flag = rawFlag.trim()
+	if (flag.isEmpty()) return false
+	val lower = flag.lowercase()
+	GLOBAL_CLI_FLAG_CHECKS[lower]?.let { check -> return check(gradle, systemPropertyLookup) }
+	if (lower.startsWith("--console=")) {
+		return gradle.startParameter.consoleOutput.name.equals(lower.removePrefix("--console="), ignoreCase = true)
+	}
+	if (lower.startsWith("--warning-mode=")) {
+		return gradle.startParameter.warningMode.name.equals(lower.removePrefix("--warning-mode="), ignoreCase = true)
+	}
+	return hasTaskRequestFlag(gradle, flag)
+}
+
+/// True when the current build is running without a reusable Gradle daemon (`--no-daemon` or `-Dorg.gradle.daemon=false`).
+internal fun isSingleUseDaemon(
+	gradle: Gradle,
+	systemPropertyLookup: (String) -> String? = System::getProperty
+): Boolean {
+	val daemonProp = gradle.startParameter.systemPropertiesArgs["org.gradle.daemon"] ?: systemPropertyLookup("org.gradle.daemon")
+	if (daemonProp?.trim().equals("false", ignoreCase = true)) return true
+	return runCatching {
+		val loader = gradle.javaClass.classLoader
+		val gradleInternal = Class.forName("org.gradle.api.internal.GradleInternal", false, loader)
+		val serviceRegistry = Class.forName("org.gradle.internal.service.ServiceRegistry", false, loader)
+		val scanInfoClass = Class.forName("org.gradle.launcher.daemon.server.scaninfo.DaemonScanInfo", false, loader)
+		val services = gradleInternal.getMethod("getServices").invoke(gradle)
+		val scanInfo = serviceRegistry.getMethod("find", Type::class.java).invoke(services, scanInfoClass)
+		if (scanInfo != null) {
+			scanInfoClass.getMethod("isSingleUse").invoke(scanInfo) as? Boolean ?: false
+		} else {
+			false
+		}
+	}.getOrDefault(false)
+}
 
 internal fun profileLockedException(detail: String): GradleException =
 	GradleException("$PROFILE_LOCKED_PREFIX: $detail")
@@ -236,7 +335,7 @@ internal fun loadReactorProfiles(
 			throw GradleException("Invalid profile name '$profileName' in '$fullKey'; expected [A-Za-z][A-Za-z0-9_-]*.")
 		}
 		if (field !in PROFILE_STANDARD_KEYS && !field.startsWith("reactor.")) {
-			throw GradleException("Unknown profile property '$fullKey' in ${files.first().path}. Expected <profile>.{run|choose|reject|timeout|lock} or <profile>.reactor.<property>.")
+			throw GradleException("Unknown profile property '$fullKey' in ${files.first().path}. Expected <profile>.{run|choose|reject|require|timeout|lock} or <profile>.reactor.<property>.")
 		}
 		grouped.computeIfAbsent(profileName) { LinkedHashMap() }[field] = value
 	}
@@ -246,12 +345,13 @@ internal fun loadReactorProfiles(
 		val run = fields["run"]?.let(::parseProfileRunTokens).orEmpty()
 		val choose = fields["choose"]?.let(::parseProfileCsv).orEmpty().map(::parseProfileChoice)
 		val reject = fields["reject"]?.let(::parseProfileCsv).orEmpty()
+		val require = fields["require"]?.let(::parseProfileCsv).orEmpty()
 		val timeout = fields["timeout"]?.trim()?.takeIf { it.isNotEmpty() }
 			?.let { parseReactorDuration(it, "$name.timeout") }
 		val locked = parseOptionalBoolean(fields["lock"], "$name.lock")
 		val overrides = LinkedHashMap<String, String>()
 		fields.forEach { (k, v) -> if (k.startsWith("reactor.")) overrides[k] = v }
-		profiles[name] = ReactorProfile(name, run, choose, reject, timeout, overrides, locked)
+		profiles[name] = ReactorProfile(name, run, choose, reject, require, timeout, overrides, locked)
 	}
 	return profiles
 }
@@ -295,7 +395,7 @@ internal fun resolveActiveProfile(
 			"Cannot combine multiple profile tasks in one build: ${invokedProfileNames.joinToString(", ")}."
 		)
 	}
-	return invokedProfileNames.firstOrNull()?.let { profiles[it] }
+	return invokedProfileNames.firstOrNull()?.let { profiles[it] } ?: profiles[DEFAULT_PROFILE_NAME]
 }
 
 internal fun resolveActiveProfileForProject(project: Project): ReactorProfile? {
@@ -431,6 +531,7 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	val targetPath = project.path
 	val profileTasksByName = LinkedHashMap<String, TaskProvider<ProfileTask>>()
 	profiles.values.forEach { profile ->
+		if (profile.name == DEFAULT_PROFILE_NAME && profile.run.isEmpty() && profile.choose.isEmpty()) return@forEach
 		if (tasks.findByName(profile.name) == null) {
 			val provider = tasks.register(profile.name, ProfileTask::class.java) {
 				group = "profiles"
@@ -488,9 +589,13 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	if (!isRoot) return
 
 	val activeProfile = resolveActiveProfile(profiles, config.allValues(), gradle.startParameter.taskNames) ?: return
-	val effectiveLocked = activeProfile.locked || parseOptionalBoolean(config.rawValue(ReactorConfig.KEY_PROFILE_LOCK), ReactorConfig.KEY_PROFILE_LOCK)
+	val pinnedProfile = config.rawValue(ReactorConfig.KEY_PROFILE)?.trim().orEmpty().isNotEmpty()
+	val effectiveLocked = activeProfile.locked ||
+		(pinnedProfile && parseOptionalBoolean(config.rawValue(ReactorConfig.KEY_PROFILE_LOCK), ReactorConfig.KEY_PROFILE_LOCK))
 	val ideSync = isIdeSyncInvocation(gradle.startParameter.taskNames, gradle.startParameter.systemPropertiesArgs)
-	if (effectiveLocked && gradle.startParameter.taskNames.isEmpty() && !ideSync) {
+	if (effectiveLocked && gradle.startParameter.taskNames.isEmpty() && !ideSync &&
+		(pinnedProfile || activeProfile.run.isNotEmpty() || activeProfile.choose.isNotEmpty())
+	) {
 		throw profileLockedException(
 			"Profile '${activeProfile.name}' is locked as the default profile; bare './gradlew' is not allowed. " +
 				"Run './gradlew :<module>:${activeProfile.name} ...'."
@@ -511,6 +616,74 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	}
 }
 
+private val REJECT_FLAG_HINTS = mapOf(
+	"--rerun-tasks" to " Use Gradle's single-task '--rerun' option instead (e.g. ':module:test --rerun --tests FooTest').",
+	"--no-daemon" to " Reuse the Gradle daemon instead of spawning a single-use JVM."
+)
+
+private fun Project.enforceRejectedFlags(flags: List<String>, sourceLabel: String) {
+	flags.forEach { flag ->
+		if (isCliFlagActive(gradle, flag)) {
+			val hint = REJECT_FLAG_HINTS[flag.lowercase()].orEmpty()
+			throw GradleException("$sourceLabel rejects '$flag'.$hint")
+		}
+	}
+}
+
+private fun Project.enforceRequiredFlags(flags: List<String>, sourceLabel: String) {
+	flags.forEach { flag ->
+		if (!isCliFlagActive(gradle, flag)) {
+			throw GradleException("$sourceLabel requires '$flag'.")
+		}
+	}
+}
+
+private fun enforceRequiredTasks(
+	taskPatterns: List<String>,
+	sourceLabel: String,
+	patternSource: String,
+	graphTasks: List<Task>
+) {
+	taskPatterns.forEach { pattern ->
+		val regex = globToRegex(pattern)
+		if (graphTasks.none { regex.matches(it.name) }) {
+			throw GradleException("$sourceLabel requires a task matching '$pattern' (from $patternSource).")
+		}
+	}
+}
+
+private fun Project.enforceRejectedTasks(
+	taskPatterns: List<String>,
+	sourceLabel: String,
+	patternSource: String,
+	exemptTaskName: String?,
+	taskGraph: TaskExecutionGraph,
+	graphTasks: List<Task>
+) {
+	val rejectMatchers = taskPatterns.map { it to globToRegex(it) }
+	if (rejectMatchers.isEmpty()) return
+	val explicitlyRequestedTasks = gradle.startParameter.taskNames.map { it.trim() }.toSet()
+	graphTasks.forEach { task ->
+		if (exemptTaskName != null && task.name == exemptTaskName) return@forEach
+		val matched = rejectMatchers.firstOrNull { (_, regex) -> regex.matches(task.name) }
+		if (matched != null) {
+			val explicitlyRequested = task.path in explicitlyRequestedTasks ||
+				task.path.removePrefix(":") in explicitlyRequestedTasks ||
+				task.name in explicitlyRequestedTasks
+			val isUpstreamCrossProjectArtifact = !explicitlyRequested &&
+				task.name in UPSTREAM_ARTIFACT_TASK_NAMES &&
+				graphTasks.any { other ->
+					other.project.path != task.project.path && taskGraph.getDependencies(other).contains(task)
+				}
+			if (!isUpstreamCrossProjectArtifact) {
+				throw GradleException(
+					"$sourceLabel rejects task '${task.path}' (matched $patternSource pattern '${matched.first}')."
+				)
+			}
+		}
+	}
+}
+
 private fun applyTestPatterns(testTasks: List<Test>, patterns: List<String>, multiModuleUnqualified: Boolean) {
 	testTasks.forEach { testTask ->
 		patterns.forEach { pattern -> testTask.filter.includeTestsMatching(pattern) }
@@ -527,35 +700,10 @@ private fun Project.enforceActiveProfile(
 	graphTasks: List<Task>,
 	budgetServiceProvider: Provider<ProfileBudgetService>?
 ) {
-	if (profile.rejectsRerunTasks() && gradle.startParameter.isRerunTasks) {
-		throw GradleException(
-			"Profile '${profile.name}' rejects '--rerun-tasks'. Use Gradle's single-task '--rerun' option instead (e.g. ':module:test --rerun --tests FooTest')."
-		)
-	}
-
-	val explicitlyRequestedTasks = gradle.startParameter.taskNames.map { it.trim() }.toSet()
-	val rejectMatchers = profile.rejectedTaskPatterns().map { it to globToRegex(it) }
-	if (rejectMatchers.isNotEmpty()) {
-		graphTasks.forEach { task ->
-			if (task.name == profile.name) return@forEach
-			val matched = rejectMatchers.firstOrNull { (_, regex) -> regex.matches(task.name) }
-			if (matched != null) {
-				val explicitlyRequested = task.path in explicitlyRequestedTasks ||
-					task.path.removePrefix(":") in explicitlyRequestedTasks ||
-					task.name in explicitlyRequestedTasks
-				val isUpstreamCrossProjectArtifact = !explicitlyRequested &&
-					task.name in UPSTREAM_ARTIFACT_TASK_NAMES &&
-					graphTasks.any { other ->
-						other.project.path != task.project.path && taskGraph.getDependencies(other).contains(task)
-					}
-				if (!isUpstreamCrossProjectArtifact) {
-					throw GradleException(
-						"Profile '${profile.name}' rejects task '${task.path}' (matched ${profile.name}.reject pattern '${matched.first}')."
-					)
-				}
-			}
-		}
-	}
+	enforceRejectedFlags(profile.rejectedFlags(), "Profile '${profile.name}'")
+	enforceRequiredFlags(profile.requiredFlags(), "Profile '${profile.name}'")
+	enforceRejectedTasks(profile.rejectedTaskPatterns(), "Profile '${profile.name}'", "${profile.name}.reject", profile.name, taskGraph, graphTasks)
+	enforceRequiredTasks(profile.requiredTaskPatterns(), "Profile '${profile.name}'", "${profile.name}.require", graphTasks)
 
 	val invokedProfileTasks = graphTasks.filterIsInstance<ProfileTask>().filter { it.profileName == profile.name }
 	val multiModuleUnqualified = invokedProfileTasks.count { it.project.path != ":" } > 1 &&

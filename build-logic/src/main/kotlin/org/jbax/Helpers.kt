@@ -336,11 +336,14 @@ private fun loadReactorConfig(
 		throw GradleException("Invalid configuration: ${ReactorConfig.KEY_PROFILE_LOCK}=true requires ${ReactorConfig.KEY_PROFILE} to be set.")
 	}
 	val fileProfiles = loadReactorProfiles(rootDir, values, emptyMap(), applyCli = false)
-	val fileDefaultProfile = fileProfileName.takeIf { it.isNotEmpty() }?.let { fileProfiles[it] }
-	val defaultProfileLocked = fileProfileLocked || (fileDefaultProfile?.locked == true)
-	val invokedLockedInFile = requestedTasks
+	val filePinnedProfile = fileProfileName.takeIf { it.isNotEmpty() }?.let { fileProfiles[it] }
+	val defaultProfileLocked = fileProfileLocked || (filePinnedProfile?.locked == true)
+	val invokedInFile = requestedTasks
 		.map { it.substringAfterLast(':') }
-		.firstOrNull { fileProfiles[it]?.locked == true }
+		.filter { it in fileProfiles }
+		.distinct()
+	val invokedLockedInFile = invokedInFile.firstOrNull { fileProfiles[it]?.locked == true }
+	val fallbackDefaultLocked = fileProfileName.isEmpty() && invokedInFile.isEmpty() && fileProfiles[DEFAULT_PROFILE_NAME]?.locked == true
 
 	val cliKeys = LinkedHashSet<String>().apply {
 		addAll(projectProperties.keys)
@@ -364,6 +367,14 @@ private fun loadReactorConfig(
 		if (tampered.isNotEmpty()) {
 			throw profileLockedException(
 				"Profile '$invokedLockedInFile' is locked and forbids CLI override(s) ${tampered.joinToString(", ")}."
+			)
+		}
+	} else if (fallbackDefaultLocked) {
+		val forbiddenFallbackKeys = profileSourceKeys + setOf(ReactorConfig.KEY_PROFILE, ReactorConfig.KEY_PROFILE_LOCK)
+		val tampered = cliKeys.filter { it in forbiddenFallbackKeys }.sorted()
+		if (tampered.isNotEmpty()) {
+			throw profileLockedException(
+				"Profile '$DEFAULT_PROFILE_NAME' is locked and forbids CLI override(s) ${tampered.joinToString(", ")}."
 			)
 		}
 	}
