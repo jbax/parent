@@ -1,6 +1,8 @@
 package org.jbax
 
+import org.gradle.*
 import org.gradle.api.*
+import org.gradle.api.invocation.*
 import org.gradle.testfixtures.*
 import org.gradle.testkit.runner.*
 import org.jbax.view.*
@@ -8,6 +10,7 @@ import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
 import java.io.*
+import java.lang.reflect.*
 import java.time.*
 
 class ReactorProfilesTest {
@@ -761,5 +764,180 @@ class ReactorProfilesTest {
 		}
 		assertThrows(GradleException::class.java) { badCloneLock.cloneView() }
 		assertFalse(File(viewsDir, "clone-bad-lock").exists())
+	}
+
+	@Test
+	fun `general flag reject and require, no-daemon enforcement, and locked default profile guard unprofiled invocations`() {
+		// 1. Unit checks for ReactorProfile flag/task splitting, isCliFlagActive, and isSingleUseDaemon.
+		val profileWithFlags = ReactorProfile(
+			"qc",
+			listOf("compile"),
+			emptyList(),
+			listOf("build", "--no-daemon", "--custom-ban"),
+			listOf("--offline", "--rerun", "compileJava"),
+			null,
+			emptyMap()
+		)
+		assertEquals(listOf("--no-daemon", "--custom-ban"), profileWithFlags.rejectedFlags())
+		assertEquals(listOf("build"), profileWithFlags.rejectedTaskPatterns())
+		assertEquals(listOf("--offline", "--rerun"), profileWithFlags.requiredFlags())
+		assertEquals(listOf("compileJava"), profileWithFlags.requiredTaskPatterns())
+
+		val realGradle = ProjectBuilder.builder().withProjectDir(File(tempDir, "daemon-probe").apply { mkdirs() }).build().gradle
+		assertFalse(isSingleUseDaemon(realGradle) { null })
+		assertTrue(isSingleUseDaemon(realGradle) { if (it == "org.gradle.daemon") "false" else null })
+		assertFalse(isCliFlagActive(realGradle, "--offline") { null })
+		assertFalse(isCliFlagActive(realGradle, "--unmatched-typo-flag") { null })
+		realGradle.startParameter.isOffline = true
+		assertTrue(isCliFlagActive(realGradle, "--offline") { null })
+		realGradle.startParameter.isOffline = false
+		realGradle.startParameter.setTaskRequests(listOf(object : TaskExecutionRequest {
+			override fun getArgs(): List<String> = listOf(":app:help", "--my-flag", "--opt=val")
+			override fun getProjectPath(): String? = null
+			override fun getRootDir(): File? = null
+		}))
+		assertTrue(isCliFlagActive(realGradle, "--my-flag") { null })
+		assertTrue(isCliFlagActive(realGradle, "--opt") { null })
+		assertTrue(isCliFlagActive(realGradle, "--opt=val") { null })
+		assertFalse(isCliFlagActive(realGradle, "--opt=other") { null })
+		val loader = realGradle.javaClass.classLoader
+		val gradleInternal = Class.forName("org.gradle.api.internal.GradleInternal", false, loader)
+		val serviceRegistry = Class.forName("org.gradle.internal.service.ServiceRegistry", false, loader)
+		val scanInfoClass = Class.forName("org.gradle.launcher.daemon.server.scaninfo.DaemonScanInfo", false, loader)
+		fun fakeGradleWithSingleUse(singleUse: Boolean): Gradle {
+			val scanInfo = Proxy.newProxyInstance(loader, arrayOf(scanInfoClass)) { _, method, _ ->
+				if (method.name == "isSingleUse") singleUse else null
+			}
+			val services = Proxy.newProxyInstance(loader, arrayOf(serviceRegistry)) { _, method, args ->
+				if (method.name == "find" && args?.firstOrNull() == scanInfoClass) scanInfo else null
+			}
+			return Proxy.newProxyInstance(loader, arrayOf(gradleInternal)) { _, method, _ ->
+				when (method.name) {
+					"getStartParameter" -> realGradle.startParameter
+					"getServices" -> services
+					else -> null
+				}
+			} as Gradle
+		}
+		assertTrue(isSingleUseDaemon(fakeGradleWithSingleUse(true)) { null })
+		assertFalse(isSingleUseDaemon(fakeGradleWithSingleUse(false)) { null })
+		assertTrue(isCliFlagActive(fakeGradleWithSingleUse(true), "--no-daemon") { null })
+		assertFalse(isCliFlagActive(fakeGradleWithSingleUse(true), "--daemon") { null })
+		assertTrue(isCliFlagActive(fakeGradleWithSingleUse(false), "--daemon") { null })
+
+		// 2. Profile-level flag reject & require (global Gradle flags + arbitrary task options) and locked default profile.
+		val root = createSampleReactor("default-profile-guard")
+		File(root, "gradle/profiles.properties").writeText(
+			"""
+			quickcheck.run=compile
+			quickcheck.choose=test --tests *, test
+			quickcheck.reject=javadoc, build, --rerun-tasks, --no-daemon, --refresh-dependencies, --rerun
+			quickcheck.require=--offline
+			quickcheck.timeout=30s
+
+			stricthelp.require=--offline, --task, help
+			stricthelp.reject=--info
+
+			needcompile.require=compileJava
+
+			deployall.run=clean compile test render-docs javadoc build
+			deployall.timeout=10m
+			""".trimIndent() + "\n"
+		)
+
+		// Arbitrary required task option (--task), required task (compileJava), and rejected global flag (--info) via guard mode.
+		val strictMissingTaskOpt = runGradle(root, "-Preactor.profile=stricthelp", ":app:help", "--offline").buildAndFail()
+		assertTrue(strictMissingTaskOpt.output.contains("Profile 'stricthelp' requires '--task'"), strictMissingTaskOpt.output)
+
+		val strictRejectInfo = runGradle(root, "-Preactor.profile=stricthelp", ":app:help", "--task", "help", "--offline", "--info").buildAndFail()
+		assertTrue(strictRejectInfo.output.contains("Profile 'stricthelp' rejects '--info'"), strictRejectInfo.output)
+
+		val strictOk = runGradle(root, "-Preactor.profile=stricthelp", ":app:help", "--task", "help", "--offline").build()
+		assertEquals(TaskOutcome.SUCCESS, strictOk.task(":app:help")?.outcome)
+
+		val strictMissingTask = runGradle(root, "-Preactor.profile=needcompile", ":app:help").buildAndFail()
+		assertTrue(strictMissingTask.output.contains("Profile 'needcompile' requires a task matching 'compileJava'"), strictMissingTask.output)
+
+		// Now enable locked default profile in profiles.local.properties (zero extra reactor.* keys).
+		File(root, "gradle/profiles.local.properties").writeText(
+			"""
+			default.reject=clean, build, check, assemble, --rerun-tasks, --no-daemon
+			default.lock=true
+			""".trimIndent() + "\n"
+		)
+
+		val missingOffline = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest").buildAndFail()
+		assertTrue(missingOffline.output.contains("Profile 'quickcheck' requires '--offline'"), missingOffline.output)
+		assertNull(missingOffline.task(":app:compileJava"))
+
+		val withOfflineOk = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "--offline").build()
+		assertEquals(TaskOutcome.SUCCESS, withOfflineOk.task(":app:quickcheck")?.outcome)
+
+		val profileNoDaemon = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "--offline", "-Dorg.gradle.daemon=false").buildAndFail()
+		assertTrue(profileNoDaemon.output.contains("Profile 'quickcheck' rejects '--no-daemon'"), profileNoDaemon.output)
+		assertNull(profileNoDaemon.task(":app:compileJava"))
+
+		val profileRefresh = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "--offline", "--refresh-dependencies").buildAndFail()
+		assertTrue(profileRefresh.output.contains("Profile 'quickcheck' rejects '--refresh-dependencies'"), profileRefresh.output)
+
+		val profileTaskFlagRerun = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "--offline", "--rerun").buildAndFail()
+		assertTrue(profileTaskFlagRerun.output.contains("Profile 'quickcheck' rejects '--rerun'"), profileTaskFlagRerun.output)
+
+		listOf(
+			arrayOf(":app:clean"),
+			arrayOf(":app:build"),
+			arrayOf(":app:check"),
+			arrayOf(":app:assemble")
+		).forEach { args ->
+			val res = runGradle(root, *args).buildAndFail()
+			assertTrue(res.output.contains("Profile 'default' rejects task"), "Expected default profile failure for ${args.joinToString(" ")}:\n${res.output}")
+			assertNull(res.task(":app:compileJava"))
+		}
+
+		val unprofiledRerun = runGradle(root, ":app:compileJava", "--rerun-tasks").buildAndFail()
+		assertTrue(unprofiledRerun.output.contains("Profile 'default' rejects '--rerun-tasks'"), unprofiledRerun.output)
+
+		val unprofiledNoDaemon = runGradle(root, ":app:compileJava", "-Dorg.gradle.daemon=false").buildAndFail()
+		assertTrue(unprofiledNoDaemon.output.contains("Profile 'default' rejects '--no-daemon'"), unprofiledNoDaemon.output)
+
+		// 3. CLI tampering against locked default profile is rejected.
+		listOf(
+			arrayOf(":app:build", "-Pdefault.reject="),
+			arrayOf(":app:build", "-Pdefault.lock=false"),
+			arrayOf(":app:build", "-Preactor.profile=deployall"),
+			arrayOf(":app:build", "-Preactor.profiles.file=/dev/null"),
+			arrayOf(":app:build", "-Preactor.extensions.enabled=false"),
+			arrayOf(":app:build", "-Preactor.extensions.dir=/tmp"),
+			arrayOf(":app:compileJava", "-Preactor.test.timeout=99m")
+		).forEach { args ->
+			val res = runGradle(root, *args).buildAndFail()
+			assertTrue(res.output.contains(PROFILE_LOCKED_PREFIX), "Expected PROFILE_LOCKED for ${args.joinToString(" ")}:\n${res.output}")
+		}
+
+		// 4. Allowed unprofiled tasks, bare ./gradlew (guard-only default has no run/choose), and IDE sync still work.
+		val cleanTestOk = runGradle(root, ":app:cleanTest", ":app:test", "--tests", "AlphaTest").build()
+		assertEquals(TaskOutcome.SUCCESS, cleanTestOk.task(":app:test")?.outcome)
+
+		val bareHelpOk = runGradle(root).build()
+		assertEquals(TaskOutcome.SUCCESS, bareHelpOk.task(":help")?.outcome)
+
+		val ideSyncOk = runGradle(root, "-Didea.sync.active=true").build()
+		assertEquals(TaskOutcome.SUCCESS, ideSyncOk.task(":help")?.outcome)
+
+		// Guard-only default profile does not register a no-op ':app:default' task.
+		val noDefaultTask = runGradle(root, ":app:default").buildAndFail()
+		assertTrue(noDefaultTask.output.contains("task 'default' not found"), noDefaultTask.output)
+
+		// 5. Explicit profiles take precedence over default for both tasks and CLI flags.
+		val deployOk = runGradle(root, ":app:deployall").build()
+		assertEquals(TaskOutcome.SUCCESS, deployOk.task(":app:deployall")?.outcome)
+
+		val deployNoDaemonOk = runGradle(root, ":app:deployall", "-Dorg.gradle.daemon=false").build()
+		assertEquals(TaskOutcome.SUCCESS, deployNoDaemonOk.task(":app:deployall")?.outcome)
+
+		// 6. Pinned view profile still overrides default and blocks other profile tasks.
+		File(root, "gradle.view.properties").writeText("reactor.profile=quickcheck\nreactor.profile.lock=true\n")
+		val pinnedConflict = runGradle(root, ":app:deployall").buildAndFail()
+		assertTrue(pinnedConflict.output.contains("Conflicting profiles"), pinnedConflict.output)
 	}
 }
