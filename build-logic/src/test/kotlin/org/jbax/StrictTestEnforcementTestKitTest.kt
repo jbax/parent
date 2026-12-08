@@ -414,4 +414,111 @@ class StrictTestEnforcementTestKitTest {
 		assertEquals(TaskOutcome.FAILED, forced.task(":test")?.outcome)
 		assertTrue(forced.output.contains("@org.junit.jupiter.api.Disabled"), forced.output)
 	}
+
+	@Test
+	fun `require-executed guard catches zero executed tests on both TestNG and JUnit 5 while skipping NO-SOURCE and UP-TO-DATE`() {
+		// 1. TestNG: empty suite fails when reactor.test.require-executed=true, passes when false, passes on real test & UP-TO-DATE.
+		val testNgRoot = File(tempDir, "require-exec-testng").apply { mkdirs() }
+		writeCatalog(
+			testNgRoot,
+			"""
+			[versions]
+			java = "27"
+			jacoco = "0.8.16"
+			testng = "7.10.2"
+
+			[libraries]
+			testng = { module = "org.testng:testng", version.ref = "testng" }
+			"""
+		)
+		File(testNgRoot, "gradle/reactor.properties").writeText(
+			"reactor.test.framework=testng\nreactor.test.require-suite=false\nreactor.test.require-executed=true\n"
+		)
+		File(testNgRoot, "settings.gradle.kts").writeText("rootProject.name = \"testng-mod\"\n")
+		writeConventionsBuild(testNgRoot, "tasks.withType<Test>().configureEach { failOnNoDiscoveredTests.set(false) }")
+
+		// NO-SOURCE passes cleanly without tripping the guard.
+		assertEquals(TaskOutcome.NO_SOURCE, runGradle(testNgRoot, "test").build().task(":test")?.outcome)
+
+		writeTestFile(
+			testNgRoot,
+			"demo/PassingNgTest.java",
+			"""
+			package demo;
+			import org.testng.annotations.*;
+			public class PassingNgTest {
+				@Test public void ok() {}
+			}
+			"""
+		)
+		val emptySuite = File(testNgRoot, "src/test/resources/empty.xml").apply {
+			parentFile.mkdirs()
+			writeText(
+				"""
+				<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+				<suite name="Empty"><test name="None"><classes/></test></suite>
+				""".trimIndent() + "\n"
+			)
+		}
+		val testNgZeroFail = runGradle(testNgRoot, "test", "-PsuiteFile=${emptySuite.path}").buildAndFail()
+		assertEquals(TaskOutcome.FAILED, testNgZeroFail.task(":test")?.outcome)
+		assertTrue(testNgZeroFail.output.contains("0 tests executed"), testNgZeroFail.output)
+
+		val testNgDisabledPass = runGradle(testNgRoot, "test", "-PsuiteFile=${emptySuite.path}", "-Preactor.test.require-executed=false").build()
+		assertEquals(TaskOutcome.SUCCESS, testNgDisabledPass.task(":test")?.outcome)
+
+		val validSuite = File(testNgRoot, "src/test/resources/testng.xml").apply {
+			writeText(
+				"""
+				<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+				<suite name="Valid"><test name="All"><classes><class name="demo.PassingNgTest"/></classes></test></suite>
+				""".trimIndent() + "\n"
+			)
+		}
+		assertEquals(TaskOutcome.SUCCESS, runGradle(testNgRoot, "test", "-PsuiteFile=${validSuite.path}").build().task(":test")?.outcome)
+		assertEquals(TaskOutcome.UP_TO_DATE, runGradle(testNgRoot, "test", "-PsuiteFile=${validSuite.path}").build().task(":test")?.outcome)
+
+		// 2. JUnit 5: test classes with 0 @Test methods fail when reactor.test.require-executed=true, pass when false, pass on real test & UP-TO-DATE.
+		val junitRoot = File(tempDir, "require-exec-junit").apply { mkdirs() }
+		writeCatalog(junitRoot, JUNIT5_CATALOG)
+		File(junitRoot, "gradle/reactor.properties").writeText(
+			"reactor.test.framework=junit\nreactor.test.require-executed=true\n"
+		)
+		File(junitRoot, "settings.gradle.kts").writeText("rootProject.name = \"junit-mod\"\n")
+		writeConventionsBuild(junitRoot, "tasks.withType<Test>().configureEach { failOnNoDiscoveredTests.set(false) }")
+
+		// NO-SOURCE passes cleanly without tripping the guard.
+		assertEquals(TaskOutcome.NO_SOURCE, runGradle(junitRoot, "test").build().task(":test")?.outcome)
+
+		writeTestFile(
+			junitRoot,
+			"demo/NotATestHelper.java",
+			"""
+			package demo;
+			class NotATestHelper {
+				void helperOnly() {}
+			}
+			"""
+		)
+		val junitZeroFail = runGradle(junitRoot, "test").buildAndFail()
+		assertEquals(TaskOutcome.FAILED, junitZeroFail.task(":test")?.outcome)
+		assertTrue(junitZeroFail.output.contains("0 tests executed"), junitZeroFail.output)
+
+		val junitDisabledPass = runGradle(junitRoot, "test", "-Preactor.test.require-executed=false").build()
+		assertEquals(TaskOutcome.SUCCESS, junitDisabledPass.task(":test")?.outcome)
+
+		writeTestFile(
+			junitRoot,
+			"demo/PassingJunitTest.java",
+			"""
+			package demo;
+			import org.junit.jupiter.api.*;
+			class PassingJunitTest {
+				@Test void ok() {}
+			}
+			"""
+		)
+		assertEquals(TaskOutcome.SUCCESS, runGradle(junitRoot, "test").build().task(":test")?.outcome)
+		assertEquals(TaskOutcome.UP_TO_DATE, runGradle(junitRoot, "test").build().task(":test")?.outcome)
+	}
 }

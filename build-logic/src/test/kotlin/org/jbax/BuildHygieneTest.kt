@@ -168,4 +168,26 @@ class BuildHygieneTest {
 		assertEquals("27", project.reactorValue("reactor.target.jdk", ""))
 		assertEquals("override-reactor", project.reactorValue("reactor.name", ""))
 	}
+
+	@Test
+	fun `resolveWorkspaceRoots orders parent, modules dir, and extension grandparents without duplicates`() {
+		val ws = File(tempDir, "ws").apply { mkdirs() }
+		val buildRoot = File(ws, "views/my-view").apply { mkdirs() }
+		val realRepo = File(ws, "monorepo").apply { mkdirs() }
+		val extDir = File(realRepo, "scripts/gradle-extensions").apply { mkdirs() }
+		val secondExtDir = File(realRepo, "daily-ops/gradle-extensions").apply { mkdirs() }
+		File(buildRoot, "gradle").mkdirs()
+		File(buildRoot, "gradle/reactor.properties").writeText(
+			"""
+			reactor.modules.dir=${realRepo.path}
+			reactor.extensions.dir=${extDir.path},${secondExtDir.path}
+			""".trimIndent() + "\n"
+		)
+		val project = ProjectBuilder.builder().withProjectDir(buildRoot).build()
+		val roots = project.reactorWorkspaceRoots()
+		assertEquals(
+			listOf(buildRoot.parentFile.canonicalFile, realRepo.canonicalFile),
+			roots
+		)
+	}
 }

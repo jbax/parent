@@ -148,6 +148,7 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_TEST_TIMEOUT = "reactor.test.timeout"
 		const val KEY_TEST_REPORTS = "reactor.test.reports"
 		const val KEY_TEST_STRICT = "reactor.test.strict"
+		const val KEY_TEST_REQUIRE_EXECUTED = "reactor.test.require-executed"
 		const val KEY_TEST_FORWARD_PROPERTIES = "reactor.test.forward-properties"
 		const val KEY_CPD_MIN_TOKENS = "reactor.cpd.min-tokens"
 		const val KEY_COUPLING_UI_PORT = "reactor.coupling.ui.port"
@@ -725,7 +726,25 @@ fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
 
 /// Resolves configured external extension directories from `reactor.extensions.dir` (comma-separated).
 fun resolvedExtensionsDirs(rootDir: File, config: ReactorConfig): List<File> =
-	parseCsvList(config.value(ReactorConfig.KEY_EXTENSIONS_DIR, "")).map { resolvePath(rootDir, it) }
+	extensionDirectories(rootDir, config.allValues())
+
+/// Candidate workspace root directories containing sibling modules/docs, ordered by priority:
+/// `rootDir.parentFile`, configured `reactor.modules.dir`, and grandparents of `reactor.extensions.dir`.
+fun resolveWorkspaceRoots(rootDir: File, config: ReactorConfig): List<File> {
+	val roots = linkedSetOf<File>()
+	rootDir.parentFile?.let { roots += it.canonicalFile }
+	val modulesDirRaw = config.value(ReactorConfig.KEY_MODULES_DIR, "").trim()
+	if (modulesDirRaw.isNotEmpty()) {
+		roots += resolvePath(rootDir, modulesDirRaw).canonicalFile
+	}
+	resolvedExtensionsDirs(rootDir, config).forEach { extDir ->
+		extDir.parentFile?.parentFile?.let { roots += it }
+	}
+	return roots.toList()
+}
+
+/// Candidate workspace root directories for this project's reactor configuration.
+fun Project.reactorWorkspaceRoots(): List<File> = resolveWorkspaceRoots(rootDir, getReactorConfig())
 
 /// Applies external `*.gradle.kts` scripts from `reactor.extensions.dir` (top-level for all, `<scope>/` for root or modules).
 fun Project.applyReactorExtensions(scope: String) {
