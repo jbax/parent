@@ -74,6 +74,9 @@ reactor.test.reports=true
 # Fail test tasks when any test is disabled, ignored, or skipped at runtime (boolean; overridable per module via ext["enforceStrictTests"] or CLI -PenforceStrictTests/-Preactor.test.strict).
 reactor.test.strict=true
 
+# Fail executed test tasks that run 0 test cases (boolean; skipped NO-SOURCE and UP-TO-DATE tasks never trip this guard).
+reactor.test.require-executed=true
+
 # Comma-separated JVM properties/env vars forwarded into forked test JVMs as "sysProp[:ENV_VAR][=default]" (blank disables).
 reactor.test.forward-properties=
 

@@ -42,14 +42,14 @@ For machine-local defaults that git ignores, put overrides in `gradle/reactor.lo
 |---|---|---|
 | `reactor.test.timeout` | `5m` | Maximum duration for one module `test` task (`ms`, `s`, `m`, or `h`; blank disables the timeout). |
 | `reactor.test.reports` | `true` | Generate HTML test reports and TestNG default HTML listeners (`false` skips HTML while keeping JUnit XML). |
+| `reactor.test.strict` | `true` | Fail test tasks when any test is disabled, ignored, or skipped at runtime (`TestNG` and `JUnit`). |
+| `reactor.test.require-executed` | `true` | Fail executed test tasks that run 0 test cases on `TestNG` or `JUnit` (skipped `NO-SOURCE` and `UP-TO-DATE` tasks do not trip this guard). |
 | `reactor.cpd.min-tokens` | `15` | Minimum duplicate token count for `cpdCheck`. |
 | `reactor.coupling.ui.port` | `8080` | Loopback HTTP port for `couplingUi` (`0` picks a free port; also overridable via `--port`). |
 | `reactor.notify.timeout` | `3s` | HTTP connect and read timeout for webhook conflict alerts (`ms`/`s`/`m`/`h`; blank uses JVM default). |
 | `reactor.profiles.file` | `gradle/profiles.properties` | Path to named build profiles (a sibling `.local.properties` file overlays automatically if present). |
 | `reactor.profile` | blank | Active profile enforced in guard mode on every gradle command (override via `-Preactor.profile=<name>`). |
 | `reactor.profile.lock` | `false` | Lock `reactor.profile` against CLI overrides, bare `./gradlew`, and direct `:test` bypasses (requires `reactor.profile`). |
-| `reactor.reject` | blank | Comma-separated task globs (enforced on unprofiled invocations) and CLI flags (`--rerun-tasks`, `--no-daemon`, enforced on all invocations). |
-| `reactor.reject.lock` | `false` | Lock `reactor.reject` against CLI overrides and `reactor.extensions.*` tampering (requires `reactor.reject`). |
 | `reactor.deps.binary` | blank | Upstream module dependencies resolved from pre-built jars instead of compiling their sources. |
 | `reactor.deps.binary.allow-worktree-versions` | `false` | Permit worktree-qualified versions like `1.0.210-2611271430` when resolving unpinned latest binary jars. |
 
@@ -68,7 +68,7 @@ Named profiles live in [gradle/profiles.properties](../gradle/profiles.propertie
 # Fast inner-loop compile and targeted/full test check with strict guardrails and timeout.
 quickcheck.run=compile
 quickcheck.choose=test --tests *, test
-quickcheck.reject=javadoc, javadocJar, sourcesJar, shadowJar, postShadeJar, assemble, dist*, installDist, spotbugs*, cpd*, jacoco*, check, build, publish*, render-docs, --rerun-tasks
+quickcheck.reject=clean, cleanTest, javadoc, javadocJar, sourcesJar, shadowJar, postShadeJar, assemble, dist*, installDist, spotbugs*, cpd*, pmd*, jacoco*, check, build, publish*, render-docs, --rerun-tasks, --no-daemon
 quickcheck.timeout=15s
 
 # Full clean verification and build pipeline.

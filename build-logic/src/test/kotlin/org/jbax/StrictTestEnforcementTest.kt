@@ -293,4 +293,29 @@ class StrictTestEnforcementTest {
 		StrictTestEnforcement.ensureTestNgGuardsJar(jarFile)
 		assertEquals(fixedTime, first.lastModified(), "Unchanged jar should not be rewritten")
 	}
+
+	@org.junit.jupiter.api.Test
+	fun `require-executed precedence follows CLI over reactor properties over default false`() {
+		val project = ProjectBuilder.builder().withProjectDir(tempDir).build()
+		val reactorProps = File(tempDir, "gradle/reactor.properties").apply { parentFile.mkdirs() }
+
+		assertFalse(project.isRequireExecutedTestsEnabled())
+
+		reactorProps.writeText("${ReactorConfig.KEY_TEST_REQUIRE_EXECUTED}=true\n")
+		assertTrue(project.isRequireExecutedTestsEnabled())
+
+		reactorProps.writeText("${ReactorConfig.KEY_TEST_REQUIRE_EXECUTED}=false\n")
+		assertFalse(project.isRequireExecutedTestsEnabled())
+
+		project.gradle.startParameter.projectProperties = mapOf(ReactorConfig.KEY_TEST_REQUIRE_EXECUTED to "true")
+		assertTrue(project.isRequireExecutedTestsEnabled())
+
+		reactorProps.writeText("${ReactorConfig.KEY_TEST_REQUIRE_EXECUTED}=true\n")
+		project.gradle.startParameter.projectProperties = mapOf(ReactorConfig.KEY_TEST_REQUIRE_EXECUTED to "false")
+		assertFalse(project.isRequireExecutedTestsEnabled())
+
+		project.gradle.startParameter.projectProperties = mapOf(ReactorConfig.KEY_TEST_REQUIRE_EXECUTED to "invalid")
+		val err = assertThrows(GradleException::class.java) { project.isRequireExecutedTestsEnabled() }
+		assertTrue(err.message!!.contains("Invalid boolean"), err.message)
+	}
 }
