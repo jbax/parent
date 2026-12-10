@@ -12,18 +12,18 @@ class PublicExportOverlayTest {
 
 	@Test
 	fun `public export omits tests and private overlay stays outside public origin`() {
-		val reactor = File(root, "reactor").apply { mkdirs() }
-		val module = File(reactor, "modules/sample").apply { mkdirs() }
+		val reactor = root.dir("reactor")
+		val module = reactor.dir("modules/sample")
 		File(module, "build.gradle.kts").writeText("plugins { id(\"java\") }\nextra[\"isOss\"] = true\n")
 		File(module, "src/main/java").mkdirs()
 		File(module, "src/main/java/Public.java").writeText("public class Public {}\n")
 		File(module, "src/test/java").mkdirs()
 		File(module, "src/test/java/PrivateTest.java").writeText("public class PrivateTest {}\n")
-		File(module, ".kotlin/cache.bin").apply { parentFile.mkdirs(); writeText("tmp") }
-		File(module, "out/classes.txt").apply { parentFile.mkdirs(); writeText("tmp") }
+		module.writeFile(".kotlin/cache.bin", "tmp")
+		module.writeFile("out/classes.txt", "tmp")
 		File(module, ".DS_Store").writeText("mac")
 		File(module, "debug.log").writeText("log")
-		File(module, "gradle/reactor.local.properties").apply { parentFile.mkdirs(); writeText("secret=1\n") }
+		module.writeFile("gradle/reactor.local.properties", "secret=1\n")
 		File(reactor, "gradle").mkdirs()
 		File(reactor, "gradle/reactor.properties").writeText("reactor.modules.dir=modules\n")
 		val project = ProjectBuilder.builder().withProjectDir(reactor).build()
@@ -46,7 +46,7 @@ class PublicExportOverlayTest {
 		exported.gitInitAndCommit("public", branch = "main")
 		GitRepo(root).run("clone", "--bare", exported.path, publicOrigin.path)
 		GitRepo(root).run("clone", publicOrigin.path, publicWork.path)
-		val overlay = File(publicWork, "src/test/java").apply { mkdirs() }
+		val overlay = publicWork.dir("src/test/java")
 		File(overlay, "OverlayTest.java").writeText("public class OverlayTest {}\n")
 		assertTrue(File(overlay, "OverlayTest.java").isFile)
 		val publicLog = GitRepo(publicOrigin).run("log", "--all", "--name-only")

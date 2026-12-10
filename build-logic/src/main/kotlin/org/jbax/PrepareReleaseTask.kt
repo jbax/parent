@@ -1,6 +1,7 @@
 package org.jbax
 
 import org.gradle.api.*
+import org.gradle.api.artifacts.*
 import org.gradle.api.file.*
 import org.gradle.api.provider.*
 import org.gradle.api.tasks.*
@@ -42,159 +43,61 @@ abstract class PrepareReleaseTask : DefaultTask() {
 	/// Validates view kind, options, and Git state, then tags the computed release version (or logs the plan in dry-run mode).
 	@TaskAction
 	fun prepareRelease() {
+		validateViewAndOptions()
+		val format = tagFormat.requireText("Missing required setting '${ReactorConfig.KEY_RELEASE_TAG_FORMAT}'. Configure it in gradle/reactor.properties (e.g. ${ReactorConfig.KEY_RELEASE_TAG_FORMAT}=v{version} or {module}_jdk{jdk}.{version}) or pass -P${ReactorConfig.KEY_RELEASE_TAG_FORMAT}=...")
+		val dir = projectRootDir.canonical
+		val git = requireCleanReleaseRepo(dir)
+		val (prefix, suffix) = VersionFormat.splitTagFormat(format, moduleName.get(), targetJdkValue.orNull)
+		val latestVersion = git.listTagsMatching("$prefix*$suffix").mapNotNull { VersionFormat.parseSemVer(it.removePrefix(prefix).removeSuffix(suffix)) }.maxOrNull()
+		val nextVersion = resolveNextVersion(latestVersion)
+		val tagName = "$prefix$nextVersion$suffix"
+		if (git.tagExists(tagName)) fail("Release tag '$tagName' already exists in ${dir.name}.")
+		applyOrLogReleaseTag(git, latestVersion, nextVersion, tagName)
+	}
+
+	private fun validateViewAndOptions() {
 		val kind = ReactorViewKind.parseOrNull(viewKindId.get())
-		if (kind == ReactorViewKind.SHARED || kind == ReactorViewKind.RELEASE_TAG) {
-			throw GradleException(
-				"Refusing to prepare release from ${kind.id} view; run prepareRelease in a worktree clone, reactor, or standalone repository."
-			)
-		}
-		val major = bumpMajor.getOrElse(false)
-		val minor = bumpMinor.getOrElse(false)
-		val patch = bumpPatch.getOrElse(false)
-		val explicit = explicitVersion.orNull?.trim()?.takeIf { it.isNotEmpty() }
-		val selectedBumps = listOf(major, minor, patch).count { it }
-		if (selectedBumps > 1) {
-			throw GradleException("Specify at most one of --major, --minor, or --patch.")
-		}
-		if (explicit != null && selectedBumps > 0) {
-			throw GradleException("Cannot combine --release-version with --major, --minor, or --patch.")
-		}
+		if (kind == ReactorViewKind.SHARED || kind == ReactorViewKind.RELEASE_TAG) fail("Refusing to prepare release from ${kind.id} view; run prepareRelease in a worktree clone, reactor, or standalone repository.")
+		val selectedBumps = listOf(bumpMajor, bumpMinor, bumpPatch).count { it.isTrue }
+		if (selectedBumps > 1) fail("Specify at most one of --major, --minor, or --patch.")
+		if (explicitVersion.text != null && selectedBumps > 0) fail("Cannot combine --release-version with --major, --minor, or --patch.")
+	}
 
-		val format = tagFormat.orNull?.trim()?.takeIf { it.isNotEmpty() }
-			?: throw GradleException(
-				"Missing required setting '$KEY_TAG_FORMAT'. " +
-					"Configure it in gradle/reactor.properties (e.g. $KEY_TAG_FORMAT=v{version} or {module}_jdk{jdk}.{version}) or pass -P$KEY_TAG_FORMAT=..."
-			)
-
-		val dir = projectRootDir.get().asFile.canonicalFile
+	private fun requireCleanReleaseRepo(dir: File): GitRepo {
 		val git = GitRepo(dir)
-		if (!git.isGitRepo()) {
-			throw GradleException("prepareRelease requires a Git repository at ${dir.absolutePath}")
-		}
-		git.inProgressOperation()?.let { op ->
-			throw GradleException("Refusing to prepare release in ${dir.name}: Git operation '$op' is in progress.")
-		}
-		if (!git.isClean()) {
-			val dirty = git.runOrNull("status", "--short").orEmpty()
-			throw GradleException("Refusing to prepare release in ${dir.name}: working tree is not clean.\n$dirty")
-		}
+		if (!git.isGitRepo()) fail("prepareRelease requires a Git repository at ${dir.absolutePath}")
+		git.inProgressOperation()?.let { fail("Refusing to prepare release in ${dir.name}: Git operation '$it' is in progress.") }
+		if (!git.isClean()) fail("Refusing to prepare release in ${dir.name}: working tree is not clean.\n${git.runOrNull("status", "--short").orEmpty()}")
+		return git
+	}
 
-		val jdk = targetJdkValue.orNull
-		val prefix = resolveTagPrefix(format, moduleName.get(), jdk)
-		val suffix = resolveTagSuffix(format, moduleName.get(), jdk)
-		val existingTags = git.listTagsMatching("${prefix}*${suffix}")
-		val latestVersion = existingTags
-			.map { it.removePrefix(prefix).removeSuffix(suffix) }
-			.mapNotNull { parseSemVer(it) }
-			.maxOrNull()
-
-		val rawInitial = initialVersion.orNull?.trim()
-		val nextVersion = if (explicit != null) {
-			if (parseSemVer(explicit) == null) {
-				throw GradleException("Invalid --release-version '$explicit': expected numeric semantic version like 1.2.3")
-			}
-			explicit
-		} else {
-			computeNextVersion(latestVersion, rawInitial, major, minor, patch)
+	private fun resolveNextVersion(latestVersion: SemVer?): String {
+		explicitVersion.text?.let { explicit ->
+			if (VersionFormat.parseSemVer(explicit) == null) fail("Invalid --release-version '$explicit': expected numeric semantic version like 1.2.3")
+			return explicit
 		}
+		return computeNextVersion(latestVersion, initialVersion.text, bumpMajor.isTrue, bumpMinor.isTrue, bumpPatch.isTrue)
+	}
 
-		val tagName = formatTag(format, moduleName.get(), jdk, nextVersion)
-		if (git.tagExists(tagName)) {
-			throw GradleException("Release tag '$tagName' already exists in ${dir.name}.")
-		}
-
+	private fun applyOrLogReleaseTag(git: GitRepo, latestVersion: SemVer?, nextVersion: String, tagName: String) {
 		val tasksRun = configuredTasks.get()
-		if (dryRun.getOrElse(false)) {
-			logger.lifecycle("prepareRelease [DRY-RUN]: module={} latest={} next={} tag={} gates={}", moduleName.get(), latestVersion?.format() ?: "<none>", nextVersion, tagName, tasksRun.joinToString(", "))
+		if (dryRun.isTrue) {
+			logger.lifecycle("prepareRelease [DRY-RUN]: module={} latest={} next={} tag={} gates={}", moduleName.get(), latestVersion?.format() ?: "<none>", nextVersion, tagName, tasksRun.csv())
 			return
 		}
-
 		git.run("tag", "-a", tagName, "-m", "Release $tagName")
-		val sha = git.shortSha() ?: ReactorConfig.HEAD
-		logger.lifecycle("Created release tag '{}' at {} (version={}, gates={})", tagName, sha, nextVersion, tasksRun.joinToString(", "))
-
-		if (pushTag.getOrElse(false)) {
+		logger.lifecycle("Created release tag '{}' at {} (version={}, gates={})", tagName, git.shortSha() ?: ReactorConfig.HEAD, nextVersion, tasksRun.csv())
+		if (pushTag.isTrue) {
 			git.run("push", "origin", tagName)
 			logger.lifecycle("Pushed release tag '{}' to origin", tagName)
 		}
 	}
 
-	internal data class SemVer(val major: Int, val minor: Int, val patch: Int) : Comparable<SemVer> {
-		override fun compareTo(other: SemVer): Int {
-			val byMajor = major.compareTo(other.major)
-			if (byMajor != 0) return byMajor
-			val byMinor = minor.compareTo(other.minor)
-			if (byMinor != 0) return byMinor
-			return patch.compareTo(other.patch)
-		}
-
-		fun format(): String = "$major.$minor.$patch"
-	}
-
 	companion object {
-		const val KEY_TAG_FORMAT = "reactor.release.tag.format"
-		const val KEY_PREPARE_TASKS = "reactor.release.prepare.tasks"
-		const val KEY_PREPARE_ROOT_TASKS = "reactor.release.prepare.tasks.root"
-		private val SEMVER_REGEX = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)(?:\\.\\d+)?$")
-
-		private fun resolveJdkToken(format: String, jdk: Int?): String {
-			if (!format.contains("{jdk}")) return ""
-			return jdk?.toString() ?: throw GradleException(
-				"Tag format '$format' ($KEY_TAG_FORMAT) uses {jdk}, but no target JDK is configured. " +
-					"Set ${ReactorConfig.KEY_TARGET_JDK} in gradle/reactor.properties, libs.versions.java in gradle/libs.versions.toml, or pass -PtargetJdk=<N>."
-			)
-		}
-
-		/// Resolves the literal prefix before `{version}` in `format` after substituting `{module}` and `{jdk}`.
-		fun resolveTagPrefix(format: String, module: String, jdk: Int?): String {
-			val idx = format.indexOf("{version}")
-			if (idx < 0) throw GradleException("Invalid $KEY_TAG_FORMAT '$format': must contain {version}")
-			val jdkStr = resolveJdkToken(format, jdk)
-			return format.substring(0, idx)
-				.replace("{module}", module)
-				.replace("{jdk}", jdkStr)
-		}
-
-		/// Resolves the literal suffix after `{version}` in `format` after substituting `{module}` and `{jdk}`.
-		fun resolveTagSuffix(format: String, module: String, jdk: Int?): String {
-			val idx = format.indexOf("{version}")
-			if (idx < 0) throw GradleException("Invalid $KEY_TAG_FORMAT '$format': must contain {version}")
-			val jdkStr = resolveJdkToken(format, jdk)
-			return format.substring(idx + "{version}".length)
-				.replace("{module}", module)
-				.replace("{jdk}", jdkStr)
-		}
-
-		/// Renders a full release tag name from `format` using `module`, `jdk`, and `version`.
-		fun formatTag(format: String, module: String, jdk: Int?, version: String): String {
-			if (!format.contains("{version}")) throw GradleException("Invalid $KEY_TAG_FORMAT '$format': must contain {version}")
-			val jdkStr = resolveJdkToken(format, jdk)
-			return format
-				.replace("{module}", module)
-				.replace("{jdk}", jdkStr)
-				.replace("{version}", version)
-		}
-
-		internal fun parseSemVer(raw: String): SemVer? {
-			val match = SEMVER_REGEX.matchEntire(raw.trim()) ?: return null
-			val major = match.groupValues[1].toIntOrNull() ?: return null
-			val minor = match.groupValues[2].toIntOrNull() ?: return null
-			val patch = match.groupValues[3].toIntOrNull() ?: return null
-			return SemVer(major, minor, patch)
-		}
-
 		internal fun computeNextVersion(latest: SemVer?, initialRaw: String?, major: Boolean, minor: Boolean, patch: Boolean): String {
-			val base = if (latest != null) {
-				latest
-			} else {
-				val raw = initialRaw?.takeIf { it.isNotEmpty() }
-					?: throw GradleException(
-						"Missing required setting '${ReactorConfig.KEY_VERSION_INITIAL}': no matching release tags exist yet. " +
-							"Set ${ReactorConfig.KEY_VERSION_INITIAL}=<X.Y.Z> in gradle/reactor.properties (e.g. 1.0.0) or pass --release-version=<X.Y.Z>."
-					)
-				parseSemVer(raw) ?: throw GradleException(
-					"Invalid '${ReactorConfig.KEY_VERSION_INITIAL}' value '$raw' in gradle/reactor.properties: expected semantic version like 1.0.0."
-				)
+			val base = latest ?: run {
+				val raw = initialRaw.trimmedOrNull() ?: fail("Missing required setting '${ReactorConfig.KEY_VERSION_INITIAL}': no matching release tags exist yet. Set ${ReactorConfig.KEY_VERSION_INITIAL}=<X.Y.Z> in gradle/reactor.properties (e.g. 1.0.0) or pass --release-version=<X.Y.Z>.")
+				VersionFormat.parseSemVer(raw) ?: fail("Invalid '${ReactorConfig.KEY_VERSION_INITIAL}' value '$raw' in gradle/reactor.properties: expected semantic version like 1.0.0.")
 			}
 			return when {
 				major -> SemVer(base.major + 1, 0, 0).format()
@@ -202,6 +105,54 @@ abstract class PrepareReleaseTask : DefaultTask() {
 				latest == null && !patch -> base.format()
 				else -> SemVer(base.major, base.minor, base.patch + 1).format()
 			}
+		}
+	}
+}
+
+/// Registers the `prepareRelease` task wired strictly to configured pre-release tasks (no silent defaults or forced tasks).
+fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
+	if (tasks.findByName("prepareRelease") != null) return
+	registerRenderDocsTask()
+	val config = getReactorConfig()
+	val gatesKey = if (isRoot) ReactorConfig.KEY_RELEASE_PREPARE_ROOT_TASKS else ReactorConfig.KEY_RELEASE_PREPARE_TASKS
+	val gatesDeclared = config.hasKey(gatesKey)
+	val gateTasks = if (gatesDeclared) config.csvList(gatesKey) else emptyList()
+	val resolvedTargetJdk: Int? = if (isRoot) {
+		val raw = prop("targetJdk")
+			?: config[ReactorConfig.KEY_TARGET_JDK]
+			?: extensions.findByType(VersionCatalogsExtension::class.java)?.find(ReactorConfig.CATALOG_LIBS)?.orElse(null)?.findVersion("java")?.orElse(null)?.requiredVersion.trimmedOrNull()
+		raw?.let { value ->
+			val parsed = value.toIntOrNull() ?: fail("Invalid target JDK '$value' from -PtargetJdk / ${ReactorConfig.KEY_TARGET_JDK} / libs.versions.java; expected a positive integer.")
+			if (parsed < 1) fail("Target JDK $parsed must be a positive integer.")
+			parsed
+		}
+	} else targetJdk()
+	val viewKindVal = reactorViewKind().id
+
+	val prepareTask = tasks.register("prepareRelease", PrepareReleaseTask::class.java) {
+		group = "release"
+		description = "Validates configured release gates, increments semantic version, and creates the release Git tag."
+		projectRootDir.set(project.projectDir)
+		moduleName.set(project.name)
+		resolvedTargetJdk?.let { targetJdkValue.set(it) }
+		config.configuredReleaseTagFormat()?.let { tagFormat.set(it) }
+		config[ReactorConfig.KEY_VERSION_INITIAL]?.let { initialVersion.set(it) }
+		configuredTasks.set(gateTasks)
+		viewKindId.set(viewKindVal)
+		doFirst {
+			config.binaryDeps?.let { fail("Refusing to run prepareRelease while ${ReactorConfig.KEY_DEPS_BINARY}='$it' is active. Clear ${ReactorConfig.KEY_DEPS_BINARY} first.") }
+		}
+	}
+
+	val projectPath = project.path
+	val prepareTaskPath = if (projectPath == ":") ":prepareRelease" else "$projectPath:prepareRelease"
+	afterEvaluate {
+		gateTasks.filter { tasks.findByName(it) != null }.forEach { gateName -> prepareTask.configure { dependsOn(gateName) } }
+	}
+	gradle.taskGraph.whenReady {
+		if (allTasks.any { it.path == prepareTaskPath }) {
+			if (!gatesDeclared) failMissingSetting(gatesKey, "prepareRelease on '$projectPath'", "$gatesKey=render-docs,test,javadoc, or '$gatesKey=' to run no pre-release tasks")
+			validateAndWireGateTasks("prepareRelease on '$projectPath'", gatesKey, gateTasks)
 		}
 	}
 }

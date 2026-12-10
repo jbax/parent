@@ -58,20 +58,16 @@ For machine-local defaults that git ignores, put overrides in `gradle/reactor.lo
 Named profiles live in [gradle/profiles.properties](../gradle/profiles.properties) (with optional local overrides in `gradle/profiles.local.properties` or in any `reactor.extensions.dir` folder) and are wired by [ReactorProfiles.kt](../build-logic/src/main/kotlin/org/jbax/ReactorProfiles.kt). Here is the starter file checked into `parent/`:
 
 ```properties
-# Named reactor execution profiles loaded via reactor.profiles.file (optional local overrides in gradle/profiles.local.properties or in any reactor.extensions.dir folder).
-# Each profile <name> registers a shorthand Gradle task (e.g. ./gradlew :module:quickcheck --tests FooTest or ./gradlew deployall)
-# and can also guard arbitrary invocations via -Preactor.profile=<name> or reactor.profile=<name> in gradle/reactor.local.properties or gradle.view.properties
-# (views can set a default profile with `./gradlew createView --profile=<name>` / `./gradlew viewClone --profile=<name>` and `--lock-profile`).
-# Any profile entry can be overridden from the command line via -P<profile>.<key>=<value> (e.g. -Pquickcheck.timeout=30s)
-# unless `<profile>.lock=true` or `reactor.profile.lock=true` is set, which forbids CLI overrides, bare `./gradlew`, and direct `:test` bypasses.
+# Named build profiles (overlaid by profiles.local.properties and extension folders).
+# Run via ./gradlew :mod:<profile> or enforce globally via reactor.profile=<name>.
 
-# Fast inner-loop compile and targeted/full test check with strict guardrails and timeout.
+# Fast compile and test loop with a short timeout.
 quickcheck.run=compile
 quickcheck.choose=test --tests *, test
 quickcheck.reject=clean, cleanTest, javadoc, javadocJar, sourcesJar, shadowJar, postShadeJar, assemble, dist*, installDist, spotbugs*, cpd*, pmd*, jacoco*, check, build, publish*, render-docs, --rerun-tasks, --no-daemon
 quickcheck.timeout=15s
 
-# Full clean verification and build pipeline.
+# Full clean build and verification.
 deployall.run=clean compile test render-docs javadoc build
 deployall.timeout=30m
 ```

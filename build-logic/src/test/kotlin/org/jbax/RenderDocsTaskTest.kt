@@ -11,12 +11,12 @@ class RenderDocsTaskTest {
 	@TempDir lateinit var root: File
 
 	private fun setupWorkspace(): Triple<File, File, File> {
-		val parent = File(root, "parent").apply { mkdirs() }
+		val parent = root.dir("parent")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/reactor.properties").writeText("reactor.target.jdk=27\n")
-		val modA = File(root, "mod-a").apply { mkdirs() }
+		val modA = root.dir("mod-a")
 		File(modA, "build.gradle.kts").writeText("// mod-a\n")
-		val modB = File(root, "mod-b").apply { mkdirs() }
+		val modB = root.dir("mod-b")
 		File(modB, "build.gradle.kts").writeText("// mod-b\n")
 		return Triple(parent, modA, modB)
 	}
@@ -72,9 +72,10 @@ class RenderDocsTaskTest {
 		img.parentFile.mkdirs()
 		img.writeBytes(byteArrayOf(1, 2, 3, 4))
 
-		val templatesDir = File(modA, "docs/templates").apply { mkdirs() }
+		val templatesDir = modA.dir("docs/templates")
 		File(templatesDir, "guide.md").writeText("# Guide\n\n## Details, Tips, and `Notes`\n\nSee details.\n")
-		File(templatesDir, "README.md").writeText(
+		templatesDir.writeLines(
+			"README.md",
 			"""
 			# Demo Module [version]
 
@@ -95,7 +96,7 @@ class RenderDocsTaskTest {
 			@@INCLUDE_CLASS(mod-b:Demo)
 
 			@@EMBED(mod-b:assets/diagram.png, Architecture)
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		runRender(parent, modA)
@@ -122,7 +123,7 @@ class RenderDocsTaskTest {
 	@Test
 	fun `reports all validation errors together with available sections, files, modules, and properties`() {
 		val (parent, modA, modB) = setupWorkspace()
-		val templatesDir = File(modA, "docs/templates").apply { mkdirs() }
+		val templatesDir = modA.dir("docs/templates")
 		File(modA, "config/sample.properties").apply {
 			parentFile.mkdirs()
 			writeText("# ##CODE_START:alpha\na=1\n# ##CODE_END:alpha\n")
@@ -131,7 +132,8 @@ class RenderDocsTaskTest {
 			parentFile.mkdirs()
 			writeText("public class Demo {}\n")
 		}
-		File(templatesDir, "guide.md").writeText(
+		templatesDir.writeLines(
+			"guide.md",
 			"""
 			# Guide Overview
 
@@ -140,9 +142,10 @@ class RenderDocsTaskTest {
 			## Troubleshooting
 
 			See [bad anchor](#missing-local-anchor).
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(templatesDir, "README.md").writeText(
+		templatesDir.writeLines(
+			"README.md",
 			"""
 			# Demo Title
 
@@ -161,7 +164,7 @@ class RenderDocsTaskTest {
 			Bad directive: @@UNKNOWN_DIRECTIVE(foo)
 
 			@@INCLUDE_SNIPPET(config/sample.properties, missing-tag)
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		val err = assertThrows(GradleException::class.java) {

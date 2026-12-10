@@ -26,7 +26,7 @@ class CatastrophicRecoveryTest {
 		tasks.register(name, T::class.java).get()
 
 	private fun repo(name: String, parentDir: File = File(root, "reactor")): File {
-		val dir = File(parentDir, name).apply { mkdirs() }
+		val dir = parentDir.dir(name)
 		File(dir, "build.gradle.kts").writeText("// $name\n")
 		File(dir, "settings.gradle.kts").writeText("rootProject.name = \"$name\"\n")
 		dir.gitInitAndCommit("init", branch = "main")
@@ -38,26 +38,15 @@ class CatastrophicRecoveryTest {
 		val text = repo("text")
 		GitRepo(text).commitFile("build.gradle.kts", "dependencies { implementation(project(\":base\")) }\n", "depend on base")
 		val reactor = File(root, "reactor")
-		val views = File(root, "views").apply { mkdirs() }
-		val source = File(views, "source").apply { mkdirs() }
+		val views = root.dir("views")
+		val source = views.dir("source")
 		File(source, "settings.gradle.kts").writeText("rootProject.name = \"source\"\n")
 		File(source, "build.gradle.kts").writeText("// fixture\n")
-		File(source, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		source.writeFakeWrapper()
 		File(source, "gradle").mkdirs()
 		File(source, "build-logic").mkdirs()
-		val manifest = linkedMapOf<String, Any?>(
-			"schema" to 1, "kind" to "shared", "view" to "source", "targets" to listOf("text"),
-			"mode" to "dependencies", "modulesDir" to reactor.path,
-			"modules" to listOf("base", "text"), "order" to listOf("base", "text"), "cycles" to emptyList<Any>(),
-			"planHash" to "sha256:" + "a".repeat(64),
-			"createdAt" to "2026-01-01T00:00:00Z",
-			"participants" to listOf(
-				mapOf("name" to "base", "kind" to "module", "repo" to base.path, "git" to true),
-				mapOf("name" to "text", "kind" to "module", "repo" to text.path, "git" to true)
-			)
-		)
-		File(source, ".view.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
-		val project = ProjectBuilder.builder().withProjectDir(File(root, "project").apply { mkdirs() }).build()
+		source.writeSharedViewManifest(reactor, "base" to base, "text" to text)
+		val project = ProjectBuilder.builder().withProjectDir(root.dir("project")).build()
 		return Triple(project, views, base to text)
 	}
 
@@ -77,12 +66,8 @@ class CatastrophicRecoveryTest {
 
 		val baseBare = File(root, "base-origin.git")
 		val textBare = File(root, "text-origin.git")
-		GitRepo(root).run("clone", "--bare", base.path, baseBare.path)
-		GitRepo(root).run("clone", "--bare", text.path, textBare.path)
-		GitRepo(base).run("remote", "add", "origin", baseBare.path)
-		GitRepo(text).run("remote", "add", "origin", textBare.path)
-		GitRepo(base).run("push", "-q", "-u", "origin", "main")
-		GitRepo(text).run("push", "-q", "-u", "origin", "main")
+		GitRepo(base).setupBareOrigin(baseBare)
+		GitRepo(text).setupBareOrigin(textBare)
 
 		val clone = createClone(project, views, "partial-push")
 		GitRepo(File(clone, "modules/base")).commitFile("base-feature.txt", "base\n", "base feature")
@@ -92,7 +77,7 @@ class CatastrophicRecoveryTest {
 		val other = File(root, "remote-pusher")
 		GitRepo(root).run("clone", textBare.path, other.path)
 		GitRepo(other).commitFile("concurrent.txt", "remote\n", "concurrent upstream commit")
-		GitRepo(other).run("push", "-q", "origin", "main")
+		GitRepo(other).pushOrigin()
 
 		val merge = project.task<ViewMergeTask>("mergePartialPush")
 		merge.view.set(clone.path); merge.viewsRoot.set(views.path); merge.push.set(true); merge.keep.set(false)
@@ -107,7 +92,7 @@ class CatastrophicRecoveryTest {
 		val textGit = GitRepo(text)
 		textGit.run("fetch", "origin", "main")
 		textGit.run("-c", "user.name=test", "-c", "user.email=test@example.com", "rebase", "origin/main")
-		textGit.run("push", "-q", "origin", "main")
+		textGit.pushOrigin()
 		assertTrue(GitRepo(textBare).run("log", "--oneline", "main").contains("text feature"))
 
 		val destroy = project.task<ViewDestroyTask>("destroyAfterRecover")
@@ -160,7 +145,7 @@ class CatastrophicRecoveryTest {
 		forceDestroy.view.set(cloneB.path); forceDestroy.viewsRoot.set(views.path); forceDestroy.force.set(true)
 		forceDestroy.destroy()
 		assertFalse(cloneB.exists())
-		assertFalse(GitRepo(text).run("worktree", "list", "--porcelain").contains("sync-abort"))
+		assertFalse(GitRepo(text).worktreeList().contains("sync-abort"))
 	}
 
 	@Test
@@ -169,10 +154,10 @@ class CatastrophicRecoveryTest {
 		val (base, text) = repos
 
 		/// 1. Stale lock file left on disk by an exited process must never wedge future runs.
-		val lockRoot = File(root, "stale-lock-root").apply { mkdirs() }
+		val lockRoot = root.dir("stale-lock-root")
 		File(lockRoot, ReactorConfig.LOCK_MERGE).writeText("stale-pid\n")
 		var acquired = false
-		ViewSupport.withLock(lockRoot, ReactorConfig.LOCK_MERGE) { acquired = true }
+		withLock(lockRoot, ReactorConfig.LOCK_MERGE) { acquired = true }
 		assertTrue(acquired)
 
 		/// 2. Manually deleted worktree dir is cleaned and branch deleted by viewDestroy --force.
@@ -184,7 +169,7 @@ class CatastrophicRecoveryTest {
 		destroyDeleted.destroy()
 		assertFalse(deletedWtClone.exists())
 		assertFalse(GitRepo(text).branchExists(deletedBranch))
-		assertFalse(GitRepo(text).run("worktree", "list", "--porcelain").contains("deleted-wt"))
+		assertFalse(GitRepo(text).worktreeList().contains("deleted-wt"))
 
 		/// 3. Mid-rename failure on participant #2 rolls back participant #1 path and original branch.
 		val renameClone = createClone(project, views, "rename-rollback")
@@ -199,9 +184,9 @@ class CatastrophicRecoveryTest {
 		assertTrue(GitRepo(base).branchExists(originalBranch))
 
 		/// 4. Corrupt .view.json in one view must not crash viewList for healthy views.
-		val corruptView = File(views, "corrupt-view").apply { mkdirs() }
+		val corruptView = views.dir("corrupt-view")
 		File(corruptView, ".view.json").writeText("{ truncated-json")
-		val listRoot = File(root, "list-root").apply { mkdirs() }
+		val listRoot = root.dir("list-root")
 		File(listRoot, "settings.gradle.kts").writeText("rootProject.name = \"list-root\"\n")
 		File(listRoot, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
 		File(listRoot, "gradle").mkdirs()
@@ -214,10 +199,9 @@ class CatastrophicRecoveryTest {
 
 	@Test
 	fun `transient HTTP 503, 429, and connection reset fail cleanly without leaking secrets and succeed on retry`() {
-		val server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
+		val server = startDynamicWireMock()
 		try {
-			val proj = File(root, "transient-http").apply { mkdirs() }
+			val proj = root.dir("transient-http")
 			val secrets = File(root, "transient.secrets.properties").apply {
 				writeText("reactor.publish.backport.username=ci-user\nreactor.publish.backport.password=super-secret-token-99\n")
 			}
@@ -266,7 +250,7 @@ class CatastrophicRecoveryTest {
 			server.resetAll()
 			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
 			val recovered = runner().build()
-			assertTrue(recovered.output.contains("BUILD SUCCESSFUL"))
+			recovered.assertBuildSuccessful()
 		} finally {
 			server.stop()
 		}
@@ -274,7 +258,7 @@ class CatastrophicRecoveryTest {
 
 	@Test
 	fun `publicExport blocks commented-out isOss, internal modules, existing output, and strips all secret and test files`() {
-		val reactor = File(root, "export-reactor").apply { mkdirs() }
+		val reactor = root.dir("export-reactor")
 		val project = ProjectBuilder.builder().withProjectDir(reactor).build()
 
 		fun moduleDir(name: String, buildScript: String): File =
@@ -324,7 +308,7 @@ class CatastrophicRecoveryTest {
 
 	@Test
 	fun `generateManifest and recordReleaseToManifest produce audit trails, stay idempotent, and survive missing prior manifests`() {
-		val reactor = File(root, "audit-reactor").apply { mkdirs() }
+		val reactor = root.dir("audit-reactor")
 		File(reactor, ".gitignore").writeText("build/\n.gradle/\nmanifests/\n")
 		File(reactor, "settings.gradle.kts").writeText(
 			"""
@@ -351,7 +335,7 @@ class CatastrophicRecoveryTest {
 			""".trimIndent()
 		)
 
-		val text = File(reactor, "text").apply { mkdirs() }
+		val text = reactor.dir("text")
 		File(text, ".gitignore").writeText("build/\n.gradle/\n")
 		File(text, "build.gradle.kts").writeText(
 			"""
@@ -434,30 +418,18 @@ class CatastrophicRecoveryTest {
 		setupShadeProject(backportShade, "extra[\"shade\"] = true\nextra[\"mainClass\"] = \"org.jbax.sample.App\"\n")
 		val okBackport = GradleRunner.create().withProjectDir(backportShade)
 			.withArguments("postShadeJar", "-PtargetJdk=21", "--stacktrace").withPluginClasspath().build()
-		assertTrue(okBackport.output.contains("BUILD SUCCESSFUL"))
+		okBackport.assertBuildSuccessful()
 		assertTrue(File(backportShade, "build/libs/sample-jdk21-shaded.jar").isFile)
 
 		/// 3. shadeEmbed refuses to relocate packages inside reactorBasePackage and refuses empty JARs.
-		val ownPkgJar = File(root, "own-pkg.jar").also { jar ->
-			JarOutputStream(jar.outputStream()).use { jos ->
-				jos.putNextEntry(JarEntry("org/jbax/bad/Evil.class"))
-				jos.write(byteArrayOf(0))
-				jos.closeEntry()
-			}
-		}
+		val ownPkgJar = File(root, "own-pkg.jar").writeEmptyJar("org/jbax/bad/Evil.class", byteArrayOf(0))
 		val ownPkgProj = File(root, "shade-own-pkg")
 		setupShadeProject(ownPkgProj, "dependencies { shadeEmbed(files(\"${ownPkgJar.invariantSeparatorsPath}\")) }\n")
 		val ownFail = GradleRunner.create().withProjectDir(ownPkgProj)
 			.withArguments("help", "--stacktrace").withPluginClasspath().buildAndFail()
 		assertTrue(ownFail.output.contains("refusing to relocate"), ownFail.output)
 
-		val emptyJar = File(root, "empty.jar").also { jar ->
-			JarOutputStream(jar.outputStream()).use { jos ->
-				jos.putNextEntry(JarEntry("META-INF/MANIFEST.MF"))
-				jos.write("Manifest-Version: 1.0\n".toByteArray())
-				jos.closeEntry()
-			}
-		}
+		val emptyJar = File(root, "empty.jar").writeEmptyJar()
 		val emptyProj = File(root, "shade-empty")
 		setupShadeProject(emptyProj, "dependencies { shadeEmbed(files(\"${emptyJar.invariantSeparatorsPath}\")) }\n")
 		val emptyFail = GradleRunner.create().withProjectDir(emptyProj)
@@ -468,9 +440,9 @@ class CatastrophicRecoveryTest {
 	@Test
 	fun `GitHub publish workflow escaping round-trips multiline keys and special passwords and standalone CI layout publishes`() {
 		/// 1. Verify exact escape_property + JDK-resolver shell logic from templates/github/publish.yml.
-		val ciWork = File(root, "ci-shell").apply { mkdirs() }
-		val runnerTemp = File(root, "runner-temp").apply { mkdirs() }
-		val parentStub = File(ciWork, "parent").apply { mkdirs() }
+		val ciWork = root.dir("ci-shell")
+		val runnerTemp = root.dir("runner-temp")
+		val parentStub = ciWork.dir("parent")
 		File(parentStub, "gradle").mkdirs()
 		File(parentStub, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
 		File(parentStub, "gradle/reactor.common.properties").writeText("reactor.target.jdk=25\n")
@@ -515,7 +487,7 @@ class CatastrophicRecoveryTest {
 		val escapeLog = escapeProc.inputStream.bufferedReader().readText()
 		assertEquals(0, escapeProc.waitFor(), escapeLog)
 
-		val secretsProj = File(root, "secrets-loader").apply { mkdirs() }
+		val secretsProj = root.dir("secrets-loader")
 		File(secretsProj, "gradle").mkdirs()
 		File(secretsProj, "gradle/reactor.properties").writeText("reactor.secrets.file=${secretsOut.absolutePath}\n")
 		val loaded = ProjectBuilder.builder().withProjectDir(secretsProj).build().getReactorSecrets()
@@ -523,12 +495,11 @@ class CatastrophicRecoveryTest {
 		assertEquals(specialPass, loaded.required("signing.password"))
 
 		/// 2. Verify standalone CI checkout layout (module/ + parent/ side-by-side) publishing to WireMock.
-		val server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
+		val server = startDynamicWireMock()
 		try {
 			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
-			val ciLayout = File(root, "ci-standalone").apply { mkdirs() }
-			val ciParent = File(ciLayout, "parent").apply { mkdirs() }
+			val ciLayout = root.dir("ci-standalone")
+			val ciParent = ciLayout.dir("parent")
 			File(ciParent, "gradle").mkdirs()
 			File(ciParent, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
 			File(ciParent, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
@@ -541,7 +512,7 @@ class CatastrophicRecoveryTest {
 				reactor.test.framework=none
 				""".trimIndent()
 			)
-			val ciModule = File(ciLayout, "module").apply { mkdirs() }
+			val ciModule = ciLayout.dir("module")
 			File(ciModule, ".gitignore").writeText("build/\n.gradle/\n")
 			File(ciModule, "gradle").mkdirs()
 			File(ciParent, "gradle/reactor.properties").copyTo(File(ciModule, "gradle/reactor.properties"))
@@ -583,7 +554,7 @@ class CatastrophicRecoveryTest {
 					"-Preactor.secrets.file=${ciSecrets.absolutePath}",
 					"--stacktrace"
 				).withPluginClasspath().build()
-			assertTrue(published.output.contains("BUILD SUCCESSFUL"))
+			published.assertBuildSuccessful()
 			val pom = server.allServeEvents.map { it.request }.first { it.url.endsWith(".pom") }
 			assertTrue(pom.url.endsWith("standalone-lib-jdk21-2.1.0.pom"), pom.url)
 		} finally {

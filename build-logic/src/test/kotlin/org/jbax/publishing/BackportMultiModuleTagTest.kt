@@ -15,11 +15,7 @@ class BackportMultiModuleTagTest {
 	private lateinit var server: WireMockServer
 
 	@BeforeEach
-	fun start() {
-		server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
-		server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
-	}
+	fun start() { server = startWireMockPutStub("/repo/.*") }
 
 	@AfterEach
 	fun stop() = server.stop()
@@ -70,7 +66,7 @@ class BackportMultiModuleTagTest {
 		val result = GradleRunner.create().withProjectDir(projectDir)
 			.withArguments(":text:publishMavenPublicationToBackportRepository", "--stacktrace", "-PtargetJdk=21")
 			.withPluginClasspath().build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 		val pom = server.allServeEvents.map { it.request }.first { it.url.endsWith(".pom") }
 		assertTrue(pom.url.endsWith("text-jdk21-1.0.0.pom"), pom.url)
 		assertTrue(pom.bodyAsString.contains("<artifactId>base-jdk21</artifactId>"), pom.bodyAsString)

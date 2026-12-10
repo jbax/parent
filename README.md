@@ -44,9 +44,9 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    - [gradle/reactor.properties](gradle/reactor.properties): keeps project info, test runner choice, and build options in one place
 
 2. **Work on just a small slice of a big workspace**
-   - [createView](build-logic/src/main/kotlin/org/jbax/CreateViewTask.kt): when a workspace grows to dozens of projects, you can generate a smaller workspace that only loads one project and the projects it uses
+   - [createView](build-logic/src/main/kotlin/org/jbax/view/CreateViewTask.kt): when a workspace grows to dozens of projects, you can generate a smaller workspace that only loads one project and the projects it uses
    - [viewClone](build-logic/src/main/kotlin/org/jbax/view/ViewCloneTask.kt): creates an isolated git copy of those projects on a temporary branch so you can edit and test safely, keep every project on the same branch, and merge everything back cleanly without leaving half of your repos merged and the other half stuck
-   - [viewAddModule](build-logic/src/main/kotlin/org/jbax/view/ViewAddModuleTask.kt) and [viewRetireModule](build-logic/src/main/kotlin/org/jbax/view/ViewRetireModuleTask.kt): split out a brand-new module or retire an obsolete one inside a worktree clone, then promote or archive it atomically during [viewMerge](build-logic/src/main/kotlin/org/jbax/view/ViewMergeTask.kt)
+   - [viewAddModule](build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt) and [viewRetireModule](build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt): split out a brand-new module or retire an obsolete one inside a worktree clone, then promote or archive it atomically during [viewMerge](build-logic/src/main/kotlin/org/jbax/view/ViewMergeTask.kt)
 
    See [Focused mini-reactor views and isolated git worktree clones](docs/views-and-worktrees.md#focused-mini-reactor-views-and-isolated-git-worktree-clones).
 
@@ -60,7 +60,7 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
 
 4. **Safe publishing with built-in signing**
    - [publish](build-logic/src/main/kotlin/org/jbax/publishing-conventions.gradle.kts): makes sure your git folder has no uncommitted edits, runs any configured `reactor.publish.tasks` checks, and sits on the right release tag before uploading anything. For maven central, it signs your files in memory with PGP. For private maven repositories (nexus, artifactory, or self-hosted servers), it uploads older-java builds under separate names like `text-jdk21`.
-   - [ReactorSecrets](build-logic/src/main/kotlin/org/jbax/ReactorSecrets.kt): reads usernames, tokens, and signing keys from a file stored outside git
+   - [ReactorSecrets](build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt): reads usernames, tokens, and signing keys from a file stored outside git
    - [templates/github/publish.yml](templates/github/publish.yml) and [templates/github/publish-backport.yml](templates/github/publish-backport.yml): ready-to-use github actions workflows for tagged releases and backports
 
 5. **Packaging, opt-in code checks, fast profiles, and checked documentation**
@@ -69,8 +69,8 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    - [gradle/profiles.properties](build-logic/src/main/kotlin/org/jbax/ReactorProfiles.kt) and [reactor.deps.binary](build-logic/src/main/kotlin/org/jbax/BinaryDependencySupport.kt): run shorthand profiles with guardrails and timeouts (`quickcheck`, `deployall`), override any setting via `-P`/`-D`, and swap unchanged upstream modules for pre-built jars during highly iterative work that doesn't need most of the default "perfect build with javadocs and coverage and whatever". See [Fast builds, named profiles, and binary dependencies](docs/fast-builds-and-profiles.md#fast-builds-named-profiles-and-binary-dependencies)
 
 6. **Custom stuff I ported from old java code into gradle tasks**
-   - [couplingUi](build-logic/src/main/kotlin/org/jbax/CouplingUiTask.kt): to inspect module dependencies in a browser - to help clear silly and unused dependencies, and to help keep `module-info.java` files tight. See [Quality, static analysis, dependencies, and coupling audits](docs/quality-and-coupling.md#quality-static-analysis-dependencies-and-coupling-audits)
-   - [render-docs](build-logic/src/main/kotlin/org/jbax/RenderDocsTask.kt): a hopefully decent markdown template to help write guides like this one. If checks every markdown link, heading, and code snippet when building documentation. Since I'm dumb and I kept editing the rendered markdown instead of the template, `render-docs --check` ensures no drift and rescues direct edits to the rendered file back into the templates. See [Writing live documentation with render-docs](docs/writing-documentation.md#writing-live-documentation-with-render-docs)
+   - [couplingUi](build-logic/src/main/kotlin/org/jbax/CouplingReportTask.kt): to inspect module dependencies in a browser - to help clear silly and unused dependencies, and to help keep `module-info.java` files tight. See [Quality, static analysis, dependencies, and coupling audits](docs/quality-and-coupling.md#quality-static-analysis-dependencies-and-coupling-audits)
+   - [render-docs](build-logic/src/main/kotlin/org/jbax/DocsTemplateRenderer.kt): a hopefully decent markdown template to help write guides like this one. If checks every markdown link, heading, and code snippet when building documentation. Since I'm dumb and I kept editing the rendered markdown instead of the template, `render-docs --check` ensures no drift and rescues direct edits to the rendered file back into the templates. See [Writing live documentation with render-docs](docs/writing-documentation.md#writing-live-documentation-with-render-docs)
    
 
 ## How things fit together
@@ -218,7 +218,7 @@ The main JDK version, currently java 27 under `java`, and every third-party libr
 
 ### Step 3: Scaffold your first modules
 
-Instead of copying boilerplate folders by hand, run [initializeModule](build-logic/src/main/kotlin/org/jbax/InitializeModuleTask.kt) from `parent/` to create an open-source library called `core` and a private app called `app`:
+Instead of copying boilerplate folders by hand, run [initializeModule](build-logic/src/main/kotlin/org/jbax/ReactorRootTasks.kt) from `parent/` to create an open-source library called `core` and a private app called `app`:
 
 ```bash
 ./gradlew initializeModule --mode=OSS --module=core
@@ -339,7 +339,7 @@ The catch with maven is that a multi-module `<modules>` reactor normally pushes 
 | `mvn install` | `./gradlew publishToMavenLocal` (writes standard jars and pom files into `~/.m2/repository`) |
 | `mvn deploy` | `./gradlew publish` (with clean-tree check, tag check, and in-memory PGP signing) |
 | `mvn release:prepare` | `./gradlew prepareRelease` (`--patch`, `--minor`, `--major`, `--release-version`, `--release-dry-run`, `--push`) |
-| `mvn -pl text -am test` | `./gradlew -Preactor.view=text test` for one command, or [createView](build-logic/src/main/kotlin/org/jbax/CreateViewTask.kt) / [viewClone](build-logic/src/main/kotlin/org/jbax/view/ViewCloneTask.kt) for a focused IDE workspace |
+| `mvn -pl text -am test` | `./gradlew -Preactor.view=text test` for one command, or [createView](build-logic/src/main/kotlin/org/jbax/view/CreateViewTask.kt) / [viewClone](build-logic/src/main/kotlin/org/jbax/view/ViewCloneTask.kt) for a focused IDE workspace |
 
 ### Migrating existing maven modules one at a time
 
@@ -357,7 +357,7 @@ You don't need a big-bang rewrite to move off maven:
 
 One line in a module's `build.gradle.kts` decides whether it's open-source or private:
 
-- **Open-source module:** add `ext["isOss"] = true`. It gets numbered versions like `1.0.14` or a git tag version like `1.2.0`, can be part of public releases via [releaseManifest](build-logic/src/main/kotlin/org/jbax/reactor-conventions.gradle.kts), and can be exported cleanly without tests or git history via [publicExport](build-logic/src/main/kotlin/org/jbax/PublicExportTask.kt)
+- **Open-source module:** add `ext["isOss"] = true`. It gets numbered versions like `1.0.14` or a git tag version like `1.2.0`, can be part of public releases via [releaseManifest](build-logic/src/main/kotlin/org/jbax/reactor-conventions.gradle.kts), and can be exported cleanly without tests or git history via [publicExport](build-logic/src/main/kotlin/org/jbax/ReactorRootTasks.kt)
 - **Private / internal module:** leave `ext["isOss"]` unset or `false`. It gets a date-based version like `2026.11.25` when `internal-release = "AUTO"` in [gradle/release.versions.toml](gradle/release.versions.toml), and gradle won't let it slip into a public open-source release by mistake
 
 You can flip a private module to open-source whenever you're ready by adding `ext["isOss"] = true`. See [Versioning, releases, backports, and publishing](docs/releases-and-backports.md#versioning-releases-backports-and-publishing) for the full release and backport flow.
@@ -381,7 +381,7 @@ my-monorepo/               # one git repository
     app/                   # build.gradle.kts declares project(":core")
 ```
 
-Every folder under `modules/` is discovered automatically. `./gradlew projects` lists `:core` and `:app`, `-Preactor.view=app` slices the reactor the same way as anywhere else, and [initializeModule](build-logic/src/main/kotlin/org/jbax/InitializeModuleTask.kt) scaffolds new modules straight into `modules/` because its default target is `<reactor.modules.dir>/<module>`.
+Every folder under `modules/` is discovered automatically. `./gradlew projects` lists `:core` and `:app`, `-Preactor.view=app` slices the reactor the same way as anywhere else, and [initializeModule](build-logic/src/main/kotlin/org/jbax/ReactorRootTasks.kt) scaffolds new modules straight into `modules/` because its default target is `<reactor.modules.dir>/<module>`.
 
 The git tasks that assume one repository per module keep that assumption. Release manifests and worktree clones read git history from individual module folders, so a single-repository monorepo uses normal git branches and tags for those.
 

@@ -14,10 +14,10 @@ class RenderDocsDriftTest {
 	@TempDir lateinit var root: File
 
 	private fun setupDocProject(initGit: Boolean = false): Triple<File, File, File> {
-		val parent = File(root, "parent").apply { mkdirs() }
+		val parent = root.dir("parent")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/reactor.properties").writeText("reactor.target.jdk=27\n")
-		val mod = File(root, "demo").apply { mkdirs() }
+		val mod = root.dir("demo")
 		File(mod, "build.gradle.kts").writeText("// demo\n")
 		val sample = File(mod, "src/main/java/Sample.java").apply { parentFile.mkdirs() }
 		sample.writeText(
@@ -29,7 +29,7 @@ class RenderDocsDriftTest {
 			}
 			""".trimIndent() + "\n"
 		)
-		val templatesDir = File(mod, "docs/templates").apply { mkdirs() }
+		val templatesDir = mod.dir("docs/templates")
 		val template = File(templatesDir, "README.md")
 		template.writeText(
 			"""
@@ -167,10 +167,11 @@ class RenderDocsDriftTest {
 
 	@Test
 	fun `deployment activities publish and publicExport enforce render-docs check automatically`() {
-		val reactor = File(root, "deploy-lab").apply { mkdirs() }
-		val modDir = File(reactor, "modules/alpha").apply { mkdirs() }
+		val reactor = root.dir("deploy-lab")
+		val modDir = reactor.dir("modules/alpha")
 		File(reactor, "gradle").mkdirs()
-		File(reactor, "gradle/reactor.properties").writeText(
+		reactor.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.modules.dir=modules
 			reactor.group=org.example
@@ -179,9 +180,10 @@ class RenderDocsDriftTest {
 			reactor.publish.tasks=render-docs
 			reactor.export.check-docs=true
 			reactor.test.framework=none
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(reactor, "settings.gradle.kts").writeText(
+		reactor.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "deploy-lab"
 			dependencyResolutionManagement {
@@ -195,10 +197,11 @@ class RenderDocsDriftTest {
 			}
 			include(":alpha")
 			project(":alpha").projectDir = file("modules/alpha")
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(reactor, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
-		File(modDir, "build.gradle.kts").writeText(
+		modDir.writeLines(
+			"build.gradle.kts",
 			"""
 			plugins {
 				id("org.jbax.java-conventions")
@@ -206,7 +209,7 @@ class RenderDocsDriftTest {
 			}
 			extra["isOss"] = true
 			version = "1.0.0"
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(modDir, ".gitignore").writeText("build/\n.gradle/\n")
 		File(modDir, "docs/templates").mkdirs()

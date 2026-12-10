@@ -33,26 +33,10 @@ class BinaryDependencySupportTest {
 	}
 
 	private fun createMultiModuleReactor(name: String, withTestArtifacts: Boolean = true): File {
-		val root = File(tempDir, name).apply { mkdirs() }
-		File(root, "gradle/libs.versions.toml").apply {
-			parentFile.mkdirs()
-			writeText(
-				"""
-				[versions]
-				java = "27"
-				pmd = "7.26.0"
-				spotbugs = "4.9.8"
-				jacoco = "0.8.14"
-				junit = "5.11.4"
-
-				[libraries]
-				junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
-				junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version = "1.11.4" }
-				""".trimIndent() + "\n"
-			)
-		}
-		File(root, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		File(root, "gradle/reactor.properties").writeText(
+		val root = tempDir.dir(name)
+		root.writeMinimalVersionCatalog(jacoco = "0.8.14")
+		root.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.name=bin-lab
 			reactor.group=org.example
@@ -66,9 +50,10 @@ class BinaryDependencySupportTest {
 			reactor.release.prepare.tasks=test
 			reactor.release.prepare.tasks.root=
 			reactor.version.initial=1.0.0
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(root, "settings.gradle.kts").writeText(
+		root.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "bin-lab"
 			plugins { id("org.jbax.reactor-view") }
@@ -78,99 +63,84 @@ class BinaryDependencySupportTest {
 					create("release") { from(files("gradle/release.versions.toml")) }
 				}
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(root, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
 
-		val coreDir = File(root, "modules/core").apply { mkdirs() }
-		File(coreDir, "build.gradle.kts").writeText(
+		val coreDir = root.dir("modules/core")
+		coreDir.writeLines(
+			"build.gradle.kts",
 			"""
 			plugins { id("org.jbax.internal-conventions") }
 			ext["isOss"] = true
 			ext["buildTestJar"] = true
+			"""
+		)
+		coreDir.writeFile("src/main/java/module-info.java", "module org.example.core { exports org.example.core; }\n")
+		coreDir.writeFile(
+			"src/main/java/org/example/core/CoreVal.java",
+			"""
+			package org.example.core;
+			public final class CoreVal {
+				public static String value() { return "core-v1"; }
+			}
 			""".trimIndent() + "\n"
 		)
-		File(coreDir, "src/main/java/module-info.java").apply {
-			parentFile.mkdirs()
-			writeText("module org.example.core { exports org.example.core; }\n")
-		}
-		File(coreDir, "src/main/java/org/example/core/CoreVal.java").apply {
-			parentFile.mkdirs()
-			writeText(
-				"""
-				package org.example.core;
-				public final class CoreVal {
-					public static String value() { return "core-v1"; }
-				}
-				""".trimIndent() + "\n"
-			)
-		}
-		File(coreDir, "src/test/java/org/example/core/CoreTestHelper.java").apply {
-			parentFile.mkdirs()
-			writeText(
+		coreDir.writeFile(
+			"src/test/java/org/example/core/CoreTestHelper.java",
 				"""
 				package org.example.core;
 				public final class CoreTestHelper {
 					public static String helper() { return "helper-ok"; }
 				}
 				""".trimIndent() + "\n"
-			)
-		}
+		)
 
-		val midDir = File(root, "modules/mid").apply { mkdirs() }
-		File(midDir, "build.gradle.kts").writeText(
+		val midDir = root.dir("modules/mid")
+		midDir.writeLines(
+			"build.gradle.kts",
 			"""
 			plugins { id("org.jbax.internal-conventions") }
 			ext["isOss"] = true
 			dependencies { api(project(":core")) }
+			"""
+		)
+		midDir.writeFile("src/main/java/module-info.java", "module org.example.mid { requires transitive org.example.core; exports org.example.mid; }\n")
+		midDir.writeFile(
+			"src/main/java/org/example/mid/MidVal.java",
+			"""
+			package org.example.mid;
+			import org.example.core.*;
+			public final class MidVal {
+				public static String wrapped() { return "mid:" + CoreVal.value(); }
+			}
 			""".trimIndent() + "\n"
 		)
-		File(midDir, "src/main/java/module-info.java").apply {
-			parentFile.mkdirs()
-			writeText("module org.example.mid { requires transitive org.example.core; exports org.example.mid; }\n")
-		}
-		File(midDir, "src/main/java/org/example/mid/MidVal.java").apply {
-			parentFile.mkdirs()
-			writeText(
-				"""
-				package org.example.mid;
-				import org.example.core.*;
-				public final class MidVal {
-					public static String wrapped() { return "mid:" + CoreVal.value(); }
-				}
-				""".trimIndent() + "\n"
-			)
-		}
 
-		val appDir = File(root, "modules/app").apply { mkdirs() }
-		val appTestArtifacts = if (withTestArtifacts) "\n\ttestImplementation(project(path = \":core\", configuration = \"testArtifacts\"))" else ""
-		File(appDir, "build.gradle.kts").writeText(
+		val appDir = root.dir("modules/app")
+		val appTestArtifacts = if (withTestArtifacts) "\n\ttestImplementation(testArtifacts(\":core\"))" else ""
+		appDir.writeLines(
+			"build.gradle.kts",
 			"""
 			plugins { id("org.jbax.internal-conventions") }
 			dependencies {
 				api(project(":mid"))$appTestArtifacts
 			}
+			"""
+		)
+		appDir.writeFile("src/main/java/module-info.java", "module org.example.app { requires org.example.mid; exports org.example.app; }\n")
+		appDir.writeFile(
+			"src/main/java/org/example/app/App.java",
+			"""
+			package org.example.app;
+			import org.example.mid.*;
+			public final class App {
+				public static String run() { return MidVal.wrapped(); }
+			}
 			""".trimIndent() + "\n"
 		)
-		File(appDir, "src/main/java/module-info.java").apply {
-			parentFile.mkdirs()
-			writeText("module org.example.app { requires org.example.mid; exports org.example.app; }\n")
-		}
-		File(appDir, "src/main/java/org/example/app/App.java").apply {
-			parentFile.mkdirs()
-			writeText(
-				"""
-				package org.example.app;
-				import org.example.mid.*;
-				public final class App {
-					public static String run() { return MidVal.wrapped(); }
-				}
-				""".trimIndent() + "\n"
-			)
-		}
-		File(appDir, "src/test/java/org/example/app/AppTest.java").apply {
-			parentFile.mkdirs()
-			writeText(
+		appDir.writeFile(
+			"src/test/java/org/example/app/AppTest.java",
 				"""
 				package org.example.app;
 				import org.example.core.*;
@@ -183,8 +153,7 @@ class BinaryDependencySupportTest {
 					}
 				}
 				""".trimIndent() + "\n"
-			)
-		}
+		)
 		return root
 	}
 
@@ -197,10 +166,10 @@ class BinaryDependencySupportTest {
 	@Test
 	fun `build libs fallback skips compiling upstream modules and wires transitive module jars plus testArtifacts`() {
 		val root = createMultiModuleReactor("bin-build-libs")
-		val m2 = File(tempDir, "m2-empty").apply { mkdirs() }
+		val m2 = tempDir.dir("m2-empty")
 
 		val built = runGradle(root, m2, ":core:jar", ":core:testJar", ":mid:jar", "--warning-mode=all").build()
-		assertEquals(TaskOutcome.SUCCESS, built.task(":mid:jar")?.outcome)
+		built.assertSucceeded(":mid:jar")
 		assertFalse(built.output.contains("Task.project"), built.output)
 		assertFalse(built.output.contains("at execution time has been deprecated"), built.output)
 		val midMeta = File(root, "modules/mid/build/libs").listFiles()?.firstOrNull { it.name.endsWith(".reactor-artifact.properties") }
@@ -212,7 +181,7 @@ class BinaryDependencySupportTest {
 		File(root, "modules/mid/src/main/java/org/example/mid/MidVal.java").writeText("BROKEN JAVA SOURCE")
 
 		val appTest = runGradle(root, m2, ":app:test", "-Preactor.deps.binary=*").build()
-		assertEquals(TaskOutcome.SUCCESS, appTest.task(":app:test")?.outcome)
+		appTest.assertSucceeded(":app:test")
 		assertNull(appTest.task(":core:compileJava"), ":core:compileJava must be skipped")
 		assertNull(appTest.task(":mid:compileJava"), ":mid:compileJava must be skipped")
 		assertTrue(appTest.output.contains("[binary-dep] :mid ->"), appTest.output)
@@ -221,10 +190,10 @@ class BinaryDependencySupportTest {
 	@Test
 	fun `publishDepsToMavenLocal and mavenLocal substitution skip compiling upstream modules and support exclusions`() {
 		val root = createMultiModuleReactor("bin-maven-local")
-		val m2 = File(tempDir, "m2-populated").apply { mkdirs() }
+		val m2 = tempDir.dir("m2-populated")
 
 		val published = runGradle(root, m2, ":app:publishDepsToMavenLocal").build()
-		assertEquals(TaskOutcome.SUCCESS, published.task(":app:publishDepsToMavenLocal")?.outcome)
+		published.assertSucceeded(":app:publishDepsToMavenLocal")
 		assertNotNull(published.task(":core:publishToMavenLocal"))
 		assertNotNull(published.task(":mid:publishToMavenLocal"))
 		assertNotNull(published.task(":core:testJar"))
@@ -234,14 +203,14 @@ class BinaryDependencySupportTest {
 		File(root, "modules/core/src/main/java/org/example/core/CoreVal.java").writeText("BROKEN JAVA SOURCE")
 
 		val fromM2 = runGradle(root, m2, ":app:test", "-Preactor.deps.binary=*").build()
-		assertEquals(TaskOutcome.SUCCESS, fromM2.task(":app:test")?.outcome)
+		fromM2.assertSucceeded(":app:test")
 		assertNull(fromM2.task(":core:compileJava"))
 		assertNull(fromM2.task(":mid:compileJava"))
 		assertTrue(fromM2.output.contains("(mavenLocal)"), fromM2.output)
 
 		// Exclusion !mid compiles mid from source while still taking core from mavenLocal.
 		val excludeMid = runGradle(root, m2, ":app:test", "--rerun", "-Preactor.deps.binary=*,!mid").build()
-		assertEquals(TaskOutcome.SUCCESS, excludeMid.task(":app:test")?.outcome)
+		excludeMid.assertSucceeded(":app:test")
 		assertNull(excludeMid.task(":core:compileJava"))
 		assertNotNull(excludeMid.task(":mid:compileJava"))
 
@@ -253,19 +222,19 @@ class BinaryDependencySupportTest {
 	@Test
 	fun `same-minute worktree qualifiers include clone slug so publishToMavenLocal never collides`() {
 		val root = createMultiModuleReactor("bin-clone-qualifiers")
-		val m2 = File(tempDir, "m2-clones").apply { mkdirs() }
+		val m2 = tempDir.dir("m2-clones")
 
 		val pubA = runGradle(
 			root, m2, ":core:publishToMavenLocal",
 			"-Preactor.view=core", "-Preactor.view.kind=worktree", "-Preactor.version.qualifier=2611271548-rules-r2"
 		).build()
-		assertEquals(TaskOutcome.SUCCESS, pubA.task(":core:publishToMavenLocal")?.outcome)
+		pubA.assertSucceeded(":core:publishToMavenLocal")
 
 		val pubB = runGradle(
 			root, m2, ":core:publishToMavenLocal",
 			"-Preactor.view=core", "-Preactor.view.kind=worktree", "-Preactor.version.qualifier=2611271548-rules-r3"
 		).build()
-		assertEquals(TaskOutcome.SUCCESS, pubB.task(":core:publishToMavenLocal")?.outcome)
+		pubB.assertSucceeded(":core:publishToMavenLocal")
 
 		val coreRepo = File(m2, "org/example/core")
 		val publishedDirs = coreRepo.listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty().toSet()
@@ -277,19 +246,13 @@ class BinaryDependencySupportTest {
 	@Test
 	fun `mavenLocal binary substitution succeeds alongside eagerly resolved configurations such as shadeEmbed`() {
 		val root = createMultiModuleReactor("bin-eager-config")
-		val m2 = File(tempDir, "m2-eager").apply { mkdirs() }
+		val m2 = tempDir.dir("m2-eager")
 
 		// Create a sibling module with an eagerly resolved configuration (mirrors :io's shadeEmbed in shading-conventions).
-		val ioDir = File(root, "modules/io").apply { mkdirs() }
-		val dummyJar = File(ioDir, "libs/tiny.jar").apply {
-			parentFile.mkdirs()
-			JarOutputStream(outputStream()).use { jos ->
-				jos.putNextEntry(JarEntry("org/thirdparty/tiny/Marker.class"))
-				jos.write(byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()))
-				jos.closeEntry()
-			}
-		}
-		File(ioDir, "build.gradle.kts").writeText(
+		val ioDir = root.dir("modules/io")
+		val dummyJar = File(ioDir, "libs/tiny.jar").writeEmptyJar("org/thirdparty/tiny/Marker.class", byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()))
+		ioDir.writeLines(
+			"build.gradle.kts",
 			"""
 			plugins { id("org.jbax.internal-conventions") }
 			dependencies {
@@ -302,17 +265,17 @@ class BinaryDependencySupportTest {
 			afterEvaluate {
 				eagerCustom.files
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		val published = runGradle(root, m2, ":app:publishDepsToMavenLocal").build()
-		assertEquals(TaskOutcome.SUCCESS, published.task(":app:publishDepsToMavenLocal")?.outcome)
+		published.assertSucceeded(":app:publishDepsToMavenLocal")
 
 		File(root, "modules/mid/build/libs").deleteRecursively()
 		File(root, "modules/core/src/main/java/org/example/core/CoreVal.java").writeText("BROKEN JAVA SOURCE")
 
 		val appTest = runGradle(root, m2, ":app:test", "-Preactor.deps.binary=*").build()
-		assertEquals(TaskOutcome.SUCCESS, appTest.task(":app:test")?.outcome)
+		appTest.assertSucceeded(":app:test")
 		assertNull(appTest.task(":core:compileJava"))
 		assertNull(appTest.task(":mid:compileJava"))
 		assertTrue(appTest.output.contains("(mavenLocal)"), appTest.output)
@@ -321,7 +284,7 @@ class BinaryDependencySupportTest {
 	@Test
 	fun `dependencyInsight reports source projects, mavenLocal rule substitution, exclusions, and build libs fallback`() {
 		val root = createMultiModuleReactor("bin-dependency-insight", withTestArtifacts = false)
-		val m2 = File(tempDir, "m2-insight").apply { mkdirs() }
+		val m2 = tempDir.dir("m2-insight")
 
 		val sourceMid = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "mid").build()
 		assertTrue(sourceMid.output.contains("project ':mid'"), sourceMid.output)
@@ -333,7 +296,7 @@ class BinaryDependencySupportTest {
 		assertTrue(sourceCore.output.contains("\\--- project ':mid'"), sourceCore.output)
 
 		val published = runGradle(root, m2, ":app:publishDepsToMavenLocal").build()
-		assertEquals(TaskOutcome.SUCCESS, published.task(":app:publishDepsToMavenLocal")?.outcome)
+		published.assertSucceeded(":app:publishDepsToMavenLocal")
 
 		val binaryMid = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "mid", "-Preactor.deps.binary=*").build()
 		assertTrue(binaryMid.output.contains("[binary-dep] :mid -> mid:"), binaryMid.output)
@@ -361,7 +324,7 @@ class BinaryDependencySupportTest {
 		assertTrue(excludedCore.output.contains("(selected by rule)"), excludedCore.output)
 		assertTrue(excludedCore.output.contains("project ':core' -> org.example:core:"), excludedCore.output)
 
-		val emptyM2 = File(tempDir, "m2-insight-empty").apply { mkdirs() }
+		val emptyM2 = tempDir.dir("m2-insight-empty")
 		runGradle(root, emptyM2, ":core:jar", ":mid:jar").build()
 		val libsFallback = runGradle(root, emptyM2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "mid", "-Preactor.deps.binary=*").build()
 		assertTrue(

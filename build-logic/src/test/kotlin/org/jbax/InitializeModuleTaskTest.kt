@@ -11,7 +11,7 @@ class InitializeModuleTaskTest {
 
 	@Test
 	fun `initialize module emits reactor-safe scaffold`() {
-		val parent = File(root, "parent").apply { mkdirs() }
+		val parent = root.dir("parent")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/reactor.properties").writeText("reactor.base.package=com.example\n")
 		val project = ProjectBuilder.builder().withProjectDir(parent).build()
@@ -38,8 +38,8 @@ class InitializeModuleTaskTest {
 
 	@Test
 	fun `initialize module omits testng suite for junit and none frameworks and respects modulesDir`() {
-		val parent = File(root, "parent").apply { mkdirs() }
-		val customModules = File(root, "modules").apply { mkdirs() }
+		val parent = root.dir("parent")
+		val customModules = root.dir("modules")
 		val project = ProjectBuilder.builder().withProjectDir(parent).build()
 		val task = project.tasks.register("initializeJunit", InitializeModuleTask::class.java).get()
 		task.mode.set("OSS")

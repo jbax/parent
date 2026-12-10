@@ -16,11 +16,7 @@ class PublishTagGateTest {
 	private lateinit var server: WireMockServer
 
 	@BeforeEach
-	fun start() {
-		server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
-		server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
-	}
+	fun start() { server = startWireMockPutStub("/repo/.*") }
 
 	@AfterEach
 	fun stop() = server.stop()

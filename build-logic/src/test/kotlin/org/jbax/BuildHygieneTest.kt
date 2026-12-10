@@ -131,36 +131,38 @@ class BuildHygieneTest {
 	@Test
 	fun `viewsRoot defaults to build views and expands tilde`() {
 		val project = ProjectBuilder.builder().withProjectDir(tempDir).build()
-		assertEquals(File(tempDir, "build/views").canonicalFile, ViewSupport.viewsRoot(project, null).canonicalFile)
+		assertEquals(File(tempDir, "build/views").canonicalFile, viewsRoot(project, null).canonicalFile)
 
 		File(tempDir, "gradle").mkdirs()
 		File(tempDir, "gradle/reactor.properties").writeText("reactor.views.root=~/custom-views\n")
 		assertEquals(
 			File(System.getProperty("user.home"), "custom-views").canonicalFile,
-			ViewSupport.viewsRoot(project, null).canonicalFile
+			viewsRoot(project, null).canonicalFile
 		)
 
 		assertEquals(
 			File(tempDir, "override-views").canonicalFile,
-			ViewSupport.viewsRoot(project, "override-views").canonicalFile
+			viewsRoot(project, "override-views").canonicalFile
 		)
 	}
 
 	@Test
 	fun `reactor config layers common properties before profile properties`() {
 		File(tempDir, "gradle").mkdirs()
-		File(tempDir, "gradle/reactor.common.properties").writeText(
+		tempDir.writeLines(
+			"gradle/reactor.common.properties",
 			"""
 			reactor.base.package=com.common
 			reactor.target.jdk=25
 			reactor.test.framework=junit
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(tempDir, "gradle/reactor.properties").writeText(
+		tempDir.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.target.jdk=27
 			reactor.name=override-reactor
-			""".trimIndent() + "\n"
+			"""
 		)
 		val project = ProjectBuilder.builder().withProjectDir(tempDir).build()
 		assertEquals("com.common", project.reactorValue("reactor.base.package", ""))
@@ -171,17 +173,18 @@ class BuildHygieneTest {
 
 	@Test
 	fun `resolveWorkspaceRoots orders parent, modules dir, and extension grandparents without duplicates`() {
-		val ws = File(tempDir, "ws").apply { mkdirs() }
-		val buildRoot = File(ws, "views/my-view").apply { mkdirs() }
-		val realRepo = File(ws, "monorepo").apply { mkdirs() }
-		val extDir = File(realRepo, "scripts/gradle-extensions").apply { mkdirs() }
-		val secondExtDir = File(realRepo, "daily-ops/gradle-extensions").apply { mkdirs() }
+		val ws = tempDir.dir("ws")
+		val buildRoot = ws.dir("views/my-view")
+		val realRepo = ws.dir("monorepo")
+		val extDir = realRepo.dir("scripts/gradle-extensions")
+		val secondExtDir = realRepo.dir("daily-ops/gradle-extensions")
 		File(buildRoot, "gradle").mkdirs()
-		File(buildRoot, "gradle/reactor.properties").writeText(
+		buildRoot.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.modules.dir=${realRepo.path}
 			reactor.extensions.dir=${extDir.path},${secondExtDir.path}
-			""".trimIndent() + "\n"
+			"""
 		)
 		val project = ProjectBuilder.builder().withProjectDir(buildRoot).build()
 		val roots = project.reactorWorkspaceRoots()

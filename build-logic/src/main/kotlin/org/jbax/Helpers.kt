@@ -2,15 +2,30 @@ package org.jbax
 
 import org.gradle.api.*
 import org.gradle.api.artifacts.*
+import org.gradle.api.file.*
 import org.gradle.api.initialization.*
+import org.gradle.api.invocation.*
 import org.gradle.api.logging.*
 import org.gradle.api.plugins.*
 import org.gradle.api.provider.*
+import org.gradle.api.tasks.*
+import org.gradle.api.tasks.bundling.*
+import org.gradle.api.tasks.testing.*
 import org.jbax.plan.*
 import org.jbax.view.*
 import java.io.*
+import java.nio.file.*
+import java.nio.file.attribute.*
 import java.time.*
+import java.time.format.*
 import java.util.*
+import java.util.concurrent.*
+import java.util.zip.*
+
+private val JAR_LIBRARY_VERSION_REGEX = Regex("(?i)-\\d+(?:\\.\\d+)*(?:[.-][A-Za-z0-9]+)*\\.jar$")
+private val WHITESPACE_REGEX = Regex("\\s+")
+private val INCLUDE_LINE_REGEX = Regex("(?m)^\\s*include\\s*\\(")
+private val INCLUDE_BUILD_LINE_REGEX = Regex("(?m)^\\s*includeBuild\\s*\\(")
 
 /// Finds the longest shared package prefix across `packages`.
 fun findCommonPackagePrefix(packages: Set<String>): String {
@@ -34,29 +49,34 @@ fun relocationRoots(packages: Set<String>): Set<String> {
 	return roots
 }
 
-fun jarLibraryName(jar: File): String =
-	jar.name.replace(Regex("(?i)-\\d+(?:\\.\\d+)*(?:[.-][A-Za-z0-9]+)*\\.jar$"), "")
+fun jarLibraryName(jar: File): String = jar.name.replace(JAR_LIBRARY_VERSION_REGEX, "")
+
+/// Package names of all `.class` entries inside `jar` (excluding `module-info`).
+fun packagesInJar(jar: File): Set<String> = mutableSetOf<String>().also { packages ->
+	ZipFile(jar).use { zip ->
+		zip.entries().asSequence()
+			.filter { !it.isDirectory && it.name.endsWith(".class") && !it.name.endsWith("module-info.class") && !it.name.startsWith("META-INF/") }
+			.forEach { entry ->
+				val slash = entry.name.lastIndexOf('/')
+				if (slash > 0) packages.add(entry.name.substring(0, slash).replace('/', '.'))
+			}
+	}
+}
 
 private val REACTOR_DURATION_REGEX = Regex("""^(\d+)\s*(ms|s|m|h)$""", RegexOption.IGNORE_CASE)
 
 /// Parses a positive duration such as `500ms`, `15s`, `5m`, or `2h`.
 fun parseReactorDuration(raw: String, settingName: String): Duration {
 	val trimmed = raw.trim()
-	val match = REACTOR_DURATION_REGEX.matchEntire(trimmed)
-		?: throw GradleException(
-			"Invalid duration '$raw' for '$settingName'; expected a positive value with unit ms, s, m, or h (e.g. 500ms, 15s, 5m, 30m)."
-		)
-	val amount = match.groupValues[1].toLongOrNull()
-		?: throw GradleException("Duration overflow '$raw' for '$settingName'.")
-	if (amount <= 0L) {
-		throw GradleException("Duration '$raw' for '$settingName' must be greater than zero.")
-	}
+	val match = REACTOR_DURATION_REGEX.matchEntire(trimmed) ?: fail("Invalid duration '$raw' for '$settingName'; expected a positive value with unit ms, s, m, or h (e.g. 500ms, 15s, 5m, 30m).")
+	val amount = match.groupValues[1].toLongOrNull() ?: fail("Duration overflow '$raw' for '$settingName'.")
+	if (amount <= 0L) fail("Duration '$raw' for '$settingName' must be greater than zero.")
 	return when (match.groupValues[2].lowercase()) {
 		"ms" -> Duration.ofMillis(amount)
 		"s" -> Duration.ofSeconds(amount)
 		"m" -> Duration.ofMinutes(amount)
 		"h" -> Duration.ofHours(amount)
-		else -> throw GradleException("Unsupported duration unit in '$raw' for '$settingName'.")
+		else -> fail("Unsupported duration unit in '$raw' for '$settingName'.")
 	}
 }
 
@@ -75,47 +95,53 @@ fun formatReactorDuration(duration: Duration): String {
 
 /// Reactor configuration loaded from reactor property layers, overridable with -D / -P.
 class ReactorConfig(private val values: Map<String, String>) {
-	fun value(key: String, default: String): String = values[key] ?: default
+	fun value(key: String, default: String = ""): String = values[key] ?: default
 
 	fun rawValue(key: String): String? = values[key]
+
+	operator fun get(key: String): String? = values[key].trimmedOrNull()
+
+	fun trimmed(key: String, default: String = ""): String = this[key] ?: default
 
 	fun hasKey(key: String): Boolean = values.containsKey(key)
 
 	fun allValues(): Map<String, String> = LinkedHashMap(values)
 
-	fun requiredValue(key: String): String =
-		values[key]?.trim()?.takeIf { it.isNotEmpty() }
-			?: throw GradleException("Missing required setting '$key'. Configure it in gradle/reactor.properties or pass -P$key=...")
+	fun csvList(key: String): List<String> = parseCsvList(values[key].orEmpty())
+
+	fun configuredReleaseTagFormat(): String? = this[KEY_RELEASE_TAG_FORMAT]
 
 	fun strictBoolean(key: String): Boolean? {
-		val raw = values[key]?.trim() ?: return null
-		if (raw.isEmpty()) return null
+		val raw = this[key] ?: return null
 		return parseStrictBoolean(raw, key, "expected 'true' or 'false' in gradle/reactor.properties or -P$key=...")
 	}
 
+	fun boolean(key: String, default: Boolean = false): Boolean = strictBoolean(key) ?: default
+
 	fun optionalDuration(key: String): Duration? {
-		val raw = values[key]?.trim() ?: return null
-		if (raw.isEmpty()) return null
+		val raw = this[key] ?: return null
 		return parseReactorDuration(raw, key)
 	}
 
-	fun requiredDuration(key: String): Duration =
-		parseReactorDuration(requiredValue(key), key)
+	fun ignoredDirs(): Set<String> = parseCsvSet(value(KEY_IGNORED_DIRS, reactorIgnoredDirectories.csv(",")))
 
-	fun optionalInt(key: String): Int? {
-		val raw = values[key]?.trim() ?: return null
-		if (raw.isEmpty()) return null
-		return raw.toIntOrNull()
-			?: throw GradleException("Invalid integer for '$key': '$raw' (configure in gradle/reactor.properties or pass -P$key=...).")
-	}
-
-	fun requiredInt(key: String): Int {
-		val raw = requiredValue(key)
-		return raw.toIntOrNull()
-			?: throw GradleException("Invalid integer for '$key': '$raw' (configure in gradle/reactor.properties or pass -P$key=...).")
-	}
-
-	fun ignoredDirs(): Set<String> = parseCsvSet(value(KEY_IGNORED_DIRS, reactorIgnoredDirectories.joinToString(",")))
+	val buildDir: String get() = value(KEY_BUILD_DIR, DEFAULT_BUILD_DIR)
+	val basePackage: String get() = value(KEY_BASE_PACKAGE, DEFAULT_BASE_PACKAGE)
+	val manifestDir: String get() = value(KEY_MANIFEST_DIR, DEFAULT_MANIFEST_DIR)
+	val docsTemplatesDir: String get() = value(KEY_DOCS_TEMPLATES_DIR, DEFAULT_DOCS_TEMPLATES_DIR)
+	val docsOutputDir: String get() = value(KEY_DOCS_OUTPUT_DIR, DEFAULT_DOCS_OUTPUT_DIR)
+	val docsLinkMode: String get() = value(KEY_DOCS_LINK_MODE, DEFAULT_DOCS_LINK_MODE)
+	val docsScmBranch: String get() = value(KEY_DOCS_SCM_BRANCH, DEFAULT_DOCS_SCM_BRANCH)
+	val testSuite: String get() = value(KEY_TEST_SUITE, FILE_DEFAULT_TESTNG_SUITE)
+	val scmUrl: String get() = value(KEY_SCM_URL)
+	val binaryDeps: String? get() = this[KEY_DEPS_BINARY]
+	val group: String? get() = this[KEY_GROUP]
+	val view: String? get() = this[KEY_VIEW]
+	val profile: String? get() = this[KEY_PROFILE]
+	val viewsRoot: String? get() = this[KEY_VIEWS_ROOT]
+	val modulesDir: String get() = value(KEY_MODULES_DIR, "..")
+	val versionQualifier: String get() = value(KEY_VERSION_QUALIFIER)
+	val profileLocked: Boolean get() = parseOptionalBoolean(rawValue(KEY_PROFILE_LOCK), KEY_PROFILE_LOCK)
 
 	companion object {
 		const val KEY_NAME = "reactor.name"
@@ -128,6 +154,7 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_VIEW_KIND = "reactor.view.kind"
 		const val KEY_VIEW_BRANCH = "reactor.view.branch"
 		const val KEY_VIEW_DEPENDENTS = "reactor.view.dependents"
+		const val KEY_VIEW_AUTO = "reactor.view.auto"
 		const val KEY_IGNORED_DIRS = "reactor.ignored.dirs"
 		const val KEY_NESTED_BUILDS = "reactor.nested.builds"
 		const val KEY_TARGET_JDK = "reactor.target.jdk"
@@ -135,16 +162,43 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_VERSION_QUALIFIER = "reactor.version.qualifier"
 		const val KEY_VERSION_TAG_BASED = "reactor.version.tag-based"
 		const val KEY_VERSION_INITIAL = "reactor.version.initial"
+		const val KEY_VERSION_FORMAT_TAG = "reactor.version.format.tag"
+		const val KEY_VERSION_FORMAT_UNTAGGED = "reactor.version.format.untagged"
+		const val KEY_VERSION_FORMAT_REVISION = "reactor.version.format.revision"
+		const val KEY_VERSION_FORMAT_INTERNAL = "reactor.version.format.internal"
+		const val KEY_VERSION_FORMAT_QUALIFIED = "reactor.version.format.qualified"
+		const val KEY_RELEASE_TAG_FORMAT = "reactor.release.tag.format"
+		const val KEY_RELEASE_PREPARE_TASKS = "reactor.release.prepare.tasks"
+		const val KEY_RELEASE_PREPARE_ROOT_TASKS = "reactor.release.prepare.tasks.root"
+		const val KEY_RELEASE_REQUIRE_OSS = "reactor.release.require-oss"
+		const val KEY_RELEASE_MANIFEST_DIR = "reactor.release.manifest.dir"
+		const val KEY_PLAN_OUTPUT_DIR = "reactor.plan.output.dir"
 		const val KEY_SCM_URL = "reactor.scm.url"
+		const val KEY_SCM_CONNECTION = "reactor.scm.connection"
+		const val KEY_SCM_DEV_CONNECTION = "reactor.scm.developer.connection"
+		const val KEY_VENDOR_URL = "reactor.vendor.url"
+		const val KEY_VENDOR_NAME = "reactor.vendor.name"
+		const val KEY_LICENSE_NAME = "reactor.license.name"
+		const val KEY_LICENSE_URL = "reactor.license.url"
+		const val KEY_DEVELOPER_ID = "reactor.developer.id"
+		const val KEY_DEVELOPER_NAME = "reactor.developer.name"
+		const val KEY_DESCRIPTION_PREFIX = "reactor.description.prefix"
 		const val KEY_MANIFEST_DIR = "reactor.publish.manifest.dir"
 		const val KEY_PUBLISH_TASKS = "reactor.publish.tasks"
+		const val KEY_PUBLISH_REQUIRE_TAG = "reactor.publish.require-tag"
 		const val KEY_PUBLISH_REQUIRE_RELEASE_TAG_VIEW = "reactor.publish.require-release-tag-view"
+		const val KEY_PUBLISH_ALLOW_PRERELEASE = "reactor.publish.allow-prerelease"
+		const val KEY_PUBLISH_RECORD_MANIFEST = "reactor.publish.record-manifest"
+		const val KEY_PUBLISH_SIGN = "reactor.publish.sign"
 		const val KEY_EXPORT_CHECK_DOCS = "reactor.export.check-docs"
 		const val KEY_TEST_FRAMEWORK = "reactor.test.framework"
 		const val KEY_TEST_SUITE = "reactor.test.suite"
 		const val KEY_TEST_REQUIRE_SUITE = "reactor.test.require-suite"
 		const val KEY_TEST_USE_BUILD_JDK = "reactor.test.use-build-jdk"
 		const val KEY_PRIVATE_TEST_ROOT = "reactor.test.private.root"
+		const val KEY_PRIVATE_TEST_SUFFIX = "reactor.test.private.suffix"
+		const val KEY_PRIVATE_TEST_DIR_PREFIX = "reactor.test.private.dir."
+		const val KEY_PRIVATE_TEST_SUITE_PREFIX = "reactor.test.private.suite."
 		const val KEY_TEST_TIMEOUT = "reactor.test.timeout"
 		const val KEY_TEST_REPORTS = "reactor.test.reports"
 		const val KEY_TEST_STRICT = "reactor.test.strict"
@@ -153,6 +207,7 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_CPD_MIN_TOKENS = "reactor.cpd.min-tokens"
 		const val KEY_COUPLING_UI_PORT = "reactor.coupling.ui.port"
 		const val KEY_NOTIFY_TIMEOUT = "reactor.notify.timeout"
+		const val KEY_NOTIFY_ALLOW_INSECURE = "reactor.notify.allow.insecure"
 		const val KEY_SECRETS_FILE = "reactor.secrets.file"
 		const val KEY_SECRETS_ENV = "reactor.secrets.env"
 		const val KEY_SECRETS_ALLOW_IN_REPO = "reactor.secrets.allow.in.repo"
@@ -202,78 +257,373 @@ class ReactorConfig(private val values: Map<String, String>) {
 	}
 }
 
-internal val reactorPropertyFileNames = listOf(
-	"gradle/reactor.common.properties",
-	"gradle/reactor.properties",
-	ReactorConfig.FILE_GRADLE_PROPS,
-	ReactorConfig.FILE_VIEW_PROPS
-)
+internal operator fun File.div(child: String): File = File(this, child)
+internal val File.buildFile: File get() = this / ReactorConfig.FILE_BUILD
+internal val File.settingsFile: File get() = this / ReactorConfig.FILE_SETTINGS
+internal val File.gradlePropsFile: File get() = this / ReactorConfig.FILE_GRADLE_PROPS
+internal val File.viewPropsFile: File get() = this / ReactorConfig.FILE_VIEW_PROPS
+internal val File.viewManifestFile: File get() = this / ReactorConfig.FILE_VIEW_MANIFEST
+internal val File.releaseManifestFile: File get() = this / ReactorConfig.FILE_RELEASE_MANIFEST
+internal val File.moduleInfoFile: File get() = this / ReactorConfig.FILE_MODULE_INFO
+internal val File.modulesDir: File get() = this / ReactorConfig.DIR_MODULES
+internal val File.testsDir: File get() = this / ReactorConfig.DIR_TESTS
+internal val File.buildLogicDir: File get() = this / ReactorConfig.DIR_BUILD_LOGIC
+internal val File.gradleDir: File get() = this / ReactorConfig.DIR_GRADLE
+internal val File.gitDir: File get() = this / ReactorConfig.DIR_GIT
+internal fun File.refreshHookFile(slug: String): File = this / "${ReactorConfig.DIR_VIEW_REFRESH}/$slug.${ReactorConfig.FILE_SETTINGS}"
 
 /// Machine-local settings files an extension directory may carry next to its `*.gradle.kts` scripts.
 internal val localReactorPropertyFileName = "reactor.local.properties"
 internal val localReactorProfilesFileName = "profiles.local.properties"
+internal val reactorPropertyFileNames = listOf("gradle/reactor.common.properties", "gradle/reactor.properties", "gradle/$localReactorPropertyFileName", ReactorConfig.FILE_GRADLE_PROPS, ReactorConfig.FILE_VIEW_PROPS)
 
 /// Property layers a nested build inherits from `../<reactor.build.dir>/gradle` when its own root has no `build-logic`.
-private val inheritedReactorPropertyFileNames = listOf(
-	"reactor.common.properties",
-	"reactor.properties"
-)
+private val inheritedReactorPropertyFileNames = listOf("reactor.common.properties", "reactor.properties")
 
-fun parseCsvList(raw: String): List<String> =
-	raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+fun String?.trimmedOrNull(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+internal val Property<String>.text: String? get() = orNull.trimmedOrNull()
+internal fun Property<String>.textOr(default: String): String = text ?: default
+internal fun Property<String>.requireText(message: String): String = text ?: fail(message)
+internal val Property<Boolean>.isTrue: Boolean get() = getOrElse(false)
+
+@get:JvmName("dirFile") internal val Provider<Directory>.file: File get() = get().asFile
+@get:JvmName("dirCanonical") internal val Provider<Directory>.canonical: File get() = get().asFile.canonicalFile
+@get:JvmName("regFile") internal val Provider<RegularFile>.file: File get() = get().asFile
+
+internal fun Map<String, String>.trimmed(key: String): String? = this[key].trimmedOrNull()
+internal fun Project.prop(name: String): String? = findProperty(name)?.toString().trimmedOrNull()
+internal fun fail(message: String): Nothing = throw GradleException(message)
+internal fun failMissingSetting(key: String, context: String, example: String, cliHint: String = "-P$key=..."): Nothing = fail("Missing required setting '$key' for $context. Configure it in gradle/reactor.properties (e.g. $example) or pass $cliHint.")
+internal fun Iterable<String>.csv(sep: String = ", "): String = joinToString(sep)
+internal fun Iterable<File>.names(): List<String> = map { it.name }
+internal fun Iterable<File>.namesCsv(): String = names().csv()
+internal fun String.utf8Bytes(): ByteArray = toByteArray(Charsets.UTF_8)
+internal fun InputStream.readUtf8(): String = bufferedReader(Charsets.UTF_8).use { it.readText() }
+internal val File.unixPath: String get() = invariantSeparatorsPath
+internal fun File.ifFile(): File? = takeIf { it.isFile }
+internal fun File.ifDir(): File? = takeIf { it.isDirectory }
+internal fun File.ensureDir(): File = apply { Files.createDirectories(toPath()) }
+internal fun File.readUtf8(): String = readText(Charsets.UTF_8)
+internal fun File.readUtf8Lines(): List<String> = readLines(Charsets.UTF_8)
+internal val File.childFiles: List<File> get() = listFiles()?.filter { it.isFile }.orEmpty().sortedBy { it.name }
+internal val File.childDirs: List<File> get() = listFiles()?.filter { it.isDirectory }.orEmpty().sortedBy { it.name }
+internal fun File.childFiles(predicate: (File) -> Boolean): List<File> = childFiles.filter(predicate)
+internal fun File.childDirs(predicate: (File) -> Boolean): List<File> = childDirs.filter(predicate)
+internal fun File.copyFileTo(target: File): File = target.also { it.parentFile?.ensureDir(); Files.copy(toPath(), it.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+internal fun sortedPropertiesKey(props: Map<String, String>): String = props.entries.sortedBy { it.key }.joinToString(";") { "${it.key}=${it.value}" }
+internal fun systemPropertiesKey(predicate: (String) -> Boolean): String = System.getProperties().stringPropertyNames().filter(predicate).sorted().joinToString(";") { "$it=${System.getProperty(it)}" }
+
+fun parseCsvList(raw: String): List<String> = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
 fun parseCsvSet(raw: String): Set<String> = parseCsvList(raw).toSet()
 
-fun parseWhitespaceArgs(raw: String): List<String> =
-	raw.trim().takeIf { it.isNotEmpty() }?.split(Regex("\\s+")).orEmpty()
+fun parseWhitespaceArgs(raw: String): List<String> = raw.trimmedOrNull()?.split(WHITESPACE_REGEX).orEmpty()
 
-fun expandHomePath(path: String): String =
-	if (path == "~" || path.startsWith("~/") || path.startsWith("~\\")) {
-		System.getProperty("user.home") + path.removePrefix("~")
-	} else {
-		path
+/// Parses an integer constrained to `[min, max]`, throwing `GradleException` with `label` on error.
+internal fun parseBoundedInt(raw: String, label: String, min: Int = Int.MIN_VALUE, max: Int = Int.MAX_VALUE): Int {
+	val parsed = raw.trim().toIntOrNull() ?: fail("Invalid $label '$raw'; expected an integer.")
+	if (parsed < min || parsed > max) {
+		val bounds = when {
+			min == 1 && max == Int.MAX_VALUE -> "a positive integer"
+			max == Int.MAX_VALUE -> ">= $min"
+			else -> "in $min..$max"
+		}
+		fail("Invalid $label '$raw'; expected $bounds.")
 	}
+	return parsed
+}
 
-fun resolvePath(baseDir: File, path: String): File =
-	File(expandHomePath(path)).let { if (it.isAbsolute) it else File(baseDir, it.path) }
+fun expandHomePath(path: String): String = if (path == "~" || path.startsWith("~/") || path.startsWith("~\\")) System.getProperty("user.home") + path.removePrefix("~") else path
+
+fun resolvePath(baseDir: File, path: String): File = File(expandHomePath(path)).let { if (it.isAbsolute) it else baseDir / it.path }
 
 fun parseStrictBoolean(raw: Any?, source: String, hint: String = "expected Boolean or 'true'/'false'"): Boolean = when (raw) {
 	is Boolean -> raw
 	is String -> when (raw.trim().lowercase()) {
 		"true" -> true
 		"false" -> false
-		else -> throw GradleException("Invalid boolean for '$source': '$raw' ($hint).")
+		else -> fail("Invalid boolean for '$source': '$raw' ($hint).")
 	}
-	else -> throw GradleException("Invalid boolean for '$source': '$raw' ($hint).")
+	else -> fail("Invalid boolean for '$source': '$raw' ($hint).")
 }
 
-fun ExtensionAware.extraPropertyOrNull(key: String): Any? =
-	extensions.extraProperties.takeIf { it.has(key) }?.get(key)
+/// Parses an optional boolean setting, defaulting to `false` when null or blank.
+internal fun parseOptionalBoolean(raw: String?, source: String): Boolean = raw.trimmedOrNull()?.let { parseStrictBoolean(it, source, "expected true or false") } ?: false
+internal fun Map<String, String>.optionalBoolean(key: String): Boolean = parseOptionalBoolean(this[key], key)
 
+/// Strips a trailing `# ...` comment from a property value line.
+internal fun stripInlineComment(raw: String): String {
+	val trimmed = raw.trim()
+	if (trimmed.startsWith("#")) return ""
+	for (i in 1 until trimmed.length) {
+		if (trimmed[i] == '#' && trimmed[i - 1].isWhitespace()) return trimmed.substring(0, i).trimEnd()
+	}
+	return trimmed
+}
+
+/// Converts a `*`/`?` wildcard glob into an anchored regular expression.
+internal fun globToRegex(glob: String): Regex {
+	val sb = StringBuilder("^")
+	for (ch in glob) {
+		when (ch) {
+			'*' -> sb.append(".*")
+			'?' -> sb.append('.')
+			'.', '\\', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|' -> sb.append('\\').append(ch)
+			else -> sb.append(ch)
+		}
+	}
+	sb.append('$')
+	return Regex(sb.toString())
+}
+
+/// Normalizes CRLF and CR line endings to LF.
+internal fun normalizeNewlines(text: String): String = text.replace("\r\n", "\n").replace("\r", "\n")
+
+/// Splits LF-normalized `text` into lines, ignoring a single trailing newline and returning empty for blank-newline text.
+internal fun splitNormalizedLines(text: String): List<String> {
+	if (text.isEmpty()) return emptyList()
+	val stripped = text.trimEnd('\n')
+	return if (stripped.isEmpty()) emptyList() else stripped.split('\n')
+}
+
+/// Splits `text` into trimmed non-empty lines, optionally skipping lines starting with `ignoreCommentPrefix`.
+internal fun String.nonBlankLines(ignoreCommentPrefix: String? = null): List<String> =
+	lineSequence().map { it.trim() }.filter { it.isNotEmpty() && (ignoreCommentPrefix == null || !it.startsWith(ignoreCommentPrefix)) }.toList()
+
+/// Escapes and double-quotes a TOML/JSON basic string literal.
+internal fun quoteStringLiteral(value: String): String = buildString {
+	append('"')
+	for (ch in value) {
+		when (ch) {
+			'\\' -> append("\\\\")
+			'"' -> append("\\\"")
+			'\n' -> append("\\n")
+			'\r' -> append("\\r")
+			'\t' -> append("\\t")
+			else -> if (ch.code < 0x20) append("\\u%04x".format(ch.code)) else append(ch)
+		}
+	}
+	append('"')
+}
+
+/// Removes `/* ... */` and `// ...` comments from Java or Kotlin source.
+internal fun stripJavaComments(source: String): String = lineCommentPattern.replace(blockCommentPattern.replace(source, ""), "")
+
+/// Reads a UTF-8 file trimmed, or returns `null` if absent, blank, or unreadable.
+internal fun readTrimmedOrNull(file: File): String? = file.ifFile()?.let { runCatching { it.readUtf8().trimmedOrNull() }.getOrNull() }
+
+/// Reads up to `maxBytes` of UTF-8 text from `file`, returning `""` on error or when absent.
+internal fun readPrefix(file: File, maxBytes: Int): String = runCatching {
+	if (!file.isFile) return ""
+	FileInputStream(file).use { input ->
+		val buf = ByteArray(maxBytes)
+		val read = input.read(buf)
+		if (read <= 0) "" else String(buf, 0, read, Charsets.UTF_8)
+	}
+}.getOrDefault("")
+
+/// Reads a UTF-8 classpath resource relative to `owner`, throwing `GradleException` when missing.
+internal fun readClasspathResourceText(owner: Class<*>, path: String, missingMessage: String): String = owner.getResourceAsStream(path)?.readUtf8() ?: fail(missingMessage)
+
+/// Reads raw bytes of a classpath resource relative to `owner`, throwing `GradleException` when missing.
+internal fun readClasspathResourceBytes(owner: Class<*>, path: String, missingMessage: String): ByteArray =
+	(owner.getResourceAsStream(path) ?: owner.classLoader?.getResourceAsStream(path.removePrefix("/")))?.use { it.readBytes() } ?: fail(missingMessage)
+
+/// Parses an ISO-8601 offset timestamp or instant, returning `null` when absent or malformed.
+internal fun parseIsoTimestampOrNull(raw: String?): Instant? {
+	val text = raw.trimmedOrNull() ?: return null
+	return runCatching { OffsetDateTime.parse(text).toInstant() }.recoverCatching { Instant.parse(text) }.getOrNull()
+}
+
+/// Formats `bytes` as lowercase hexadecimal.
+internal fun toHexString(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+/// Returns the lowercase SHA-256 hex digest of UTF-8 `text`.
+internal fun sha256Hex(text: String): String = toHexString(java.security.MessageDigest.getInstance("SHA-256").digest(text.utf8Bytes()))
+
+/// Writes UTF-8 `content` to this file, creating parent directories if needed.
+internal fun File.writeUtf8(content: String): File = apply { parentFile?.ensureDir(); writeText(content, Charsets.UTF_8) }
+
+/// Moves `source` to `target` replacing any existing target, falling back to non-atomic move across filesystems.
+internal fun moveFileAtomically(source: Path, target: Path) {
+	try {
+		Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+	} catch (_: AtomicMoveNotSupportedException) {
+		Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+	}
+}
+
+/// Writes `bytes` to a sibling temp file and replaces `target` atomically when supported.
+internal fun writeFileAtomically(target: File, bytes: ByteArray): File {
+	target.parentFile?.ensureDir()
+	val tmp = File(target.parentFile, "${target.name}.${ProcessHandle.current().pid()}.${System.nanoTime()}.tmp")
+	tmp.writeBytes(bytes)
+	moveFileAtomically(tmp.toPath(), target.toPath())
+	return target
+}
+
+/// Writes UTF-8 `content` atomically to `target`.
+internal fun writeFileAtomically(target: File, content: String): File = writeFileAtomically(target, content.utf8Bytes())
+
+/// Returns this file's invariant path relative to `baseDir`, or its canonical path when outside `baseDir`.
+internal fun File.invariantRelativePath(baseDir: File): String {
+	val canonicalBase = baseDir.canonicalFile
+	val canonicalFile = canonicalFile
+	return if (canonicalFile.toPath().startsWith(canonicalBase.toPath())) canonicalFile.relativeTo(canonicalBase).unixPath else canonicalFile.unixPath
+}
+
+/// Returns the forward-slash relative path from this directory to `target`.
+internal fun File.relativeUnixPathTo(target: File): String = canonicalFile.toPath().relativize(target.canonicalFile.toPath()).toString().replace('\\', '/')
+
+/// OS-aware Gradle wrapper executable inside `dir`.
+internal fun wrapperFile(dir: File): File = dir / if (System.getProperty("os.name").lowercase().contains("win")) "gradlew.bat" else "gradlew"
+
+/// Executes `command` in `dir` and returns `(exitCode, output)` (output is empty when `inheritIo` is true).
+/// Runs `command` in `dir` (optional), returning `(exitCode, combinedOutput)`. Fails on timeout when `timeoutSeconds > 0`.
+fun runCommand(dir: File? = null, command: List<String>, inheritIo: Boolean = false, timeoutSeconds: Long = 0L, gitEnv: Boolean = false, label: String = command.firstOrNull() ?: "command"): Pair<Int, String> {
+	val builder = ProcessBuilder(command).apply {
+		if (dir != null) directory(dir)
+		if (gitEnv) { environment()["GIT_TERMINAL_PROMPT"] = "0"; environment()["GIT_EDITOR"] = "true" }
+	}
+	if (inheritIo) {
+		val proc = builder.inheritIO().start()
+		if (timeoutSeconds > 0L && !proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) { proc.destroyForcibly(); fail("${label}_TIMEOUT: process timed out after ${timeoutSeconds}s: ${command.joinToString(" ")}") }
+		return (if (timeoutSeconds > 0L) proc.exitValue() else proc.waitFor()) to ""
+	}
+	val process = builder.redirectErrorStream(true).start()
+	val buf = StringBuilder()
+	val reader = Thread {
+		process.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+			val chunk = CharArray(4096)
+			while (true) { val n = r.read(chunk); if (n < 0) break; buf.append(chunk, 0, n) }
+		}
+	}.apply { isDaemon = true; start() }
+	if (timeoutSeconds > 0L) {
+		if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) { process.destroyForcibly(); reader.join(2000L); fail("${label}_TIMEOUT: process timed out after ${timeoutSeconds}s: ${command.joinToString(" ")}") }
+		reader.join(5000L)
+		return process.exitValue() to buf.toString()
+	}
+	val code = process.waitFor()
+	reader.join()
+	return code to buf.toString()
+}
+
+/// Runs `command` with separate stdout bytes and trimmed UTF-8 stderr, failing on timeout when `timeoutSeconds > 0`.
+fun runCommandBytes(dir: File? = null, command: List<String>, timeoutSeconds: Long = 30L, gitEnv: Boolean = false, label: String = command.firstOrNull() ?: "command"): Triple<Int, ByteArray, String> {
+	val builder = ProcessBuilder(command).redirectErrorStream(false).apply {
+		if (dir != null) directory(dir)
+		if (gitEnv) { environment()["GIT_TERMINAL_PROMPT"] = "0"; environment()["GIT_EDITOR"] = "true" }
+	}
+	val proc = builder.start()
+	val stdoutBuf = ByteArrayOutputStream()
+	val stderrBuf = ByteArrayOutputStream()
+	val stdoutThread = Thread { proc.inputStream.use { it.copyTo(stdoutBuf) } }.apply { isDaemon = true; start() }
+	val stderrThread = Thread { proc.errorStream.use { it.copyTo(stderrBuf) } }.apply { isDaemon = true; start() }
+	if (timeoutSeconds > 0L && !proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+		proc.destroyForcibly(); stdoutThread.join(2000L); stderrThread.join(2000L)
+		fail("$label timed out after ${timeoutSeconds}s")
+	}
+	val code = if (timeoutSeconds > 0L) proc.exitValue() else proc.waitFor()
+	stdoutThread.join(5000L); stderrThread.join(5000L)
+	return Triple(code, stdoutBuf.toByteArray(), stderrBuf.toString(Charsets.UTF_8).trim())
+}
+
+/// Runs `command` and fails with `onFailure(exitCode, output)` when the exit code is non-zero.
+fun runCommandOrFail(dir: File? = null, command: List<String>, inheritIo: Boolean = false, timeoutSeconds: Long = 0L, gitEnv: Boolean = false, label: String = command.firstOrNull() ?: "command", onFailure: (Int, String) -> String = { code, out -> "$label failed with exit code $code${if (out.isBlank()) "" else ":\n$out"}" }): String {
+	val (exitCode, output) = runCommand(dir, command, inheritIo, timeoutSeconds, gitEnv, label)
+	if (exitCode != 0) fail(onFailure(exitCode, output))
+	return output
+}
+
+/// Thread-safe get-or-compute cache entry stored on `extraProperties`.
+@Suppress("UNCHECKED_CAST")
+internal fun <T : Any> ExtensionAware.getOrPutExtra(key: String, compute: () -> T): T {
+	val extra = extensions.extraProperties
+	return synchronized(extra) {
+		if (extra.has(key)) extra.get(key) as T
+		else compute().also { extra.set(key, it) }
+	}
+}
+
+/// Moves all classpath JARs onto the module path at execution time when `enabled` resolves to true.
+fun Task.moveClasspathToModulePath(
+	enabled: Provider<Boolean>,
+	getClasspath: () -> Set<File>,
+	clearClasspath: () -> Unit,
+	applyJars: (Set<File>) -> Unit
+) {
+	doFirst {
+		if (!enabled.get()) return@doFirst
+		val allJars = getClasspath()
+		if (allJars.isEmpty()) return@doFirst
+		applyJars(allJars)
+		clearClasspath()
+	}
+}
+
+/// Replaces all outgoing artifacts and variant artifacts on this configuration with `archive`.
+fun Configuration.replaceOutgoingWith(archive: TaskProvider<out AbstractArchiveTask>) {
+	outgoing.artifacts.clear()
+	outgoing.artifact(archive)
+	outgoing.variants.configureEach {
+		artifacts.clear()
+		artifact(archive)
+	}
+}
+
+/// Forwards a configured `sysProp[:ENV_VAR][=default]` entry into the forked test JVM.
+fun Test.forwardConfiguredProperty(spec: String) {
+	val eq = spec.indexOf('=')
+	val left = if (eq >= 0) spec.substring(0, eq).trim() else spec.trim()
+	val defaultValue = if (eq >= 0) spec.substring(eq + 1).trim() else null
+	val colon = left.indexOf(':')
+	val sysProp = (if (colon >= 0) left.substring(0, colon) else left).trim()
+	val envVar = if (colon >= 0) left.substring(colon + 1).trimmedOrNull() else null
+	if (sysProp.isEmpty()) return
+	val value = System.getProperty(sysProp) ?: envVar?.let(System::getenv) ?: defaultValue ?: return
+	systemProperty(sysProp, value)
+	if (envVar != null) environment(envVar, value)
+}
+
+/// True when `keyword` (e.g. `spotbugs`, `cpd`) was requested on the CLI or by the active profile's `run` list.
+fun Project.isExplicitStaticAnalysisRequested(keyword: String): Boolean {
+	if (gradle.startParameter.taskNames.any { it.contains(keyword, ignoreCase = true) }) return true
+	val activeProfile = resolveActiveProfileForProject(project) ?: return false
+	return activeProfile.expandedRunTasks().any { it.contains(keyword, ignoreCase = true) }
+}
+
+/// Locates the `gradle/` directory containing `libs.versions.toml` for this build or its sibling reactor.
+fun Settings.resolveCatalogDirectory(): File {
+	val reactorBuildDirectory = reactorBuildDirectoryName()
+	val searchDirs = listOf(rootDir.gradleDir, rootDir / "../${ReactorConfig.DIR_GRADLE}", rootDir / "../$reactorBuildDirectory/${ReactorConfig.DIR_GRADLE}")
+	return searchDirs.firstOrNull { (it / "libs.versions.toml").isFile }
+		?: fail("org.jbax.shared-catalogs could not find libs.versions.toml. Searched: ${searchDirs.joinToString { it.canonicalPath }}. Set ${ReactorConfig.KEY_BUILD_DIR} to the reactor build directory name in gradle/reactor.properties or pass -P${ReactorConfig.KEY_BUILD_DIR}=<dir>.")
+}
+
+/// Discovers Git-backed private test directories for all modules in `plan`.
+internal fun discoverPrivateTestRepos(rootDir: File, config: ReactorConfig, moduleDirs: Map<String, File>, logger: Logger): Map<String, File> = buildMap {
+	moduleDirs.forEach { (name, dir) ->
+		privateTestDirectoryFor(rootDir, config, name, dir, logger)?.takeIf { GitRepo(it).isGitRepo() }?.let { put(name, it) }
+	}
+}
+
+fun ExtensionAware.extraPropertyOrNull(key: String): Any? = extensions.extraProperties.takeIf { it.has(key) }?.get(key)
 fun Project.extraString(key: String): String? = extraPropertyOrNull(key)?.toString()
-
 fun Project.extraBoolean(key: String): Boolean = extraPropertyOrNull(key) == true
 
 internal fun readPropertiesFile(file: File): Map<String, String> {
 	if (!file.isFile) return emptyMap()
-	return Properties().apply { file.reader(Charsets.UTF_8).use { load(it) } }
-		.entries.associate { (key, value) -> key.toString() to value.toString() }
+	return Properties().apply { file.reader(Charsets.UTF_8).use { load(it) } }.entries.associate { (k, v) -> k.toString() to v.toString() }
 }
 
 private fun readReactorPropertyFiles(rootDir: File, buildDir: String? = null): MutableMap<String, String> {
 	val values = LinkedHashMap<String, String>()
-	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { baseDir ->
-		inheritedReactorPropertyFileNames.forEach { name -> values.putAll(readPropertiesFile(File(baseDir, name))) }
-	}
-	values.putAll(readPropertiesFile(File(rootDir, "gradle/reactor.common.properties")))
-	values.putAll(readPropertiesFile(File(rootDir, "gradle/reactor.properties")))
-	values.putAll(readPropertiesFile(File(rootDir, "gradle/$localReactorPropertyFileName")))
-	val gradleProps = readPropertiesFile(File(rootDir, ReactorConfig.FILE_GRADLE_PROPS))
-	val viewProps = readPropertiesFile(File(rootDir, ReactorConfig.FILE_VIEW_PROPS))
-	val extDirsLookup = LinkedHashMap(values).apply {
-		putAll(gradleProps)
-		putAll(viewProps)
-	}
+	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { base -> inheritedReactorPropertyFileNames.forEach { values.putAll(readPropertiesFile(base / it)) } }
+	reactorPropertyFileNames.take(3).forEach { values.putAll(readPropertiesFile(rootDir / it)) }
+	val gradleProps = readPropertiesFile(rootDir.gradlePropsFile)
+	val viewProps = readPropertiesFile(rootDir.viewPropsFile)
+	val extDirsLookup = LinkedHashMap(values).apply { putAll(gradleProps); putAll(viewProps) }
 	mergeExtensionSettings(extensionLocalSettingsFiles(rootDir, extDirsLookup, localReactorPropertyFileName), values, "reactor")
 	values.putAll(gradleProps)
 	values.putAll(viewProps)
@@ -282,29 +632,21 @@ private fun readReactorPropertyFiles(rootDir: File, buildDir: String? = null): M
 
 /// `reactor.extensions.dir` entries resolved against the build root: declaration order, duplicates dropped, paths normalized so log and conflict messages are readable.
 internal fun extensionDirectories(rootDir: File, values: Map<String, String>): List<File> =
-	parseCsvList(values[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty())
-		.map { resolvePath(rootDir, it).canonicalFile }
-		.distinct()
+	parseCsvList(values[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty()).map { resolvePath(rootDir, it).canonicalFile }.distinct()
 
 /// Local settings files of `name` inside the configured extension directories, in declaration order.
 internal fun extensionLocalSettingsFiles(rootDir: File, values: Map<String, String>, name: String): List<File> =
-	extensionDirectories(rootDir, values)
-		.filter { it.isDirectory }
-		.map { File(it, name) }
-		.filter { it.isFile }
+	extensionDirectories(rootDir, values).filter { it.isDirectory }.map { it / name }.filter { it.isFile }
 
 /// Merges extension settings in declaration order and fails when two folders declare the same key with different values.
-internal fun mergeExtensionSettings(files: List<File>, target: MutableMap<String, String>, label: String) {
+internal fun mergeExtensionSettings(files: List<File>, target: MutableMap<String, String>, label: String, valueTransform: (String) -> String = { it }) {
 	val declared = LinkedHashMap<String, Pair<String, File>>()
 	files.forEach { file ->
-		readPropertiesFile(file).forEach { (key, value) ->
+		readPropertiesFile(file).forEach { (key, rawValue) ->
+			val value = valueTransform(rawValue)
 			val previous = declared[key]
 			if (previous != null && previous.first.trim() != value.trim()) {
-				throw GradleException(
-					"Conflicting $label property '$key' in reactor.extensions.dir: '${previous.second.path}' " +
-						"sets '${previous.first}' but '${file.path}' sets '$value'. " +
-						"Keep one declaration across extension folders, or pass -P$key=<value> to override it for this run."
-				)
+				fail("Conflicting $label property '$key' in reactor.extensions.dir: '${previous.second.path}' sets '${previous.first}' but '${file.path}' sets '$value'. Keep one declaration across extension folders, or pass -P$key=<value> to override it for this run.")
 			}
 			declared[key] = value to file
 			target[key] = value
@@ -313,17 +655,32 @@ internal fun mergeExtensionSettings(files: List<File>, target: MutableMap<String
 }
 
 /// Gradle directory of the neighbor reactor, or null when this build carries its own `build-logic`.
-private fun inheritedReactorGradleDirectory(rootDir: File, buildDir: String?): File? {
-	if (File(rootDir, ReactorConfig.DIR_BUILD_LOGIC).isDirectory) return null
-	val name = buildDir?.trim()?.takeIf { it.isNotEmpty() } ?: ReactorConfig.DEFAULT_BUILD_DIR
-	return resolvePath(rootDir, "../$name/gradle").takeIf { it.isDirectory }
+private fun inheritedReactorGradleDirectory(rootDir: File, buildDir: String?): File? =
+	if (rootDir.buildLogicDir.isDirectory) null else resolvePath(rootDir, "../${buildDir.trimmedOrNull() ?: ReactorConfig.DEFAULT_BUILD_DIR}/gradle").ifDir()
+
+internal fun cliReactorValue(projectProperties: Map<String, String>, key: String): String? = (projectProperties[key] ?: System.getProperty(key)).trimmedOrNull()
+
+private fun isReactorConfigKey(key: String): Boolean = key.startsWith("reactor.") || key == "env" || key == "allow.secrets.in.repo"
+
+private val PROFILE_SOURCE_KEYS = setOf(ReactorConfig.KEY_PROFILES_FILE, ReactorConfig.KEY_EXTENSIONS_DIR, ReactorConfig.KEY_EXTENSIONS_ENABLED)
+private val PROFILE_PIN_KEYS = setOf(ReactorConfig.KEY_PROFILE, ReactorConfig.KEY_PROFILE_LOCK)
+
+private fun forbidCliKeys(cliKeys: Set<String>, forbidden: Set<String>, message: (String) -> String) {
+	val tampered = cliKeys.filter { it in forbidden }.sorted()
+	if (tampered.isNotEmpty()) throw profileLockedException(message(tampered.csv()))
 }
 
-internal fun cliReactorValue(projectProperties: Map<String, String>, key: String): String? =
-	projectProperties[key] ?: System.getProperty(key)
-
-private fun isReactorConfigKey(key: String): Boolean =
-	key.startsWith("reactor.") || key == "env" || key == "allow.secrets.in.repo"
+private fun applyCliOverrides(
+	target: MutableMap<String, String>,
+	knownKeys: Set<String>,
+	projectProperties: Map<String, String>,
+	skipKeys: Set<String> = emptySet()
+) {
+	System.getProperties().stringPropertyNames()
+		.filter { (it in knownKeys || isReactorConfigKey(it)) && it !in skipKeys }
+		.forEach { target[it] = System.getProperty(it) }
+	projectProperties.forEach { (key, value) -> if (key !in skipKeys) target[key] = value }
+}
 
 private fun loadReactorConfig(
 	rootDir: File,
@@ -331,187 +688,169 @@ private fun loadReactorConfig(
 	requestedTasks: List<String> = emptyList()
 ): ReactorConfig {
 	val values = readReactorPropertyFiles(rootDir, cliReactorValue(projectProperties, ReactorConfig.KEY_BUILD_DIR))
-	val fileProfileName = values[ReactorConfig.KEY_PROFILE]?.trim().orEmpty()
-	val fileProfileLocked = parseOptionalBoolean(values[ReactorConfig.KEY_PROFILE_LOCK], ReactorConfig.KEY_PROFILE_LOCK)
+	val fileProfileName = values.trimmed(ReactorConfig.KEY_PROFILE).orEmpty()
+	val fileProfileLocked = values.optionalBoolean(ReactorConfig.KEY_PROFILE_LOCK)
 	if (fileProfileLocked && fileProfileName.isEmpty()) {
-		throw GradleException("Invalid configuration: ${ReactorConfig.KEY_PROFILE_LOCK}=true requires ${ReactorConfig.KEY_PROFILE} to be set.")
+		fail("Invalid configuration: ${ReactorConfig.KEY_PROFILE_LOCK}=true requires ${ReactorConfig.KEY_PROFILE} to be set.")
 	}
 	val fileProfiles = loadReactorProfiles(rootDir, values, emptyMap(), applyCli = false)
-	val filePinnedProfile = fileProfileName.takeIf { it.isNotEmpty() }?.let { fileProfiles[it] }
-	val defaultProfileLocked = fileProfileLocked || (filePinnedProfile?.locked == true)
-	val invokedInFile = requestedTasks
-		.map { it.substringAfterLast(':') }
-		.filter { it in fileProfiles }
-		.distinct()
+	val defaultProfileLocked = fileProfileLocked || (fileProfileName.isNotEmpty() && fileProfiles[fileProfileName]?.locked == true)
+	val invokedInFile = invokedProfileNames(requestedTasks, fileProfiles)
 	val invokedLockedInFile = invokedInFile.firstOrNull { fileProfiles[it]?.locked == true }
 	val fallbackDefaultLocked = fileProfileName.isEmpty() && invokedInFile.isEmpty() && fileProfiles[DEFAULT_PROFILE_NAME]?.locked == true
 
-	val cliKeys = LinkedHashSet<String>().apply {
+	val cliKeys = buildSet {
 		addAll(projectProperties.keys)
 		System.getProperties().stringPropertyNames().forEach { key ->
-			if (isReactorConfigKey(key) || key in values || key.substringBefore('.') in fileProfiles) {
-				add(key)
-			}
+			if (isReactorConfigKey(key) || key in values || key.substringBefore('.') in fileProfiles) add(key)
 		}
 	}
-	val profileSourceKeys = setOf(ReactorConfig.KEY_PROFILES_FILE, ReactorConfig.KEY_EXTENSIONS_DIR, ReactorConfig.KEY_EXTENSIONS_ENABLED)
-	if (defaultProfileLocked) {
-		val forbiddenDefaultKeys = profileSourceKeys + setOf(ReactorConfig.KEY_PROFILE, ReactorConfig.KEY_PROFILE_LOCK)
-		val tampered = cliKeys.filter { it in forbiddenDefaultKeys }.sorted()
-		if (tampered.isNotEmpty()) {
-			throw profileLockedException(
-				"CLI override(s) ${tampered.joinToString(", ")} are forbidden because this view's default profile '$fileProfileName' is locked."
-			)
+	when {
+		defaultProfileLocked -> forbidCliKeys(cliKeys, PROFILE_SOURCE_KEYS + PROFILE_PIN_KEYS) {
+			"CLI override(s) $it are forbidden because this view's default profile '$fileProfileName' is locked."
 		}
-	} else if (invokedLockedInFile != null) {
-		val tampered = cliKeys.filter { it in profileSourceKeys }.sorted()
-		if (tampered.isNotEmpty()) {
-			throw profileLockedException(
-				"Profile '$invokedLockedInFile' is locked and forbids CLI override(s) ${tampered.joinToString(", ")}."
-			)
+		invokedLockedInFile != null -> forbidCliKeys(cliKeys, PROFILE_SOURCE_KEYS) {
+			"Profile '$invokedLockedInFile' is locked and forbids CLI override(s) $it."
 		}
-	} else if (fallbackDefaultLocked) {
-		val forbiddenFallbackKeys = profileSourceKeys + setOf(ReactorConfig.KEY_PROFILE, ReactorConfig.KEY_PROFILE_LOCK)
-		val tampered = cliKeys.filter { it in forbiddenFallbackKeys }.sorted()
-		if (tampered.isNotEmpty()) {
-			throw profileLockedException(
-				"Profile '$DEFAULT_PROFILE_NAME' is locked and forbids CLI override(s) ${tampered.joinToString(", ")}."
-			)
+		fallbackDefaultLocked -> forbidCliKeys(cliKeys, PROFILE_SOURCE_KEYS + PROFILE_PIN_KEYS) {
+			"Profile '$DEFAULT_PROFILE_NAME' is locked and forbids CLI override(s) $it."
 		}
 	}
 
 	val knownKeys = values.keys.toSet()
-
-	fun applyCliOverrides(target: MutableMap<String, String>, skipKeys: Set<String> = emptySet()) {
-		System.getProperties().stringPropertyNames()
-			.filter { (it in knownKeys || isReactorConfigKey(it)) && it !in skipKeys }
-			.forEach { target[it] = System.getProperty(it) }
-		projectProperties.forEach { (key, value) -> if (key !in skipKeys) target[key] = value }
-	}
-
-	applyCliOverrides(values)
+	applyCliOverrides(values, knownKeys, projectProperties)
 
 	val profiles = loadReactorProfiles(rootDir, values, projectProperties)
 	val activeProfile = resolveActiveProfile(profiles, values, requestedTasks)
 	if (activeProfile != null) {
 		val effectiveLocked = activeProfile.locked || defaultProfileLocked
 		if (effectiveLocked) {
-			val lockedReactorKeys = buildSet {
-				add(ReactorConfig.KEY_TEST_TIMEOUT)
-				addAll(activeProfile.propertyOverrides.keys)
-			}
-			val tampered = cliKeys.filter { it in lockedReactorKeys }.sorted()
-			if (tampered.isNotEmpty()) {
-				throw profileLockedException(
-					"Profile '${activeProfile.name}' is locked and forbids CLI override(s) ${tampered.joinToString(", ")}."
-				)
+			forbidCliKeys(cliKeys, activeProfile.propertyOverrides.keys + ReactorConfig.KEY_TEST_TIMEOUT) {
+				"Profile '${activeProfile.name}' is locked and forbids CLI override(s) $it."
 			}
 		}
 		if (activeProfile.propertyOverrides.isNotEmpty()) {
-			activeProfile.propertyOverrides.forEach { (k, v) -> values[k] = v }
+			values.putAll(activeProfile.propertyOverrides)
 			val skipKeys = if (effectiveLocked) activeProfile.propertyOverrides.keys else emptySet()
-			applyCliOverrides(values, skipKeys)
+			applyCliOverrides(values, knownKeys, projectProperties, skipKeys)
 		}
 	}
 	return ReactorConfig(values)
 }
 
-fun Project.getReactorConfig(): ReactorConfig =
-	loadReactorConfig(rootDir, gradle.startParameter.projectProperties, gradle.startParameter.taskNames)
+private const val REACTOR_CACHE_KEY = "org.jbax.reactor.cache"
 
-fun Settings.getReactorConfig(): ReactorConfig =
-	loadReactorConfig(rootDir, gradle.startParameter.projectProperties, gradle.startParameter.taskNames)
+private data class CachedEntry(val fingerprint: String, val watchedFiles: List<File>, val value: Any)
 
-fun Project.reactorValue(key: String, default: String): String = getReactorConfig().value(key, default)
+private fun fileStatFingerprint(files: List<File>): String = files.joinToString(";") { file ->
+	if (!file.isFile) "${file.path}=-" else {
+		val attrs = runCatching { Files.readAttributes(file.toPath(), BasicFileAttributes::class.java) }.getOrNull()
+		val stamp = if (attrs != null) "${attrs.lastModifiedTime().toInstant()}:${attrs.size()}" else "${file.lastModified()}:${file.length()}"
+		"${file.path}=$stamp"
+	}
+}
 
-fun Settings.reactorValue(key: String, default: String): String = getReactorConfig().value(key, default)
+private fun reactorConfigWatchedFiles(rootDir: File, buildDir: String?, configValues: Map<String, String>): List<File> = buildList {
+	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { base -> inheritedReactorPropertyFileNames.forEach { add(base / it) } }
+	reactorPropertyFileNames.forEach { add(rootDir / it) }
+	extensionDirectories(rootDir, configValues).forEach { dir -> add(dir / localReactorPropertyFileName); add(dir / localReactorProfilesFileName) }
+	val profiles = resolvePath(rootDir, configValues.trimmed(ReactorConfig.KEY_PROFILES_FILE) ?: ReactorConfig.DEFAULT_PROFILES_FILE)
+	add(profiles)
+	add(siblingLocalProfilesFile(profiles))
+}.distinct()
+
+@Suppress("UNCHECKED_CAST")
+internal fun <T : Any> cachedOnGradle(gradle: Gradle, cacheKey: String, extraKey: (T) -> String, watchedFiles: (T) -> List<File>, compute: () -> T): T {
+	val aware = gradle as? ExtensionAware ?: return compute()
+	val cache = aware.getOrPutExtra(REACTOR_CACHE_KEY) { ConcurrentHashMap<String, CachedEntry>() }
+	cache[cacheKey]?.let { entry ->
+		val value = entry.value as T
+		if (extraKey(value) + "|" + fileStatFingerprint(entry.watchedFiles) == entry.fingerprint) return value
+	}
+	return compute().also { value ->
+		val files = watchedFiles(value)
+		cache[cacheKey] = CachedEntry(extraKey(value) + "|" + fileStatFingerprint(files), files, value)
+	}
+}
+
+internal fun cachedReactorConfig(gradle: Gradle, rootDir: File): ReactorConfig {
+	val start = gradle.startParameter
+	val buildDir = cliReactorValue(start.projectProperties, ReactorConfig.KEY_BUILD_DIR)
+	val startKey = sortedPropertiesKey(start.projectProperties) + "|" + start.taskNames.csv(",")
+	return cachedOnGradle(
+		gradle = gradle,
+		cacheKey = "config:${rootDir.canonicalPath}",
+		extraKey = { config -> val known = config.allValues().keys; startKey + "|" + systemPropertiesKey { it in known || isReactorConfigKey(it) } },
+		watchedFiles = { reactorConfigWatchedFiles(rootDir, buildDir, it.allValues()) },
+		compute = { loadReactorConfig(rootDir, start.projectProperties, start.taskNames) }
+	)
+}
+
+fun Project.getReactorConfig(): ReactorConfig = cachedReactorConfig(gradle, rootDir)
+fun Settings.getReactorConfig(): ReactorConfig = cachedReactorConfig(gradle, rootDir)
+fun Project.reactorValue(key: String, default: String = ""): String = getReactorConfig().value(key, default)
+fun Settings.reactorValue(key: String, default: String = ""): String = getReactorConfig().value(key, default)
+internal fun Project.reactorSetting(key: String): String? = getReactorConfig()[key]
 
 fun Project.getCatalog(name: String): VersionCatalog =
-	extensions.getByType(VersionCatalogsExtension::class.java).find(name).orElseThrow {
-		GradleException("Build Error: Catalog '$name' not found. Check ${ReactorConfig.FILE_SETTINGS}")
-	}
+	extensions.getByType(VersionCatalogsExtension::class.java).find(name).orElseThrow { GradleException("Build Error: Catalog '$name' not found. Check ${ReactorConfig.FILE_SETTINGS}") }
 
 fun Project.library(name: String): Provider<MinimalExternalModuleDependency> =
-	getCatalog(ReactorConfig.CATALOG_LIBS).findLibrary(name).orElseThrow {
-		GradleException("Build Error: Library '$name' is missing from libs.versions.toml")
-	}
+	getCatalog(ReactorConfig.CATALOG_LIBS).findLibrary(name).orElseThrow { GradleException("Build Error: Library '$name' is missing from libs.versions.toml") }
 
 fun Project.cpdMinimumTokenCountOrNull(): Int? {
-	val config = getReactorConfig()
-	val raw = findProperty("tokens")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-		?: config.rawValue(ReactorConfig.KEY_CPD_MIN_TOKENS)?.trim()?.takeIf { it.isNotEmpty() }
-		?: findProperty("cpdMinimumTokenCount")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-		?: return null
-	val parsed = raw.toIntOrNull()
-		?: throw GradleException("Invalid CPD minimum token count '$raw'; expected a positive integer via ${ReactorConfig.KEY_CPD_MIN_TOKENS} or -P${ReactorConfig.KEY_CPD_MIN_TOKENS}=...")
-	if (parsed < 1) {
-		throw GradleException("Invalid CPD minimum token count '$raw'; expected a positive integer.")
-	}
-	return parsed
+	val raw = prop("tokens") ?: reactorSetting(ReactorConfig.KEY_CPD_MIN_TOKENS) ?: prop("cpdMinimumTokenCount") ?: return null
+	return parseBoundedInt(raw, "CPD minimum token count", min = 1)
 }
 
 fun Project.versionStr(catalogName: String, versionName: String): String =
-	getCatalog(catalogName).findVersion(versionName).orElseThrow {
-		GradleException("Build Error: Version '$versionName' is missing from catalog '$catalogName'")
-	}.requiredVersion
+	getCatalog(catalogName).findVersion(versionName).orElseThrow { GradleException("Build Error: Version '$versionName' is missing from catalog '$catalogName'") }.requiredVersion
 
 /// Private test repository for this module, if configured or matching `<module>-tests`.
-fun Project.privateTestDirectory(): File? = privateTestDirectoryFor(name, projectDir)
+fun Project.privateTestDirectory(): File? = privateTestDirectoryFor(rootProject.rootDir, getReactorConfig(), name, projectDir, logger)
 
-fun Project.privateTestDirectoryFor(moduleName: String, moduleDir: File): File? =
-	privateTestDirectoryFor(rootProject.rootDir, getReactorConfig(), moduleName, moduleDir, logger)
-
-internal fun privateTestDirectoryFor(
-	rootDir: File,
-	config: ReactorConfig,
-	moduleName: String,
-	moduleDir: File,
-	logger: Logger
-): File? {
-	val explicit = config.value("reactor.test.private.dir.$moduleName", "")
-	if (explicit.isNotBlank()) {
+internal fun privateTestDirectoryFor(rootDir: File, config: ReactorConfig, moduleName: String, moduleDir: File, logger: Logger): File? {
+	config["${ReactorConfig.KEY_PRIVATE_TEST_DIR_PREFIX}$moduleName"]?.let { explicit ->
 		val dir = resolvePath(rootDir, explicit)
 		if (dir.isDirectory) return dir
 		logger.warn("reactor.test.private.dir.{} points to missing directory: {}", moduleName, dir.absolutePath)
 		return null
 	}
-	val rootValue = config.value(ReactorConfig.KEY_PRIVATE_TEST_ROOT, "")
-	val suffix = config.value("reactor.test.private.suffix", "-tests")
-	val root = if (rootValue.isBlank()) moduleDir.parentFile else resolvePath(rootDir, rootValue)
-	return File(root, moduleName + suffix).takeIf { candidate ->
-		candidate.isDirectory &&
-			!File(candidate, ReactorConfig.FILE_BUILD).isFile &&
-			!File(candidate, ReactorConfig.FILE_SETTINGS).isFile &&
-			(File(candidate, ReactorConfig.DIR_TEST_JAVA).isDirectory || File(candidate, ReactorConfig.DIR_TEST_RESOURCES).isDirectory)
+	val root = config[ReactorConfig.KEY_PRIVATE_TEST_ROOT]?.let { resolvePath(rootDir, it) } ?: moduleDir.parentFile
+	val suffix = config.value(ReactorConfig.KEY_PRIVATE_TEST_SUFFIX, "-tests")
+	return (root / (moduleName + suffix)).takeIf { c ->
+		c.isDirectory && !c.buildFile.isFile && !c.settingsFile.isFile && ((c / ReactorConfig.DIR_TEST_JAVA).isDirectory || (c / ReactorConfig.DIR_TEST_RESOURCES).isDirectory)
 	}
 }
 
 /// Suite file for the module's private test repository, if present.
 fun Project.privateTestSuite(): File? {
-	val configured = reactorValue("reactor.test.private.suite.$name", "")
-	if (configured.isNotBlank()) {
+	reactorSetting("${ReactorConfig.KEY_PRIVATE_TEST_SUITE_PREFIX}$name")?.let { configured ->
 		val suite = rootProject.file(configured)
 		if (suite.isFile) return suite
 		logger.warn("reactor.test.private.suite.{} points to missing file: {}", name, suite.absolutePath)
 		return null
 	}
-	val defaultSuite = reactorValue(ReactorConfig.KEY_TEST_SUITE, ReactorConfig.FILE_DEFAULT_TESTNG_SUITE)
-	return privateTestDirectory()?.resolve(defaultSuite)?.takeIf { it.isFile }
+	val defaultSuite = getReactorConfig().testSuite
+	return privateTestDirectory()?.resolve(defaultSuite)?.ifFile()
 }
 
 /// Latest JDK supported by this build.
 fun Project.latestJdk(): Int = versionStr(ReactorConfig.CATALOG_LIBS, "java").toInt()
 
+/// Validates and parses a target JDK value against `latest`.
+internal fun parseTargetJdk(raw: String, latest: Int): Int {
+	val parsed = raw.toIntOrNull() ?: fail("Invalid targetJdk '$raw'; expected an integer")
+	if (parsed < 1) fail("targetJdk $parsed must be a positive integer")
+	if (parsed > latest) fail("targetJdk $parsed is newer than the build JDK $latest")
+	return parsed
+}
+
 /// Target bytecode/API level (overridable via `-PtargetJdk=<N>` or `reactor.target.jdk`).
 fun Project.targetJdk(): Int {
-	val raw = findProperty("targetJdk")?.toString()
-		?: reactorValue(ReactorConfig.KEY_TARGET_JDK, versionStr(ReactorConfig.CATALOG_LIBS, "java"))
-	val parsed = raw.toIntOrNull()
-		?: throw GradleException("Invalid targetJdk '$raw'; expected an integer")
 	val latest = latestJdk()
-	if (parsed < 1) throw GradleException("targetJdk $parsed must be a positive integer")
-	if (parsed > latest) throw GradleException("targetJdk $parsed is newer than the build JDK $latest")
-	return parsed
+	val raw = prop("targetJdk") ?: reactorValue(ReactorConfig.KEY_TARGET_JDK, latest.toString())
+	return parseTargetJdk(raw, latest)
 }
 
 fun Project.isBackportBuild(): Boolean = targetJdk() < latestJdk()
@@ -530,218 +869,68 @@ enum class TestFramework(val id: String) {
 		fun parse(raw: String): TestFramework {
 			val normalized = raw.trim().lowercase()
 			return entries.firstOrNull { it.id == normalized }
-				?: throw GradleException("Invalid ${ReactorConfig.KEY_TEST_FRAMEWORK} '$normalized'; expected testng, junit, or none")
+				?: fail("Invalid ${ReactorConfig.KEY_TEST_FRAMEWORK} '$normalized'; expected testng, junit, or none")
 		}
 	}
 }
 
 /// Typed test framework for this reactor (`testng`, `junit`, or `none`).
-fun Project.testFrameworkKind(): TestFramework =
-	TestFramework.parse(reactorValue(ReactorConfig.KEY_TEST_FRAMEWORK, TestFramework.TESTNG.id))
-
-/// Test framework id for this reactor: `testng` (default), `junit`, or `none`.
-fun Project.testFramework(): String = testFrameworkKind().id
+fun Project.testFrameworkKind(): TestFramework = TestFramework.parse(reactorValue(ReactorConfig.KEY_TEST_FRAMEWORK, TestFramework.TESTNG.id))
 
 /// Directories next to the reactor root that never contain a module.
 val reactorIgnoredDirectories = setOf(ReactorConfig.DEFAULT_BUILD_DIR, "gradle", "build", ".gradle", ReactorConfig.DIR_GIT, ".idea")
 
-/// Retrieves all valid reactor submodules (directories containing build.gradle.kts or nested builds).
+/// Retrieves all valid reactor submodules sorted by name (directories containing build.gradle.kts or nested builds).
 fun discoverReactorModules(reactorRoot: File, ignored: Set<String> = reactorIgnoredDirectories): List<File> =
-	reactorRoot.listFiles()?.filter { dir ->
-		dir.isDirectory && dir.name !in ignored &&
-			(dir.isNestedBuild() || (!dir.ownsBuildLogic() && File(dir, ReactorConfig.FILE_BUILD).exists()))
-	} ?: emptyList()
+	reactorRoot.childDirs { dir -> dir.name !in ignored && (dir.isNestedBuild() || (!dir.ownsBuildLogic() && dir.buildFile.exists())) }
 
 /// Sibling folder carrying its own `build-logic`: a separate reactor unless it composes projects of its own.
-private fun File.ownsBuildLogic(): Boolean = File(this, ReactorConfig.DIR_BUILD_LOGIC).isDirectory
+private fun File.ownsBuildLogic(): Boolean = this.buildLogicDir.isDirectory
 
-fun Project.reactorModulesRoot(): File = resolvePath(rootDir, reactorValue(ReactorConfig.KEY_MODULES_DIR, ".."))
-
+fun Project.reactorModulesRoot(): File = resolvePath(rootDir, getReactorConfig().modulesDir)
 fun Project.reactorIgnoredDirs(): Set<String> = getReactorConfig().ignoredDirs()
 
 /// Builds a deterministic [ReactorViewPlan] from discovered module directories.
-fun planReactorModules(
-	moduleDirs: List<File>,
-	view: String,
-	targets: List<String>,
-	mode: String,
-	dependencyExtractor: (File) -> List<String> = { it.declaredProjectDependencies() }
-): ReactorViewPlan {
+fun planReactorModules(moduleDirs: List<File>, view: String, targets: List<String>, mode: String, dependencyExtractor: (File) -> List<String> = { it.declaredProjectDependencies() }): ReactorViewPlan {
 	val sorted = moduleDirs.sortedBy { it.name }
-	val names = sorted.map { it.name }.toSet()
-	val modules = sorted.map {
-		PlanModule(name = it.name, repo = it, nestedBuild = it.isNestedBuild(), hasGit = GitRepo(it).isGitRepo())
-	}
-	val dependencies = sorted.associate { dir ->
-		dir.name to dependencyExtractor(dir).filter { it in names }.toSet()
-	}
+	val names = sorted.names().toSet()
+	val modules = sorted.map { PlanModule(name = it.name, repo = it, nestedBuild = it.isNestedBuild(), hasGit = GitRepo(it).isGitRepo()) }
+	val dependencies = sorted.associate { dir -> dir.name to dependencyExtractor(dir).filter { it in names }.toSet() }
 	return ReactorViewPlanner.plan(view, targets, mode, modules, dependencies)
 }
 
 /// Returns missing `project(":...")` references formatted as `:from -> :missing`.
 fun missingProjectDependencies(modules: Iterable<File>, known: Set<String>): List<String> =
-	modules.flatMap { dir ->
-		dir.declaredProjectDependencies()
-			.filter { it !in known }
-			.map { ":${dir.name} -> :$it" }
-	}
+	modules.flatMap { dir -> dir.declaredProjectDependencies().filter { it !in known }.map { ":${dir.name} -> :$it" } }
 
 /// Health classification for a discovered reactor module's settings file.
 enum class ModuleSettingsHealth { NESTED, OK, MISSING_SETTINGS, MISSING_ROOT_NAME }
 
 fun inspectModuleSettings(dir: File): ModuleSettingsHealth {
 	if (dir.isNestedBuild()) return ModuleSettingsHealth.NESTED
-	val settingsFile = File(dir, ReactorConfig.FILE_SETTINGS)
-	if (!settingsFile.exists()) return ModuleSettingsHealth.MISSING_SETTINGS
-	val content = settingsFile.readText()
-	return if (content.contains("rootProject.name")) {
-		ModuleSettingsHealth.OK
-	} else {
-		ModuleSettingsHealth.MISSING_ROOT_NAME
-	}
+	val settingsFile = dir.settingsFile.ifFile() ?: return ModuleSettingsHealth.MISSING_SETTINGS
+	return if (settingsFile.readUtf8().contains("rootProject.name")) ModuleSettingsHealth.OK else ModuleSettingsHealth.MISSING_ROOT_NAME
 }
 
 private val JPMS_MODULE_REGEX = Regex("""(?m)(?:open\s+)?module\s+([A-Za-z0-9_.-]+)\s*\{""")
 
 /// JPMS module name declared in `src/main/java/module-info.java`, or null when absent.
-fun jpmsModuleName(moduleDir: File): String? {
-	val moduleInfo = File(moduleDir, ReactorConfig.FILE_MODULE_INFO).takeIf { it.isFile } ?: return null
-	return JPMS_MODULE_REGEX.find(moduleInfo.readText())?.groupValues?.get(1)
-}
+fun jpmsModuleName(moduleDir: File): String? = moduleDir.moduleInfoFile.ifFile()?.let { JPMS_MODULE_REGEX.find(it.readUtf8())?.groupValues?.get(1) }
 
 /// Validates that all configured gate tasks exist and switches `render-docs` to `--check` mode when included.
 internal fun Project.validateAndWireGateTasks(contextLabel: String, configKey: String, gateTasks: List<String>) {
 	val missingGates = gateTasks.filter { tasks.findByName(it) == null }
-	if (missingGates.isNotEmpty()) {
-		throw GradleException("$contextLabel requires missing task(s) from $configKey: ${missingGates.joinToString(", ")}")
-	}
-	if (ReactorConfig.TASK_RENDER_DOCS in gateTasks) {
-		tasks.withType(RenderDocsTask::class.java).configureEach {
-			checkOnly.set(true)
-		}
-	}
+	if (missingGates.isNotEmpty()) fail("$contextLabel requires missing task(s) from $configKey: ${missingGates.csv()}")
+	if (ReactorConfig.TASK_RENDER_DOCS in gateTasks) tasks.withType(RenderDocsTask::class.java).configureEach { checkOnly.set(true) }
 }
-
-/// Registers the `render-docs` task on any reactor project (parent or module).
-fun Project.registerRenderDocsTask() {
-	if (tasks.findByName(ReactorConfig.TASK_RENDER_DOCS) != null) return
-	val config = getReactorConfig()
-	val docProps = collectDocProperties()
-	tasks.register(ReactorConfig.TASK_RENDER_DOCS, RenderDocsTask::class.java) {
-		group = "documentation"
-		description = "Renders Markdown documentation templates with verified links, snippets, and assets."
-		projectRootDir.set(project.projectDir)
-		reactorRootDir.set(project.reactorModulesRoot())
-		buildRootDir.set(project.rootDir)
-		ignoredDirs.set(project.reactorIgnoredDirs())
-		templatesRelativeDir.set(config.value(ReactorConfig.KEY_DOCS_TEMPLATES_DIR, ReactorConfig.DEFAULT_DOCS_TEMPLATES_DIR))
-		outputRelativeDir.set(config.value(ReactorConfig.KEY_DOCS_OUTPUT_DIR, ReactorConfig.DEFAULT_DOCS_OUTPUT_DIR))
-		docVersion.set(project.provider { project.version.toString() })
-		propertiesMap.set(docProps)
-		linkMode.set(config.value(ReactorConfig.KEY_DOCS_LINK_MODE, ReactorConfig.DEFAULT_DOCS_LINK_MODE))
-		scmBaseUrl.set(config.value(ReactorConfig.KEY_SCM_URL, ""))
-		scmBranch.set(config.value(ReactorConfig.KEY_DOCS_SCM_BRANCH, ReactorConfig.DEFAULT_DOCS_SCM_BRANCH))
-		checkOnly.convention(false)
-	}
-}
-
-internal fun Project.collectDocProperties(): Map<String, String> {
-	val docProps = getReactorConfig().allValues().toMutableMap()
-	extensions.findByType(VersionCatalogsExtension::class.java)?.find(ReactorConfig.CATALOG_LIBS)?.ifPresent { catalog ->
-		catalog.versionAliases.forEach { alias ->
-			catalog.findVersion(alias).ifPresent { v -> docProps["libs.versions.$alias"] = v.requiredVersion }
-		}
-	}
-	return docProps
-}
-
-/// Registers the `prepareRelease` task wired strictly to configured pre-release tasks (no silent defaults or forced tasks).
-fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
-	if (tasks.findByName("prepareRelease") != null) return
-	registerRenderDocsTask()
-	val config = getReactorConfig()
-	val gatesKey = if (isRoot) PrepareReleaseTask.KEY_PREPARE_ROOT_TASKS else PrepareReleaseTask.KEY_PREPARE_TASKS
-	val gatesDeclared = config.hasKey(gatesKey)
-	val gateTasks = if (gatesDeclared) parseCsvList(config.rawValue(gatesKey).orEmpty()) else emptyList()
-	val tagFormatRaw = config.rawValue(PrepareReleaseTask.KEY_TAG_FORMAT)?.trim()?.takeIf { it.isNotEmpty() }
-	val initialVerRaw = config.rawValue(ReactorConfig.KEY_VERSION_INITIAL)?.trim()?.takeIf { it.isNotEmpty() }
-	val resolvedTargetJdk: Int? = if (isRoot) {
-		val raw = findProperty("targetJdk")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-			?: config.rawValue(ReactorConfig.KEY_TARGET_JDK)?.trim()?.takeIf { it.isNotEmpty() }
-			?: extensions.findByType(VersionCatalogsExtension::class.java)
-				?.find("libs")?.orElse(null)?.findVersion("java")?.orElse(null)?.requiredVersion?.trim()?.takeIf { it.isNotEmpty() }
-		raw?.let { value ->
-			val parsed = value.toIntOrNull()
-				?: throw GradleException("Invalid target JDK '$value' from -PtargetJdk / ${ReactorConfig.KEY_TARGET_JDK} / libs.versions.java; expected a positive integer.")
-			if (parsed < 1) throw GradleException("Target JDK $parsed must be a positive integer.")
-			parsed
-		}
-	} else {
-		targetJdk()
-	}
-	val viewKindVal = reactorViewKind().id
-
-	val prepareTask = tasks.register("prepareRelease", PrepareReleaseTask::class.java) {
-		group = "release"
-		description = "Validates configured release gates, increments semantic version, and creates the release Git tag."
-		projectRootDir.set(project.projectDir)
-		moduleName.set(project.name)
-		resolvedTargetJdk?.let { targetJdkValue.set(it) }
-		tagFormatRaw?.let { tagFormat.set(it) }
-		initialVerRaw?.let { initialVersion.set(it) }
-		configuredTasks.set(gateTasks)
-		viewKindId.set(viewKindVal)
-		doFirst {
-			val binaryDeps = config.rawValue(ReactorConfig.KEY_DEPS_BINARY)?.trim().orEmpty()
-			if (binaryDeps.isNotEmpty()) {
-				throw GradleException(
-					"Refusing to run prepareRelease while ${ReactorConfig.KEY_DEPS_BINARY}='$binaryDeps' is active. Clear ${ReactorConfig.KEY_DEPS_BINARY} first."
-				)
-			}
-		}
-	}
-
-	val projectPath = project.path
-	val prepareTaskPath = if (projectPath == ":") ":prepareRelease" else "$projectPath:prepareRelease"
-	afterEvaluate {
-		gateTasks.forEach { gateName ->
-			if (tasks.findByName(gateName) != null) {
-				prepareTask.configure { dependsOn(gateName) }
-			}
-		}
-	}
-
-	gradle.taskGraph.whenReady {
-		if (allTasks.any { it.path == prepareTaskPath }) {
-			if (!gatesDeclared) {
-				throw GradleException(
-					"Missing required setting '$gatesKey' for prepareRelease on '$projectPath'. " +
-						"Configure it in gradle/reactor.properties (e.g. $gatesKey=render-docs,test,javadoc, or '$gatesKey=' to run no pre-release tasks) or pass -P$gatesKey=..."
-				)
-			}
-			validateAndWireGateTasks("prepareRelease on '$projectPath'", gatesKey, gateTasks)
-		}
-	}
-}
-
-/// Resolves configured external extension directories from `reactor.extensions.dir` (comma-separated).
-fun resolvedExtensionsDirs(rootDir: File, config: ReactorConfig): List<File> =
-	extensionDirectories(rootDir, config.allValues())
 
 /// Candidate workspace root directories containing sibling modules/docs, ordered by priority:
 /// `rootDir.parentFile`, configured `reactor.modules.dir`, and grandparents of `reactor.extensions.dir`.
-fun resolveWorkspaceRoots(rootDir: File, config: ReactorConfig): List<File> {
-	val roots = linkedSetOf<File>()
-	rootDir.parentFile?.let { roots += it.canonicalFile }
-	val modulesDirRaw = config.value(ReactorConfig.KEY_MODULES_DIR, "").trim()
-	if (modulesDirRaw.isNotEmpty()) {
-		roots += resolvePath(rootDir, modulesDirRaw).canonicalFile
-	}
-	resolvedExtensionsDirs(rootDir, config).forEach { extDir ->
-		extDir.parentFile?.parentFile?.let { roots += it }
-	}
-	return roots.toList()
-}
+fun resolveWorkspaceRoots(rootDir: File, config: ReactorConfig): List<File> = buildSet {
+	rootDir.parentFile?.let { add(it.canonicalFile) }
+	config[ReactorConfig.KEY_MODULES_DIR]?.let { add(resolvePath(rootDir, it).canonicalFile) }
+	extensionDirectories(rootDir, config.allValues()).forEach { extDir -> extDir.parentFile?.parentFile?.let(::add) }
+}.toList()
 
 /// Candidate workspace root directories for this project's reactor configuration.
 fun Project.reactorWorkspaceRoots(): List<File> = resolveWorkspaceRoots(rootDir, getReactorConfig())
@@ -749,29 +938,24 @@ fun Project.reactorWorkspaceRoots(): List<File> = resolveWorkspaceRoots(rootDir,
 /// Applies external `*.gradle.kts` scripts from `reactor.extensions.dir` (top-level for all, `<scope>/` for root or modules).
 fun Project.applyReactorExtensions(scope: String) {
 	val config = getReactorConfig()
-	if (!config.value(ReactorConfig.KEY_EXTENSIONS_ENABLED, "true").toBoolean()) return
+	if (!config.boolean(ReactorConfig.KEY_EXTENSIONS_ENABLED, true)) return
 	val explicitCli = gradle.startParameter.projectProperties.containsKey(ReactorConfig.KEY_EXTENSIONS_DIR)
 	if (reactorViewKind() == ReactorViewKind.RELEASE_TAG && !explicitCli) return
-	val dirs = resolvedExtensionsDirs(rootDir, config)
+	val dirs = extensionDirectories(rootDir, config.allValues())
 	if (dirs.isEmpty()) return
 	dirs.forEach { dir ->
-		if (!dir.isDirectory) {
-			throw GradleException("Configured ${ReactorConfig.KEY_EXTENSIONS_DIR} directory does not exist: ${dir.absolutePath}")
-		}
-		val shared = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".gradle.kts") }.orEmpty().sortedBy { it.name }
-		val scoped = File(dir, scope).takeIf { it.isDirectory }
-			?.listFiles()?.filter { it.isFile && it.name.endsWith(".gradle.kts") }.orEmpty().sortedBy { it.name }
+		if (!dir.isDirectory) fail("Configured ${ReactorConfig.KEY_EXTENSIONS_DIR} directory does not exist: ${dir.absolutePath}")
+		val shared = dir.childFiles { it.name.endsWith(".gradle.kts") }
+		val scoped = (dir / scope).ifDir()?.childFiles { it.name.endsWith(".gradle.kts") }.orEmpty()
 		(shared + scoped).forEach { script -> apply(mapOf("from" to script)) }
 	}
 }
 
 /// Retrieves all valid reactor submodules, excluding the current build root itself.
-fun Project.getReactorModules(): List<File> =
-	reactorModules(rootDir, reactorModulesRoot(), reactorIgnoredDirs())
+fun Project.getReactorModules(): List<File> = reactorModules(rootDir, reactorModulesRoot(), reactorIgnoredDirs())
 
 internal fun reactorModules(rootDir: File, modulesRoot: File, ignored: Set<String>): List<File> =
-	discoverReactorModules(modulesRoot, ignored)
-		.filterNot { it.canonicalFile == rootDir.canonicalFile }
+	discoverReactorModules(modulesRoot, ignored).filterNot { it.canonicalFile == rootDir.canonicalFile }
 
 private val pluginManagementBlockPattern = Regex("""\bpluginManagement\s*\{""")
 
@@ -812,65 +996,94 @@ private fun stripPluginManagementBlocks(source: String): String {
 
 /// A nested Gradle build (multi-project build): its settings file includes projects or builds outside `pluginManagement`.
 fun File.isNestedBuild(): Boolean {
-	val settingsFile = File(this, ReactorConfig.FILE_SETTINGS)
-	if (!settingsFile.isFile) return false
-	val withoutComments = lineCommentPattern.replace(blockCommentPattern.replace(settingsFile.readText(), ""), "")
-	val content = stripPluginManagementBlocks(withoutComments)
-	return Regex("(?m)^\\s*include\\s*\\(").containsMatchIn(content) ||
-		Regex("(?m)^\\s*includeBuild\\s*\\(").containsMatchIn(content)
+	val settingsFile = this.settingsFile.ifFile() ?: return false
+	val content = stripPluginManagementBlocks(stripJavaComments(settingsFile.readUtf8()))
+	return INCLUDE_LINE_REGEX.containsMatchIn(content) || INCLUDE_BUILD_LINE_REGEX.containsMatchIn(content)
 }
 
 fun Project.getNestedBuildModules(): List<File> = getReactorModules().filter { it.isNestedBuild() }
 
-fun Project.getSingleModuleRepos(): List<File> = getReactorModules().filterNot { it.isNestedBuild() }
-
-fun Settings.getGradleProperties(): Map<String, String> =
-	readReactorPropertyFiles(rootDir, cliReactorValue(gradle.startParameter.projectProperties, ReactorConfig.KEY_BUILD_DIR))
+fun Settings.getGradleProperties(): Map<String, String> {
+	val buildDir = cliReactorValue(gradle.startParameter.projectProperties, ReactorConfig.KEY_BUILD_DIR)
+	return cachedOnGradle(
+		gradle = gradle,
+		cacheKey = "props:${rootDir.canonicalPath}|${buildDir.orEmpty()}",
+		extraKey = { "" },
+		watchedFiles = { reactorConfigWatchedFiles(rootDir, buildDir, it) },
+		compute = { readReactorPropertyFiles(rootDir, buildDir) }
+	)
+}
 
 fun Settings.getReactorSetting(name: String): String? =
-	sequenceOf(
-		gradle.startParameter.projectProperties[name],
-		System.getProperty(name),
-		getGradleProperties()[name]
-	).map { it?.trim() }.firstOrNull { !it.isNullOrEmpty() }
+	sequenceOf(gradle.startParameter.projectProperties[name], System.getProperty(name), getGradleProperties()[name]).mapNotNull { it.trimmedOrNull() }.firstOrNull()
 
 /// Directory name of the reactor build (`reactor.build.dir`), used to find `../<dir>/gradle` and `../<dir>/build-logic`.
-fun Settings.reactorBuildDirectoryName(): String =
-	getReactorSetting(ReactorConfig.KEY_BUILD_DIR) ?: ReactorConfig.DEFAULT_BUILD_DIR
+fun Settings.reactorBuildDirectoryName(): String = getReactorSetting(ReactorConfig.KEY_BUILD_DIR) ?: ReactorConfig.DEFAULT_BUILD_DIR
 
 fun Settings.isReactorFlagSet(name: String): Boolean {
-	val properties = getGradleProperties()
-	val projectProperties = gradle.startParameter.projectProperties
-	if (!projectProperties.containsKey(name) && System.getProperty(name) == null && !properties.containsKey(name)) return false
-	val value = projectProperties[name] ?: System.getProperty(name) ?: properties[name]
+	val props = getGradleProperties()
+	val cli = gradle.startParameter.projectProperties
+	val present = cli.containsKey(name) || System.getProperty(name) != null || props.containsKey(name)
+	if (!present) return false
+	val value = cli[name] ?: System.getProperty(name) ?: props[name]
 	return value == null || value.trim().lowercase() !in setOf("false", "0", "no")
 }
 
-private val projectDependencyPattern = Regex("project\\(\\s*(?:path\\s*=\\s*)?[\"'](:[A-Za-z0-9_.-]+)[\"']")
+private val projectDependencyPattern = Regex("(?:project|testArtifacts)\\(\\s*(?:path\\s*=\\s*)?[\"'](:[A-Za-z0-9_.-]+)[\"']")
 private val blockCommentPattern = Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)
 private val lineCommentPattern = Regex("//.*")
 private val testConfigPattern = Regex("(testImplementation|testRuntimeOnly|testCompile|testFixtures|testApi)\\s*\\(?")
 
-internal fun File.strippedBuildSource(): String? {
-	val buildFile = File(this, ReactorConfig.FILE_BUILD)
-	if (!buildFile.isFile) return null
-	return lineCommentPattern.replace(blockCommentPattern.replace(buildFile.readText(), ""), "")
-}
+internal fun File.strippedBuildSource(): String? = buildFile.ifFile()?.let { stripJavaComments(it.readUtf8()) }
+
+private fun extractProjectDeps(source: String): List<String> = projectDependencyPattern.findAll(source).map { it.groupValues[1].removePrefix(":") }.toList()
 
 /// Project dependencies declared in this module's build.gradle.kts (comments ignored).
-fun File.declaredProjectDependencies(): List<String> {
-	val source = strippedBuildSource() ?: return emptyList()
-	return projectDependencyPattern.findAll(source).map { it.groupValues[1].removePrefix(":") }.toList()
-}
+fun File.declaredProjectDependencies(): List<String> = strippedBuildSource()?.let(::extractProjectDeps).orEmpty()
 
 /// Production project dependencies only (excludes test configurations).
-fun File.declaredMainProjectDependencies(): List<String> {
-	val source = strippedBuildSource() ?: return emptyList()
-	val mainSource = source.lineSequence().filterNot { testConfigPattern.containsMatchIn(it) }.joinToString("\n")
-	return projectDependencyPattern.findAll(mainSource).map { it.groupValues[1].removePrefix(":") }.distinct().toList()
+fun File.declaredMainProjectDependencies(): List<String> =
+	strippedBuildSource()?.lineSequence()?.filterNot { testConfigPattern.containsMatchIn(it) }?.joinToString("\n")?.let(::extractProjectDeps)?.distinct().orEmpty()
+
+private val wholeReactorBuildPattern = Regex("""\b(subprojects|allprojects)\b""")
+
+/// Derives automatic view seeds when every requested task targets a known flat module (`:mod:task`),
+/// falling back to the full reactor for IDE syncs, root/unqualified tasks, cross-module `-x`, or aggregator builds.
+internal fun resolveAutoViewSeeds(
+	taskNames: List<String>,
+	excludedTaskNames: Collection<String>,
+	reactorModules: Map<String, File>,
+	systemPropertiesArgs: Map<String, String>,
+	systemPropertyLookup: (String) -> String? = System::getProperty
+): List<String> {
+	if (taskNames.isEmpty() || isIdeSyncInvocation(taskNames, systemPropertiesArgs, systemPropertyLookup)) return emptyList()
+	val seeds = LinkedHashSet<String>()
+	var i = 0
+	while (i < taskNames.size) {
+		val token = taskNames[i++].trim()
+		if (token.isEmpty()) continue
+		if (token.startsWith("-")) {
+			if (token == "--tests" && i < taskNames.size && !taskNames[i].startsWith("-")) i++
+			continue
+		}
+		val mod = modulePrefixOf(token) ?: return emptyList()
+		if (mod !in reactorModules) return emptyList()
+		seeds += mod
+	}
+	if (seeds.isEmpty()) return emptyList()
+	if (excludedTaskNames.any { it.trim().startsWith(":") && modulePrefixOf(it.trim()) !in seeds }) return emptyList()
+	val closure = reactorViewModules(reactorModules, seeds.toList(), dependents = false)
+	if (closure.any { wholeReactorBuildPattern.containsMatchIn(reactorModules[it]?.strippedBuildSource().orEmpty()) }) return emptyList()
+	return seeds.toList()
 }
 
-/// Modules of a focused reactor view, delegated to [ReactorViewPlanner].
+internal fun modulePrefixOf(taskPath: String): String? {
+	if (!taskPath.startsWith(":")) return null
+	val second = taskPath.indexOf(':', 1)
+	return if (second in 2 until taskPath.lastIndex) taskPath.substring(1, second) else null
+}
+
+/// Modules of a focused reactor view; forward dependency closures walk lazily from `seeds`, reverse closures delegate to [ReactorViewPlanner].
 fun reactorViewModules(
 	allModules: Map<String, File>,
 	seeds: List<String>,
@@ -878,8 +1091,134 @@ fun reactorViewModules(
 ): List<String> {
 	val validSeeds = seeds.filter { it in allModules }
 	if (validSeeds.isEmpty()) return emptyList()
-	val mode = if (dependents) ReactorViewPlanner.MODE_DEPENDENTS else ReactorViewPlanner.MODE_DEPENDENCIES
-	return planReactorModules(allModules.values.toList(), "view", validSeeds, mode).modules
+	if (!dependents) {
+		val visited = LinkedHashSet<String>()
+		val pending = ArrayDeque<String>().apply { validSeeds.forEach(::add) }
+		while (pending.isNotEmpty()) {
+			val module = pending.removeFirst()
+			if (!visited.add(module)) continue
+			val dir = allModules[module] ?: continue
+			dir.declaredProjectDependencies()
+				.asSequence()
+				.filter { it in allModules && it != module && it !in visited }
+				.sorted()
+				.forEach(pending::add)
+		}
+		return visited.sorted()
+	}
+	return planReactorModules(allModules.values.toList(), "view", validSeeds, ReactorViewPlanner.MODE_DEPENDENTS).modules
+}
+
+/// Resolves `reactor.view` or auto-view selection and links modules/nested builds into `Settings`.
+internal fun Settings.linkReactorView() {
+	val log = Logging.getLogger("org.jbax.reactor")
+	propagateStrictTestsSetting()
+	val reactorConfig = getReactorConfig()
+	reactorConfig[ReactorConfig.KEY_NAME]?.let { rootProject.name = it }
+	if (reactorConfig.binaryDeps != null) {
+		val reactorGroup = reactorConfig.trimmed(ReactorConfig.KEY_GROUP)
+		dependencyResolutionManagement {
+			repositories {
+				mavenLocal {
+					if (reactorGroup.isNotEmpty()) content { includeGroup(reactorGroup) }
+				}
+			}
+		}
+	}
+	val ignoredDirectories = reactorConfig.ignoredDirs()
+	val modulesDirectory = getReactorSetting(ReactorConfig.KEY_MODULES_DIR) ?: reactorConfig.value(ReactorConfig.KEY_MODULES_DIR, "..")
+	val reactorRoot = resolvePath(rootDir, modulesDirectory)
+
+	val (nestedBuilds, flatModules) = discoverReactorModules(reactorRoot, ignoredDirectories)
+		.filterNot { it.canonicalFile == rootDir.canonicalFile }
+		.partition { it.isNestedBuild() }
+	val reactorModules = flatModules.associateBy { it.name }
+
+	val viewSeeds = getReactorSetting(ReactorConfig.KEY_VIEW)
+		?.let(::parseCsvList)
+		?.map { it.removePrefix(":") }
+		?.filter { it.isNotEmpty() && it !in ignoredDirectories }
+		?.distinct()
+		.orEmpty()
+
+	val viewKind = ReactorViewKind.parseOrNull(getReactorSetting(ReactorConfig.KEY_VIEW_KIND))
+	val explicitCliView = gradle.startParameter.projectProperties.containsKey(ReactorConfig.KEY_VIEW) || System.getProperty(ReactorConfig.KEY_VIEW) != null
+	val worktreeManifestModules = if (viewKind == ReactorViewKind.WORKTREE && !explicitCliView) {
+		ViewManifest.readOrNull(rootDir)?.modules?.filter { it in reactorModules }.orEmpty()
+	} else {
+		emptyList()
+	}
+
+	val includeNestedBuilds = reactorConfig.boolean(ReactorConfig.KEY_NESTED_BUILDS, true)
+	val autoViewSeeds = if (viewSeeds.isEmpty() && worktreeManifestModules.isEmpty() && gradle.parent == null &&
+		!isReactorFlagSet(ReactorConfig.KEY_VIEW_DEPENDENTS) && reactorConfig.boolean(ReactorConfig.KEY_VIEW_AUTO, true)
+	) {
+		resolveAutoViewSeeds(
+			taskNames = gradle.startParameter.taskNames,
+			excludedTaskNames = gradle.startParameter.excludedTaskNames,
+			reactorModules = reactorModules,
+			systemPropertiesArgs = gradle.startParameter.systemPropertiesArgs
+		)
+	} else {
+		emptyList()
+	}
+
+	fun includeFlatModules(modules: Collection<String>) {
+		modules.forEach { module ->
+			include(module)
+			project(":$module").projectDir = reactorModules.getValue(module)
+		}
+	}
+
+	fun linkSelectedModules(modules: List<String>, summary: String, quiet: Boolean) {
+		missingProjectDependencies(reactorModules.values.filter { it.name in modules }, modules.toSet())
+			.forEach { println("Reactor view: warning - $it, which is not present next to the build root") }
+		if (quiet) log.info(summary) else println(summary)
+		includeFlatModules(modules)
+	}
+
+	fun missingViewException(seeds: List<String>, available: Iterable<String>): GradleException = GradleException(
+		"${ReactorConfig.KEY_VIEW}: none of ${seeds.joinToString(", ") { ":$it" }} exists in the reactor. Available modules: ${available.sorted().csv()}"
+	)
+
+	when {
+		viewSeeds.isEmpty() && worktreeManifestModules.isEmpty() && autoViewSeeds.isEmpty() -> {
+			if (includeNestedBuilds) {
+				nestedBuilds.forEach { build -> log.info("Reactor: linking nested build ${build.name}"); includeBuild(build.absolutePath) }
+			} else if (nestedBuilds.isNotEmpty()) {
+				log.info("Reactor: nested builds disabled (${ReactorConfig.KEY_NESTED_BUILDS}=false)")
+			}
+			reactorModules.keys.forEach { log.info("Reactor: linking $it") }
+			includeFlatModules(reactorModules.keys)
+		}
+		autoViewSeeds.isNotEmpty() -> {
+			val viewModules = reactorViewModules(reactorModules, autoViewSeeds, dependents = false)
+			val label = autoViewSeeds.joinToString(", ") { ":$it" }
+			linkSelectedModules(viewModules, "Reactor auto-view: dependencies of $label -> ${viewModules.size} module(s): ${viewModules.csv()}", quiet = true)
+		}
+		else -> {
+			val nestedByName = nestedBuilds.associateBy { it.name }
+			val (nestedSeeds, topSeeds) = viewSeeds.partition { it in nestedByName }
+			nestedSeeds.sorted().forEach { seed ->
+				val build = nestedByName.getValue(seed)
+				log.info("Reactor view: linking nested build ${build.name}")
+				includeBuild(build.absolutePath)
+			}
+			if (topSeeds.isEmpty() && worktreeManifestModules.isEmpty()) {
+				if (nestedSeeds.isEmpty()) throw missingViewException(viewSeeds, reactorModules.keys + nestedByName.keys)
+			} else {
+				val dependents = isReactorFlagSet(ReactorConfig.KEY_VIEW_DEPENDENTS)
+				val viewModules = (reactorViewModules(reactorModules, topSeeds, dependents) + worktreeManifestModules).distinct()
+				topSeeds.filter { it !in reactorModules }.forEach {
+					println("Reactor view: warning - '$it' has no ${ReactorConfig.FILE_BUILD} in the reactor, skipping")
+				}
+				if (viewModules.isEmpty()) throw missingViewException(topSeeds, reactorModules.keys)
+				val seedLabel = topSeeds.ifEmpty { worktreeManifestModules }.joinToString(", ") { ":$it" }
+				val modeLabel = if (dependents) "dependents of" else "dependencies of"
+				linkSelectedModules(viewModules, "Reactor view: $modeLabel $seedLabel -> ${viewModules.size} module(s): ${viewModules.csv()}", quiet = false)
+			}
+		}
+	}
 }
 
 /// Publishing behavior of the current build root.
@@ -898,30 +1237,30 @@ enum class ReactorViewKind(val id: String) {
 }
 
 fun Project.reactorViewKind(): ReactorViewKind {
-	val view = reactorValue(ReactorConfig.KEY_VIEW, "")
-	val qualifier = reactorValue(ReactorConfig.KEY_VERSION_QUALIFIER, "")
-	val declared = reactorValue(ReactorConfig.KEY_VIEW_KIND, "").trim()
+	val config = getReactorConfig()
+	val view = config.value(ReactorConfig.KEY_VIEW)
+	val qualifier = config.versionQualifier
+	val declared = config[ReactorConfig.KEY_VIEW_KIND]
 	val kind = when {
-		declared.isNotEmpty() -> ReactorViewKind.parseOrNull(declared)
-			?: throw GradleException("Unknown ${ReactorConfig.KEY_VIEW_KIND} '$declared' (expected shared, worktree, or release-tag).")
+		declared != null -> ReactorViewKind.parseOrNull(declared) ?: fail("Unknown ${ReactorConfig.KEY_VIEW_KIND} '$declared' (expected shared, worktree, or release-tag).")
 		view.isBlank() -> ReactorViewKind.REACTOR
 		qualifier.isBlank() -> ReactorViewKind.SHARED
 		else -> ReactorViewKind.WORKTREE
 	}
-	if (kind != ReactorViewKind.REACTOR && view.isBlank()) {
-		throw GradleException("${ReactorConfig.KEY_VIEW_KIND}=${kind.id} requires ${ReactorConfig.KEY_VIEW} to name the target module(s).")
-	}
-	if (kind == ReactorViewKind.SHARED && qualifier.isNotBlank()) {
-		throw GradleException("${ReactorConfig.KEY_VIEW_KIND}=shared requires a blank ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
-	}
-	if (kind == ReactorViewKind.WORKTREE && qualifier.isBlank()) {
-		throw GradleException("${ReactorConfig.KEY_VIEW_KIND}=worktree requires a ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
-	}
-	if (kind == ReactorViewKind.RELEASE_TAG && qualifier.isNotBlank()) {
-		throw GradleException("${ReactorConfig.KEY_VIEW_KIND}=release-tag requires a blank ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
-	}
-	if (kind == ReactorViewKind.REACTOR && view.isNotBlank()) {
-		throw GradleException("${ReactorConfig.KEY_VIEW_KIND}=reactor cannot be used with ${ReactorConfig.KEY_VIEW}=$view.")
+	when (kind) {
+		ReactorViewKind.REACTOR -> if (view.isNotBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=reactor cannot be used with ${ReactorConfig.KEY_VIEW}=$view.")
+		ReactorViewKind.SHARED -> {
+			if (view.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=shared requires ${ReactorConfig.KEY_VIEW} to name the target module(s).")
+			if (qualifier.isNotBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=shared requires a blank ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
+		}
+		ReactorViewKind.WORKTREE -> {
+			if (view.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=worktree requires ${ReactorConfig.KEY_VIEW} to name the target module(s).")
+			if (qualifier.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=worktree requires a ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
+		}
+		ReactorViewKind.RELEASE_TAG -> {
+			if (view.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=release-tag requires ${ReactorConfig.KEY_VIEW} to name the target module(s).")
+			if (qualifier.isNotBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=release-tag requires a blank ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
+		}
 	}
 	return kind
 }

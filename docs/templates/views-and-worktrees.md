@@ -271,7 +271,7 @@ The `STATE` column reports every static condition detected on disk:
 | `structural-refactor` | The clone has modules added via `viewAddModule` or retired via `viewRetireModule` |
 | `corrupt-manifest` | `.view.json` exists in the view folder but cannot be parsed |
 
-To check which branch each project is on, whether it has uncommitted files, and how many commits ahead or behind `main` it is, run @@LINK(ViewStatusTask.kt, viewStatus):
+To check which branch each project is on, whether it has uncommitted files, and how many commits ahead or behind `main` it is, run @@LINK(ViewListTask.kt, viewStatus):
 
 ```bash
 ./gradlew viewStatus --view=parser-rewrite
@@ -417,7 +417,7 @@ If you don't want merge commits and just want to copy your edited, added, and de
 
 ### Step 7: Rename or delete a clone
 
-To rename a clone folder and every project's branch with @@LINK(ViewRenameTask.kt, viewRename) while keeping the original timestamp:
+To rename a clone folder and every project's branch with @@LINK(ViewTask.kt, viewRename) while keeping the original timestamp:
 
 ```bash
 ./gradlew viewRename --view=parser-rewrite --new-slug=scanner-v2
@@ -425,7 +425,7 @@ To rename a clone folder and every project's branch with @@LINK(ViewRenameTask.k
 # renames branch -> view/2611251430-scanner-v2
 ```
 
-When you're done with a clone or want to throw away an experiment, remove it with @@LINK(ViewDestroyTask.kt, viewDestroy):
+When you're done with a clone or want to throw away an experiment, remove it with @@LINK(ViewTask.kt, viewDestroy):
 
 ```bash
 ./gradlew viewDestroy --view=scanner-v2
@@ -453,7 +453,7 @@ Suppose you're working inside clone `parser-rewrite` and want to split part of `
 
 #### 1. Add or adopt a new module inside the clone (`viewAddModule`)
 
-Run @@LINK(ViewAddModuleTask.kt, viewAddModule) from `parent/` or inside the clone:
+Run @@LINK(ViewTask.kt, viewAddModule) from `parent/` or inside the clone:
 
 ```bash
 ./gradlew viewAddModule --view=parser-rewrite --module=text-format
@@ -481,7 +481,7 @@ git -C build/views/parser-rewrite/modules/text-format commit -m "Extract text-fo
 
 #### 2. Retire an obsolete module inside the clone (`viewRetireModule`)
 
-First remove every `project(":legacy-text")` reference from remaining modules (both inside the clone and anywhere else in the workspace) and commit those edits. Then retire `:legacy-text` with @@LINK(ViewRetireModuleTask.kt, viewRetireModule):
+First remove every `project(":legacy-text")` reference from remaining modules (both inside the clone and anywhere else in the workspace) and commit those edits. Then retire `:legacy-text` with @@LINK(ViewTask.kt, viewRetireModule):
 
 ```bash
 ./gradlew viewRetireModule --view=parser-rewrite --module=legacy-text
@@ -538,7 +538,7 @@ Suppose another branch merged a split or retirement into the main workspace (or 
 
 #### Inspecting topology drift with `viewStatus`
 
-Run @@LINK(ViewStatusTask.kt, viewStatus) to see how your clone differs from the live workspace:
+Run @@LINK(ViewListTask.kt, viewStatus) to see how your clone differs from the live workspace:
 
 ```bash
 ./gradlew viewStatus --view=feature-x

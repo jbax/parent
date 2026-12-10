@@ -22,13 +22,13 @@ class ReleaseManifestTaskTest {
 			"rootProject.name = \"reactor\"\ninclude(\":base\", \":text\", \":helper\")\n"
 		)
 		File(projectDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
-		val helperDir = File(projectDir, "helper").apply { mkdirs() }
+		val helperDir = projectDir.dir("helper")
 		File(helperDir, "build.gradle.kts").writeText("plugins { id(\"java\") }\n$helperDependencies")
 		val helperRepo = helperDir.gitInitAndCommit("helper")
 		if (helperTag != null) helperRepo.run("tag", helperTag)
-		val helperSha = helperRepo.run("rev-parse", "HEAD")
+		val helperSha = helperRepo.requireHeadSha()
 		listOf("base", "text").forEach { module ->
-			val dir = File(projectDir, module).apply { mkdirs() }
+			val dir = projectDir.dir(module)
 			val dependencies = when {
 				cycle -> "dependencies { implementation(project(\":${if (module == "base") "text" else "base"}\")) }\n"
 				module == "text" -> "dependencies { implementation(project(\":base\")) }\n"
@@ -77,7 +77,7 @@ class ReleaseManifestTaskTest {
 		fixture()
 		val reuse = File(projectDir, "reuse.properties").apply { writeText("base=base_jdk21.9.9.9\n") }
 		val result = runner("releaseManifest", "-Preactor.release.tags.file=${reuse.path}").build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 		val toml = File(projectDir, "build/release/text/release-dependencies.toml").readText()
 		assertTrue(toml.contains("base = \"base_jdk21.9.9.9\""))
 		assertFalse(toml.contains("[test-dependencies]"), toml)
@@ -98,7 +98,7 @@ class ReleaseManifestTaskTest {
 			includeHelperInReactor = true
 		)
 		val result = runner("releaseManifest").build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 		val toml = File(projectDir, "build/release/text/release-dependencies.toml").readText()
 		assertTrue(toml.contains("[dependencies]\nbase = \"base_jdk21.1.0.0\""), toml)
 		assertTrue(toml.contains("[test-dependencies]\nhelper = \"$helperSha\""), toml)
@@ -112,7 +112,7 @@ class ReleaseManifestTaskTest {
 			helperTag = "helper_jdk21.0.5.0"
 		)
 		val result = runner("releaseManifest").build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 		val toml = File(projectDir, "build/release/text/release-dependencies.toml").readText()
 		assertTrue(toml.contains("[test-dependencies]\nhelper = \"helper_jdk21.0.5.0\""), toml)
 	}
@@ -128,7 +128,7 @@ class ReleaseManifestTaskTest {
 	fun `findProject conditional test helper does not trip guard`() {
 		fixture(textDependencies = "dependencies { findProject(\":helper\")?.let { testImplementation(it) } }\n")
 		val result = runner("releaseManifest").build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 	}
 
 	@Test
@@ -145,7 +145,7 @@ class ReleaseManifestTaskTest {
 		File(projectDir, "build-logic").mkdirs()
 		File(projectDir, "gradle/reactor.properties").appendText("reactor.release.tag.format=v{version}\n")
 		val result = runner("releaseManifest").build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 		val toml = File(projectDir, "build/release/text/release-dependencies.toml").readText()
 		assertTrue(toml.contains("tag = \"v1.0.0\""), toml)
 		assertTrue(toml.contains("tagFormat = \"v{version}\""), toml)

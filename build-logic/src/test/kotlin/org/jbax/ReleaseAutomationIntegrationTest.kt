@@ -23,9 +23,9 @@ class ReleaseAutomationIntegrationTest {
 		benchmarkGit: Boolean = true,
 		baseGit: Boolean = true
 	): Map<String, File> {
-		val parent = File(root, "parent").apply { mkdirs() }
+		val parent = root.dir("parent")
 		File(parent, ".gitignore").writeText("build/\n.gradle/\n")
-		File(parent, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		parent.writeFakeWrapper()
 		File(parent, "build-logic").mkdirs()
 		File(parent, "build-logic/.gitkeep").writeText("")
 		File(parent, "gradle").mkdirs()
@@ -82,7 +82,7 @@ class ReleaseAutomationIntegrationTest {
 		File(parent, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
 		File(parent, "gradle.properties").writeText("org.gradle.jvmargs=-Xmx1g\n")
 
-		val base = File(root, "base").apply { mkdirs() }
+		val base = root.dir("base")
 		File(base, ".gitignore").writeText("build/\n.gradle/\n")
 		File(base, "settings.gradle.kts").writeText("rootProject.name = \"base\"\n")
 		File(base, "build.gradle.kts").writeText(
@@ -102,7 +102,7 @@ class ReleaseAutomationIntegrationTest {
 		)
 		if (baseGit) base.gitInitAndCommit("base init", branch = "main").run("tag", "base_jdk27.0.9.0")
 
-		val text = File(root, "text").apply { mkdirs() }
+		val text = root.dir("text")
 		File(text, ".gitignore").writeText("build/\n.gradle/\n")
 		File(text, "settings.gradle.kts").writeText("rootProject.name = \"text\"\n")
 		val benchDep = if (includeBenchmark) "\n\ttestImplementation(project(\":benchmark\"))" else ""
@@ -143,7 +143,7 @@ class ReleaseAutomationIntegrationTest {
 
 		val result = mutableMapOf("parent" to parent, "base" to base, "text" to text)
 		if (includeBenchmark) {
-			val bench = File(root, "benchmark").apply { mkdirs() }
+			val bench = root.dir("benchmark")
 			File(bench, ".gitignore").writeText("build/\n.gradle/\n")
 			File(bench, "settings.gradle.kts").writeText("rootProject.name = \"benchmark\"\n")
 			File(bench, "build.gradle.kts").writeText(
@@ -239,7 +239,7 @@ class ReleaseAutomationIntegrationTest {
 		assertNoOurDeprecations(destroy.output)
 		assertFalse(viewDir.exists())
 		listOf(parent, base, text, bench).forEach { repo ->
-			val wt = GitRepo(repo).run("worktree", "list", "--porcelain")
+			val wt = GitRepo(repo).worktreeList()
 			assertFalse(wt.contains("verify-100"), "Lingering worktree in ${repo.name}:\n$wt")
 		}
 	}
@@ -269,7 +269,7 @@ class ReleaseAutomationIntegrationTest {
 			"-Preactor.release.module=text", "-Preactor.release.version=1.0.0",
 			"-PtargetJdk=21", "-Preactor.release.tags.file=${cleanReuse.path}"
 		)
-		assertTrue(validReuse.output.contains("BUILD SUCCESSFUL"))
+		validReuse.assertBuildSuccessful()
 		assertTrue(File(parent, "build/release/text/release-dependencies.toml").readText().contains("base = \"base_jdk21.0.9.0\""))
 	}
 
@@ -279,7 +279,7 @@ class ReleaseAutomationIntegrationTest {
 		val parent = repos.getValue("parent")
 		val base = repos.getValue("base")
 		val text = repos.getValue("text")
-		val parentSha = GitRepo(parent).run("rev-parse", "HEAD")
+		val parentSha = GitRepo(parent).requireHeadSha()
 		val viewsDir = File(root, "views")
 
 		GitRepo(text).commitFile(
@@ -304,14 +304,14 @@ class ReleaseAutomationIntegrationTest {
 		runGradleFail(parent, "viewFromTag", "--tag=text_jdk27.1.0.1", "--slug=rollback-test", "--views-root=${viewsDir.path}")
 		assertFalse(File(viewsDir, "rollback-test").exists())
 		listOf(parent, base, text).forEach { repo ->
-			val wt = GitRepo(repo).run("worktree", "list", "--porcelain")
+			val wt = GitRepo(repo).worktreeList()
 			assertFalse(wt.contains("rollback-test"), "Rollback leaked worktree in ${repo.name}:\n$wt")
 		}
 	}
 
 	@Test
 	fun `qualified version and secrets guards fail cleanly before remote publish`() {
-		val proj = File(root, "manifest-gate").apply { mkdirs() }
+		val proj = root.dir("manifest-gate")
 		File(proj, ".gitignore").writeText("build/\n.gradle/\n")
 		File(proj, "settings.gradle.kts").writeText("rootProject.name = \"text\"\n")
 		File(proj, "build.gradle.kts").writeText(
@@ -378,7 +378,7 @@ class ReleaseAutomationIntegrationTest {
 		val repos = setupReactor(includeBenchmark = false)
 		val parent = repos.getValue("parent")
 		val text = repos.getValue("text")
-		val parentSha = GitRepo(parent).run("rev-parse", "HEAD")
+		val parentSha = GitRepo(parent).requireHeadSha()
 		val viewsDir = File(root, "views")
 
 		GitRepo(text).run("tag", "text_jdk27.0.1.0")
@@ -386,7 +386,7 @@ class ReleaseAutomationIntegrationTest {
 		assertTrue(noManifest.output.contains("has no release-dependencies.toml"), noManifest.output)
 		assertFalse(File(viewsDir, "no-manifest").exists())
 
-		val existing = File(viewsDir, "already-here").apply { mkdirs() }
+		val existing = viewsDir.dir("already-here")
 		val sentinel = File(existing, "keep.txt").apply { writeText("do-not-delete\n") }
 		val collision = runGradleFail(parent, "viewFromTag", "--tag=text_jdk27.0.1.0", "--slug=already-here", "--views-root=${viewsDir.path}")
 		assertTrue(collision.output.contains("View already exists"), collision.output)
@@ -412,6 +412,6 @@ class ReleaseAutomationIntegrationTest {
 		val noScm = runGradleFail(parent, "viewFromTag", "--tag=text_jdk27.0.2.0", "--slug=missing-ghost", "--views-root=${viewsDir.path}")
 		assertTrue(noScm.output.contains("absent locally and reactor.scm.url is unset"), noScm.output)
 		assertFalse(File(viewsDir, "missing-ghost").exists())
-		assertFalse(GitRepo(parent).run("worktree", "list", "--porcelain").contains("missing-ghost"))
+		assertFalse(GitRepo(parent).worktreeList().contains("missing-ghost"))
 	}
 }

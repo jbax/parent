@@ -28,11 +28,7 @@ class CentralPortalPublishingTest {
 	private data class EphemeralPgpKey(val armoredSecret: String, val publicKey: PGPPublicKey, val passphrase: String)
 
 	@BeforeEach
-	fun start() {
-		server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
-		server.stubFor(put(urlMatching("/central/.*")).willReturn(aResponse().withStatus(201)))
-	}
+	fun start() { server = startWireMockPutStub("/central/.*") }
 
 	@AfterEach
 	fun stop() = server.stop()
@@ -149,7 +145,7 @@ class CentralPortalPublishingTest {
 		val result = GradleRunner.create().withProjectDir(proj)
 			.withArguments("publishMavenPublicationToCentralRepository", "--warning-mode=all", "--stacktrace")
 			.withPluginClasspath().build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 		assertFalse(result.output.contains("Invocation of 'Task.project' at execution time"), result.output)
 		assertFalse(result.output.contains("Starting an external process at configuration time"), result.output)
 		assertFalse(result.output.contains("pgp-pass-999"))
@@ -269,7 +265,7 @@ class CentralPortalPublishingTest {
 		createModuleFixture(proj, secrets = null)
 		val result = GradleRunner.create().withProjectDir(proj)
 			.withArguments("publishToMavenLocal", "--stacktrace").withPluginClasspath().build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 		assertTrue(server.allServeEvents.isEmpty())
 	}
 }

@@ -46,7 +46,7 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
 2. **Work on just a small slice of a big workspace**
    - @@LINK(CreateViewTask.kt, createView): when a workspace grows to dozens of projects, you can generate a smaller workspace that only loads one project and the projects it uses
    - @@LINK(ViewCloneTask.kt, viewClone): creates an isolated git copy of those projects on a temporary branch so you can edit and test safely, keep every project on the same branch, and merge everything back cleanly without leaving half of your repos merged and the other half stuck
-   - @@LINK(ViewAddModuleTask.kt, viewAddModule) and @@LINK(ViewRetireModuleTask.kt, viewRetireModule): split out a brand-new module or retire an obsolete one inside a worktree clone, then promote or archive it atomically during @@LINK(ViewMergeTask.kt, viewMerge)
+   - @@LINK(ViewTask.kt, viewAddModule) and @@LINK(ViewTask.kt, viewRetireModule): split out a brand-new module or retire an obsolete one inside a worktree clone, then promote or archive it atomically during @@LINK(ViewMergeTask.kt, viewMerge)
 
    See @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones).
 
@@ -60,7 +60,7 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
 
 4. **Safe publishing with built-in signing**
    - @@LINK(publishing-conventions.gradle.kts, publish): makes sure your git folder has no uncommitted edits, runs any configured `reactor.publish.tasks` checks, and sits on the right release tag before uploading anything. For maven central, it signs your files in memory with PGP. For private maven repositories (nexus, artifactory, or self-hosted servers), it uploads older-java builds under separate names like `text-jdk21`.
-   - @@LINK(ReactorSecrets.kt, ReactorSecrets): reads usernames, tokens, and signing keys from a file stored outside git
+   - @@LINK(PublishingSupport.kt, ReactorSecrets): reads usernames, tokens, and signing keys from a file stored outside git
    - @@LINK(templates/github/publish.yml) and @@LINK(templates/github/publish-backport.yml): ready-to-use github actions workflows for tagged releases and backports
 
 5. **Packaging, opt-in code checks, fast profiles, and checked documentation**
@@ -69,8 +69,8 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    - @@LINK(ReactorProfiles.kt, gradle/profiles.properties) and @@LINK(BinaryDependencySupport.kt, reactor.deps.binary): run shorthand profiles with guardrails and timeouts (`quickcheck`, `deployall`), override any setting via `-P`/`-D`, and swap unchanged upstream modules for pre-built jars during highly iterative work that doesn't need most of the default "perfect build with javadocs and coverage and whatever". See @@SECTION_LINK(fast-builds-and-profiles.md, Fast builds, named profiles, and binary dependencies)
 
 6. **Custom stuff I ported from old java code into gradle tasks**
-   - @@LINK(CouplingUiTask.kt, couplingUi): to inspect module dependencies in a browser - to help clear silly and unused dependencies, and to help keep `module-info.java` files tight. See @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits)
-   - @@LINK(RenderDocsTask.kt, render-docs): a hopefully decent markdown template to help write guides like this one. If checks every markdown link, heading, and code snippet when building documentation. Since I'm dumb and I kept editing the rendered markdown instead of the template, `render-docs --check` ensures no drift and rescues direct edits to the rendered file back into the templates. See @@SECTION_LINK(writing-documentation.md, Writing live documentation with render-docs)
+   - @@LINK(CouplingReportTask.kt, couplingUi): to inspect module dependencies in a browser - to help clear silly and unused dependencies, and to help keep `module-info.java` files tight. See @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits)
+   - @@LINK(DocsTemplateRenderer.kt, render-docs): a hopefully decent markdown template to help write guides like this one. If checks every markdown link, heading, and code snippet when building documentation. Since I'm dumb and I kept editing the rendered markdown instead of the template, `render-docs --check` ensures no drift and rescues direct edits to the rendered file back into the templates. See @@SECTION_LINK(writing-documentation.md, Writing live documentation with render-docs)
    
 
 ## How things fit together
@@ -218,7 +218,7 @@ The main JDK version, currently java @@PROPERTY(libs.versions.java) under `java`
 
 ### Step 3: Scaffold your first modules
 
-Instead of copying boilerplate folders by hand, run @@LINK(InitializeModuleTask.kt, initializeModule) from `parent/` to create an open-source library called `core` and a private app called `app`:
+Instead of copying boilerplate folders by hand, run @@LINK(ReactorRootTasks.kt, initializeModule) from `parent/` to create an open-source library called `core` and a private app called `app`:
 
 ```bash
 ./gradlew initializeModule --mode=OSS --module=core
@@ -357,7 +357,7 @@ You don't need a big-bang rewrite to move off maven:
 
 One line in a module's `build.gradle.kts` decides whether it's open-source or private:
 
-- **Open-source module:** add `ext["isOss"] = true`. It gets numbered versions like `1.0.14` or a git tag version like `1.2.0`, can be part of public releases via @@LINK(reactor-conventions.gradle.kts, releaseManifest), and can be exported cleanly without tests or git history via @@LINK(PublicExportTask.kt, publicExport)
+- **Open-source module:** add `ext["isOss"] = true`. It gets numbered versions like `1.0.14` or a git tag version like `1.2.0`, can be part of public releases via @@LINK(reactor-conventions.gradle.kts, releaseManifest), and can be exported cleanly without tests or git history via @@LINK(ReactorRootTasks.kt, publicExport)
 - **Private / internal module:** leave `ext["isOss"]` unset or `false`. It gets a date-based version like `2026.11.25` when `internal-release = "AUTO"` in @@LINK(gradle/release.versions.toml), and gradle won't let it slip into a public open-source release by mistake
 
 You can flip a private module to open-source whenever you're ready by adding `ext["isOss"] = true`. See @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing) for the full release and backport flow.
@@ -381,7 +381,7 @@ my-monorepo/               # one git repository
     app/                   # build.gradle.kts declares project(":core")
 ```
 
-Every folder under `modules/` is discovered automatically. `./gradlew projects` lists `:core` and `:app`, `-Preactor.view=app` slices the reactor the same way as anywhere else, and @@LINK(InitializeModuleTask.kt, initializeModule) scaffolds new modules straight into `modules/` because its default target is `<reactor.modules.dir>/<module>`.
+Every folder under `modules/` is discovered automatically. `./gradlew projects` lists `:core` and `:app`, `-Preactor.view=app` slices the reactor the same way as anywhere else, and @@LINK(ReactorRootTasks.kt, initializeModule) scaffolds new modules straight into `modules/` because its default target is `<reactor.modules.dir>/<module>`.
 
 The git tasks that assume one repository per module keep that assumption. Release manifests and worktree clones read git history from individual module folders, so a single-repository monorepo uses normal git branches and tags for those.
 

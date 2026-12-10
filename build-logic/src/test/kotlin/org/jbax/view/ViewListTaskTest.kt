@@ -40,7 +40,7 @@ class ViewListTaskTest {
 
 	@Test
 	fun `sorts views from most recently updated to oldest and classifies static states without subprocesses`() {
-		val reactor = File(root, "reactor").apply { mkdirs() }
+		val reactor = root.dir("reactor")
 		val repoClean = File(reactor, "mod-clean").apply { mkdirs(); File(this, "build.gradle.kts").writeText("// clean\n") }
 		repoClean.gitInitAndCommit("init clean", branch = "main")
 		val repoFail = File(reactor, "mod-fail").apply { mkdirs(); File(this, "build.gradle.kts").writeText("// fail\n") }
@@ -48,13 +48,13 @@ class ViewListTaskTest {
 		val repoConflict = File(reactor, "mod-conflict").apply { mkdirs(); File(this, "build.gradle.kts").writeText("// conflict\n") }
 		repoConflict.gitInitAndCommit("init conflict", branch = "main")
 
-		val views = File(root, "views").apply { mkdirs() }
+		val views = root.dir("views")
 		val tOld = Instant.parse("2026-11-20T10:00:00Z")
 		val tMid = Instant.parse("2026-11-24T12:00:00Z")
 		val tNew = Instant.parse("2026-11-27T14:30:00Z")
 
 		/// 1. Oldest clean shared view.
-		val cleanView = File(views, "alpha-clean").apply { mkdirs() }
+		val cleanView = views.dir("alpha-clean")
 		writeManifest(
 			cleanView, "alpha-clean", "shared", "2026-11-20T09:00:00Z",
 			participants = listOf(mapOf("name" to "mod-clean", "kind" to "module", "repo" to repoClean.path))
@@ -63,10 +63,10 @@ class ViewListTaskTest {
 		setAllMtimes(repoClean, tOld.toEpochMilli())
 
 		/// 2. Middle view with failing cached test XML.
-		val failingView = File(views, "beta-failing").apply { mkdirs() }
+		val failingView = views.dir("beta-failing")
 		val wtFail = File(failingView, "modules/mod-fail")
 		GitRepo(repoFail).run("worktree", "add", "-b", "view/261124-beta", wtFail.path, "main")
-		val xmlDir = File(wtFail, "build/test-results/test").apply { mkdirs() }
+		val xmlDir = wtFail.dir("build/test-results/test")
 		File(xmlDir, "TEST-org.example.FailTest.xml").writeText(
 			"""<?xml version="1.0" encoding="UTF-8"?><testsuite name="FailTest" tests="5" failures="2" errors="1" skipped="0"/>"""
 		)
@@ -79,7 +79,7 @@ class ViewListTaskTest {
 		setAllMtimes(repoFail, tMid.toEpochMilli())
 
 		/// 3. Newest view with merge conflict report + branch drift.
-		val conflictView = File(views, "gamma-conflict").apply { mkdirs() }
+		val conflictView = views.dir("gamma-conflict")
 		val wtConflict = File(conflictView, "modules/mod-conflict")
 		GitRepo(repoConflict).run("worktree", "add", "-b", "view/261127-gamma", wtConflict.path, "main")
 		GitRepo(wtConflict).run("checkout", "-qb", "rogue-branch")
@@ -89,11 +89,11 @@ class ViewListTaskTest {
 			branch = "view/261127-gamma",
 			participants = listOf(mapOf("name" to "mod-conflict", "kind" to "module", "repo" to repoConflict.path, "worktree" to wtConflict.path, "base" to "main", "branch" to "view/261127-gamma"))
 		)
-		val srcFile = File(wtConflict, "src/main/java/A.java").apply { parentFile.mkdirs(); writeText("class A {}\n") }
+		val srcFile = wtConflict.writeFile("src/main/java/A.java", "class A {}\n")
 		srcFile.setLastModified(tNew.toEpochMilli())
 
 		/// 4. Corrupt manifest view (oldest).
-		val corruptView = File(views, "delta-corrupt").apply { mkdirs() }
+		val corruptView = views.dir("delta-corrupt")
 		File(corruptView, ".view.json").writeText("{ bad-json")
 		setAllMtimes(corruptView, Instant.parse("2026-11-10T08:00:00Z").toEpochMilli())
 
@@ -118,7 +118,7 @@ class ViewListTaskTest {
 		assertEquals("corrupt-manifest", delta.state)
 
 		/// End-to-end Gradle CLI execution in both text and --json modes.
-		val parentDir = File(root, "parent").apply { mkdirs() }
+		val parentDir = root.dir("parent")
 		File(parentDir, "settings.gradle.kts").writeText("rootProject.name = \"parent\"\n")
 		File(parentDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
 		File(parentDir, "gradle").mkdirs()

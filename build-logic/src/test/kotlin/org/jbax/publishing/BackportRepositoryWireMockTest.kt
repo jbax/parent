@@ -17,11 +17,7 @@ class BackportRepositoryWireMockTest {
 	private lateinit var server: WireMockServer
 
 	@BeforeEach
-	fun start() {
-		server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
-		server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
-	}
+	fun start() { server = startWireMockPutStub("/repo/.*") }
 
 	@AfterEach
 	fun stop() = server.stop()
@@ -64,7 +60,7 @@ class BackportRepositoryWireMockTest {
 	fun `backport publish uses secrets, POM, and no module metadata`() {
 		fixture()
 		val result = publish()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 		val auth = "Basic " + Base64.getEncoder().encodeToString("user:pass".toByteArray())
 		server.verify(putRequestedFor(urlMatching("/repo/.*")).withHeader("Authorization", equalTo(auth)))
 		val requests = server.allServeEvents.map { it.request }

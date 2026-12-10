@@ -15,7 +15,8 @@ class BuildLogicTestKitTest {
 		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
 		File(projectDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.java-conventions\") }\n")
 		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/libs.versions.toml").writeText(
+		projectDir.writeLines(
+			"gradle/libs.versions.toml",
 			"""
 			[versions]
 			java = "27"
@@ -30,7 +31,7 @@ class BuildLogicTestKitTest {
 			.withArguments("help", "--stacktrace")
 			.withPluginClasspath()
 			.build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 	}
 
 	@Test
@@ -43,15 +44,16 @@ class BuildLogicTestKitTest {
 				id("org.jbax.testing-conventions")
 			}
 			repositories { mavenCentral() }
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/reactor.properties").writeText(
+		projectDir.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.test.framework=junit
 			reactor.test.require-suite=true
 			reactor.test.forward-properties=demo.flag:DEMO_FLAG=false,demo.mode:DEMO_MODE
-			""".trimIndent() + "\n"
+			"""
 		)
 		val testSrc = File(projectDir, "src/test/java/demo/ForwardedPropsTest.java")
 		testSrc.parentFile.mkdirs()
@@ -71,7 +73,8 @@ class BuildLogicTestKitTest {
 			}
 			""".trimIndent() + "\n"
 		)
-		File(projectDir, "gradle/libs.versions.toml").writeText(
+		projectDir.writeLines(
+			"gradle/libs.versions.toml",
 			"""
 			[versions]
 			java = "27"
@@ -89,7 +92,7 @@ class BuildLogicTestKitTest {
 			.withArguments("test", "-Ddemo.mode=fast", "--stacktrace")
 			.withPluginClasspath()
 			.build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 	}
 
 	@Test
@@ -101,16 +104,18 @@ class BuildLogicTestKitTest {
 				id("org.jbax.java-conventions")
 				id("org.jbax.testing-conventions")
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/reactor.properties").writeText(
+		projectDir.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.test.framework=none
 			reactor.test.require-suite=true
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(projectDir, "gradle/libs.versions.toml").writeText(
+		projectDir.writeLines(
+			"gradle/libs.versions.toml",
 			"""
 			[versions]
 			java = "27"
@@ -122,7 +127,7 @@ class BuildLogicTestKitTest {
 			.withArguments("test", "--stacktrace")
 			.withPluginClasspath()
 			.build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 	}
 
 	@Test
@@ -142,22 +147,22 @@ class BuildLogicTestKitTest {
 
 	@Test
 	fun `discoverReactorModules finds nested monorepos without root build file and parses single-quoted project deps`() {
-		val monorepo = File(projectDir, "my-monorepo").apply { mkdirs() }
+		val monorepo = projectDir.dir("my-monorepo")
 		File(monorepo, "settings.gradle.kts").writeText("rootProject.name = \"mono\"\ninclude(\":sub\")\n")
-		val flat = File(projectDir, "app").apply { mkdirs() }
+		val flat = projectDir.dir("app")
 		File(flat, "build.gradle.kts").writeText(
 			"""
 			dependencies {
 				api(project(":core"))
 				implementation(project(':util'))
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
-		val otherReactor = File(projectDir, "other-reactor").apply { mkdirs() }
+		val otherReactor = projectDir.dir("other-reactor")
 		File(otherReactor, "settings.gradle.kts").writeText("rootProject.name = \"other\"\n")
 		File(otherReactor, "build.gradle.kts").writeText("// other reactor\n")
 		File(otherReactor, "build-logic").mkdirs()
-		val selfContained = File(projectDir, "self-contained").apply { mkdirs() }
+		val selfContained = projectDir.dir("self-contained")
 		File(selfContained, "settings.gradle.kts").writeText("rootProject.name = \"self\"\ninclude(\":sub\")\n")
 		File(selfContained, "build-logic").mkdirs()
 		val discovered = discoverReactorModules(projectDir).map { it.name }.sorted()
@@ -178,15 +183,16 @@ class BuildLogicTestKitTest {
 			.withArguments("help", "-PtargetJdk=8", "--stacktrace")
 			.withPluginClasspath()
 			.build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 	}
 
 	@Test
 	fun `nested build inherits parent reactor properties and runs parent conventions`() {
-		val workspace = File(projectDir, "workspace").apply { mkdirs() }
-		val parent = File(workspace, "parent").apply { mkdirs() }
+		val workspace = projectDir.dir("workspace")
+		val parent = workspace.dir("parent")
 		File(parent, "gradle").mkdirs()
-		File(parent, "gradle/libs.versions.toml").writeText(
+		parent.writeLines(
+			"gradle/libs.versions.toml",
 			"""
 			[versions]
 			java = "27"
@@ -198,30 +204,33 @@ class BuildLogicTestKitTest {
 			[libraries]
 			junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
 			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(parent, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"7.1\"\ninternal-release = \"AUTO\"\n")
 		File(parent, "gradle/reactor.local.properties").writeText("reactor.views.root=/machine-local-leak\n")
-		File(parent, "gradle/reactor.properties").writeText(
+		parent.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.group=com.acme
 			reactor.base.package=com.acme
 			reactor.test.framework=junit
 			reactor.test.require-suite=false
-			""".trimIndent() + "\n"
+			"""
 		)
 
-		val reports = File(workspace, "reports").apply { mkdirs() }
-		File(reports, "settings.gradle.kts").writeText(
+		val reports = workspace.dir("reports")
+		reports.writeLines(
+			"settings.gradle.kts",
 			"""
 			plugins { id("org.jbax.shared-catalogs") }
 
 			rootProject.name = "reports"
 			include(":reports-api")
-			""".trimIndent() + "\n"
+			"""
 		)
-		val api = File(reports, "reports-api").apply { mkdirs() }
-		File(api, "build.gradle.kts").writeText(
+		val api = reports.dir("reports-api")
+		api.writeLines(
+			"build.gradle.kts",
 			"""
 			import org.jbax.*
 
@@ -234,7 +243,7 @@ class BuildLogicTestKitTest {
 			tasks.register("printInherited") {
 				doLast { println("INHERITED group=" + inheritedGroup + " framework=" + inheritedFramework + " viewsRoot=" + inheritedViewsRoot) }
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(api, "src/main/java/demo/reports/Api.java").apply { parentFile.mkdirs() }
 			.writeText("package demo.reports;\n\npublic final class Api {\n\tprivate Api() {\n\t}\n}\n")
@@ -245,12 +254,12 @@ class BuildLogicTestKitTest {
 			.withPluginClasspath()
 			.build()
 		assertTrue(result.output.contains("INHERITED group=com.acme framework=junit viewsRoot=none"), result.output)
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 	}
 
 	@Test
 	fun `shared-catalogs resolves catalogs from the reactor build dir and fails loudly when missing`() {
-		val workspace = File(projectDir, "workspace").apply { mkdirs() }
+		val workspace = projectDir.dir("workspace")
 		val buildDir = File(workspace, "build-parent")
 		File(buildDir, "gradle").apply {
 			mkdirs()
@@ -258,15 +267,16 @@ class BuildLogicTestKitTest {
 			File(this, "release.versions.toml").writeText("[versions]\nrevision = \"7.1\"\n")
 		}
 
-		val module = File(workspace, "mod").apply { mkdirs() }
+		val module = workspace.dir("mod")
 		File(module, "settings.gradle.kts").writeText("plugins { id(\"org.jbax.shared-catalogs\") }\nrootProject.name = \"mod\"\n")
-		File(module, "build.gradle.kts").writeText(
+		module.writeLines(
+			"build.gradle.kts",
 			"""
 			val catalogs = extensions.getByType<VersionCatalogsExtension>()
 			val javaVer = catalogs.named("libs").findVersion("java").get().requiredVersion
 			val rev = catalogs.named("release").findVersion("revision").get().requiredVersion
 			tasks.register("printCatalogs") { doLast { println("CATALOGS java=" + javaVer + " revision=" + rev) } }
-			""".trimIndent() + "\n"
+			"""
 		)
 		val ok = GradleRunner.create()
 			.withProjectDir(module)
@@ -275,7 +285,7 @@ class BuildLogicTestKitTest {
 			.build()
 		assertTrue(ok.output.contains("CATALOGS java=27 revision=7.1"), ok.output)
 
-		val lonely = File(projectDir, "lonely").apply { mkdirs() }
+		val lonely = projectDir.dir("lonely")
 		File(lonely, "settings.gradle.kts").writeText("plugins { id(\"org.jbax.shared-catalogs\") }\nrootProject.name = \"lonely\"\n")
 		val missing = GradleRunner.create()
 			.withProjectDir(lonely)

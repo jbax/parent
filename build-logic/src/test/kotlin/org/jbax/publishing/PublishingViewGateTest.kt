@@ -37,13 +37,13 @@ class PublishingViewGateTest {
 	fun `release-tag view allows local publish`() {
 		fixture("reactor.view=text\nreactor.view.kind=release-tag\n")
 		val result = runner("publishToMavenLocal").build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 	}
 
 	@Test
 	fun `worktree view allows local publish`() {
 		fixture("reactor.view=text\nreactor.view.kind=worktree\nreactor.version.qualifier=2611250000\n")
 		val result = runner("publishToMavenLocal").build()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		result.assertBuildSuccessful()
 	}
 }

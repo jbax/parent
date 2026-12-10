@@ -23,24 +23,24 @@ class MultiCloneMergeAndBranchGuardTest {
 		tasks.register(name, T::class.java).get()
 
 	private fun setupReactor(extraProps: String = ""): Triple<File, File, Pair<File, File>> {
-		val reactor = File(root, "reactor").apply { mkdirs() }
-		val base = File(reactor, "base").apply { mkdirs() }
+		val reactor = root.dir("reactor")
+		val base = reactor.dir("base")
 		File(base, "settings.gradle.kts").writeText("rootProject.name = \"base\"\n")
 		File(base, "build.gradle.kts").writeText("plugins { id(\"java\") }\n")
 		File(base, "src/main/java").mkdirs()
 		File(base, "src/main/java/Base.java").writeText("public class Base {}\n")
 		base.gitInitAndCommit("base init", branch = "main")
 
-		val text = File(reactor, "text").apply { mkdirs() }
+		val text = reactor.dir("text")
 		File(text, "settings.gradle.kts").writeText("rootProject.name = \"text\"\n")
 		File(text, "build.gradle.kts").writeText("plugins { id(\"java\") }\ndependencies { implementation(project(\":base\")) }\n")
 		File(text, "src/main/java").mkdirs()
 		File(text, "src/main/java/Text.java").writeText("public class Text { Base b; }\n")
 		text.gitInitAndCommit("text init", branch = "main")
 
-		val views = File(root, "views").apply { mkdirs() }
-		val source = File(views, "source").apply { mkdirs() }
-		File(source, "gradlew").apply { writeText("#!/bin/sh\nexit 0\n"); setExecutable(true) }
+		val views = root.dir("views")
+		val source = views.dir("source")
+		source.writeFakeWrapper("#!/bin/sh\nexit 0\n")
 		File(source, "gradle").mkdirs()
 		File(source, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
 		File(source, "gradle/reactor.properties").writeText("reactor.modules.dir=modules\n$extraProps")
@@ -63,20 +63,9 @@ class MultiCloneMergeAndBranchGuardTest {
 			""".trimIndent()
 		)
 		File(source, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
-		val manifest = linkedMapOf<String, Any?>(
-			"schema" to 1, "kind" to "shared", "view" to "source", "targets" to listOf("text"),
-			"mode" to "dependencies", "modulesDir" to reactor.path,
-			"modules" to listOf("base", "text"), "order" to listOf("base", "text"), "cycles" to emptyList<Any>(),
-			"planHash" to "sha256:" + "a".repeat(64),
-			"createdAt" to "2026-01-01T00:00:00Z",
-			"participants" to listOf(
-				mapOf("name" to "base", "kind" to "module", "repo" to base.path, "git" to true),
-				mapOf("name" to "text", "kind" to "module", "repo" to text.path, "git" to true)
-			)
-		)
-		File(source, ".view.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
+		source.writeSharedViewManifest(reactor, "base" to base, "text" to text)
 
-		val parent = File(root, "parent").apply { mkdirs() }
+		val parent = root.dir("parent")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/reactor.properties").writeText("reactor.views.root=${views.absolutePath}\n$extraProps")
 		return Triple(parent, views, base to text)
@@ -102,7 +91,7 @@ class MultiCloneMergeAndBranchGuardTest {
 		val ok = GradleRunner.create().withProjectDir(cloneDir)
 			.withArguments(":text:compileJava", "--warning-mode=all", "--stacktrace")
 			.withPluginClasspath().build()
-		assertTrue(ok.output.contains("BUILD SUCCESSFUL"))
+		ok.assertBuildSuccessful()
 		assertFalse(ok.output.contains("Starting an external process at configuration time"), ok.output)
 
 		/// 2. Switching ONE module in the cloned tree to a rogue branch fails the build immediately.
@@ -137,7 +126,7 @@ class MultiCloneMergeAndBranchGuardTest {
 		val restored = GradleRunner.create().withProjectDir(cloneDir)
 			.withArguments(":text:compileJava", "--stacktrace")
 			.withPluginClasspath().build()
-		assertTrue(restored.output.contains("BUILD SUCCESSFUL"))
+		restored.assertBuildSuccessful()
 	}
 
 	@Test
@@ -181,8 +170,7 @@ class MultiCloneMergeAndBranchGuardTest {
 
 	@Test
 	fun `conflicting parallel clones preserve zero split-brain, emit conflict report, fire inbox and webhook, and clear after resolution`() {
-		val server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
+		val server = startDynamicWireMock()
 		try {
 			server.stubFor(post(urlEqualTo("/webhook")).willReturn(aResponse().withStatus(200)))
 
@@ -209,8 +197,8 @@ class MultiCloneMergeAndBranchGuardTest {
 			GitRepo(File(cloneB, "modules/base")).commitFile("clean-base.txt", "from B\n", "B clean base")
 			GitRepo(File(cloneB, "modules/text")).commitFile("shared.txt", "line-from-B\n", "B conflicting edit")
 
-			val baseHeadBefore = GitRepo(base).run("rev-parse", "HEAD")
-			val textHeadBefore = GitRepo(text).run("rev-parse", "HEAD")
+			val baseHeadBefore = GitRepo(base).requireHeadSha()
+			val textHeadBefore = GitRepo(text).requireHeadSha()
 
 			val mergeB = project.task<ViewMergeTask>("mergeBConflict")
 			mergeB.view.set(cloneB.path); mergeB.viewsRoot.set(views.path); mergeB.keep.set(true)
@@ -218,8 +206,8 @@ class MultiCloneMergeAndBranchGuardTest {
 			assertTrue(err.message!!.contains("Conflict in text"), err.message)
 
 			/// Atomic zero-split-brain guarantee: NEITHER base nor text was mutated!
-			assertEquals(baseHeadBefore, GitRepo(base).run("rev-parse", "HEAD"))
-			assertEquals(textHeadBefore, GitRepo(text).run("rev-parse", "HEAD"))
+			assertEquals(baseHeadBefore, GitRepo(base).requireHeadSha())
+			assertEquals(textHeadBefore, GitRepo(text).requireHeadSha())
 			assertFalse(File(base, "clean-base.txt").exists())
 
 			/// Structured conflict recovery report written atomically inside clone.
@@ -275,7 +263,7 @@ class MultiCloneMergeAndBranchGuardTest {
 
 		GitRepo(File(cloneB, "modules/base")).commitFile("base-b.txt", "B\n", "B base")
 		GitRepo(File(cloneB, "modules/text")).commitFile("shared.txt", "B\n", "B text")
-		val baseCloneHeadBefore = GitRepo(File(cloneB, "modules/base")).run("rev-parse", "HEAD")
+		val baseCloneHeadBefore = GitRepo(File(cloneB, "modules/base")).requireHeadSha()
 
 		val mergeB = project.task<ViewMergeTask>("mergeAutoB")
 		mergeB.view.set(cloneB.path); mergeB.viewsRoot.set(views.path); mergeB.autoSync.set(true)
@@ -283,7 +271,7 @@ class MultiCloneMergeAndBranchGuardTest {
 		assertTrue(err.message!!.contains("Auto-sync conflict in text"), err.message)
 
 		/// Earlier auto-rebased base worktree was rolled back, text rebase was aborted, and reactor repos untouched!
-		assertEquals(baseCloneHeadBefore, GitRepo(File(cloneB, "modules/base")).run("rev-parse", "HEAD"))
+		assertEquals(baseCloneHeadBefore, GitRepo(File(cloneB, "modules/base")).requireHeadSha())
 		assertNull(GitRepo(File(cloneB, "modules/text")).inProgressOperation())
 		assertTrue(GitRepo(File(cloneB, "modules/text")).isClean())
 		assertFalse(File(base, "base-b.txt").exists())
@@ -293,8 +281,7 @@ class MultiCloneMergeAndBranchGuardTest {
 
 	@Test
 	fun `phase 2 mid-merge conflict rolls back already-merged repo and survives notification server outage`() {
-		val server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
+		val server = startDynamicWireMock()
 		try {
 			/// Notification server is completely broken (503) - must NEVER mask the real Git error!
 			server.stubFor(post(urlEqualTo("/webhook")).willReturn(aResponse().withStatus(503)))
@@ -308,7 +295,7 @@ class MultiCloneMergeAndBranchGuardTest {
 			GitRepo(File(cloneDir, "modules/text")).commitFile("conflict.txt", "clone\n", "clone text")
 			GitRepo(text).commitFile("conflict.txt", "main\n", "main text")
 
-			val baseShaBefore = GitRepo(base).run("rev-parse", "HEAD")
+			val baseShaBefore = GitRepo(base).requireHeadSha()
 			val oldLauncher = ExternalDiff.launcher
 			ExternalDiff.launcher = { _, _, _ -> true }
 			try {
@@ -324,7 +311,7 @@ class MultiCloneMergeAndBranchGuardTest {
 			}
 
 			/// Phase 2 rollback restored base to its exact pre-merge SHA!
-			assertEquals(baseShaBefore, GitRepo(base).run("rev-parse", "HEAD"))
+			assertEquals(baseShaBefore, GitRepo(base).requireHeadSha())
 			assertFalse(File(base, "base-phase2.txt").exists())
 			assertTrue(File(cloneDir, ViewEscalationNotifier.FILE_CONFLICT_REPORT).isFile)
 		} finally {

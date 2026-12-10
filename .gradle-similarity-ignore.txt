@@ -1,0 +1,71 @@
+motif: M-b83150052814  # IGNORE_IDIOM: required per-module convention plugin declaration
+motif: M-5200d0977464  # IGNORE_IDIOM: required per-application plugin declaration
+motif: M-7b814b5081c4  # IGNORE_IDIOM: required per-sample/plugin Java plugin declaration
+motif: M-2c77c4fce40d  # IGNORE_IDIOM: intentional per-module isOss publication flag
+motif: M-b717f862a7a3  # IGNORE_IDIOM: intentional per-module buildTestJar publication flag
+motif: M-9d4dbfb19193  # IGNORE_IDIOM: intentional per-module parity-monorepo revision property
+motif: M-2f1ce27d585c  # IGNORE_IDIOM: shared parity-sample-common.gradle.kts script inclusion
+motif: M-88db8618ff3a  # IGNORE_IDIOM: per-sample withDrift Gradle property check
+motif: M-228c705f5b70  # IGNORE_IDIOM: per-module testArtifacts(:base) DSL dependency declaration
+motif: M-1aca0f7bd039  # IGNORE_IDIOM: per-module Jackson BOM platform dependency declaration
+motif: M-e15367eb789f  # IGNORE_IDIOM: per-module :test dependency declaration
+motif: M-320cb53d5387  # IGNORE_IDIOM: per-dependency commons-logging transitive exclusion
+motif: M-4e6bc03235c9  # IGNORE_IDIOM: per-dependency spring-jcl transitive exclusion
+motif: M-2bfb3e0ae152  # IGNORE_IDIOM: per-module :files API dependency declaration
+motif: M-869319d18d41  # IGNORE_IDIOM: per-module :text API dependency declaration
+motif: M-a1782f8b26e3  # IGNORE_IDIOM: per-module :parity test dependency declaration
+motif: M-b11bd90b92d8  # IGNORE_IDIOM: per-module :core API dependency declaration
+motif: M-b52a8336174f  # IGNORE_IDIOM: per-module :hashing API dependency declaration
+motif: M-bfb1e46b0154  # IGNORE_IDIOM: per-module :reflection API dependency declaration
+motif: M-13c2147275d8  # IGNORE_IDIOM: per-module :primitives API dependency declaration
+motif: M-1e0b47f56351  # IGNORE_IDIOM: per-module :mvc API dependency declaration
+motif: M-49174587b07b  # IGNORE_IDIOM: per-module :net API dependency declaration
+motif: M-20fa87426b16  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + wiremock)
+motif: M-7f5a6d32368b  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + slf4j)
+motif: M-959929392f32  # IGNORE_IDIOM: independent per-module dependency co-occurrence (ai + base testArtifacts)
+motif: M-dce5b7056240  # IGNORE_IDIOM: independent per-module dependency co-occurrence (ai/base testArtifacts + wiremock)
+motif: M-b0c845be1a15  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :io)
+motif: M-ccb6a02d0996  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :system-utils)
+motif: M-bfeb4f7ce2b4  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :net + jackson-bom)
+motif: M-74964d6081ac  # IGNORE_IDIOM: independent per-module dependency co-occurrence (:net + jackson-bom)
+motif: M-953391e287c6  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + jackson-bom)
+motif: M-48dd133f3754  # IGNORE_IDIOM: independent per-module dependency co-occurrence (:net + jackson-annotations + bom)
+motif: M-4bb52737df44  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + wiremock + :net)
+motif: M-59d7f7b1e261  # IGNORE_IDIOM: independent per-module dependency co-occurrence (ai/base testArtifacts + slf4j)
+motif: M-b1adca076e5b  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + wiremock + jackson-bom)
+motif: M-b2b0c2c8c608  # IGNORE_IDIOM: independent per-module dependency co-occurrence (:net + jackson-databind + bom)
+motif: M-b90d703c73f3  # IGNORE_IDIOM: independent per-module dependency co-occurrence (ai/base testArtifacts + logback)
+motif: M-bdd5ed2a425b  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :parity-core + slf4j)
+motif: M-d3b25ee1c0ed  # IGNORE_IDIOM: independent per-module dependency co-occurrence (wiremock + :net + jackson-bom)
+motif: M-e6859d05a946  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + jackson-bom + slf4j)
+motif: M-47114dcb7fa8  # IGNORE_IDIOM: independent per-module dependency co-occurrence (:net + jackson annotations/databind)
+motif: M-80d11c29e273  # IGNORE_IDIOM: independent per-module dependency co-occurrence (terminal + base testArtifacts + wiremock)
+motif: M-b22541823aaa  # IGNORE_IDIOM: independent per-module dependency co-occurrence (jackson annotations/databind + bom without jsr310)
+motif: M-d3189485d6d7  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + wiremock + slf4j)
+motif: M-048c3b331147  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :reflection)
+motif: M-0af628a17e76  # IGNORE_IDIOM: independent per-module dependency co-occurrence (:hashing + :reflection)
+motif: M-191cf36dfb93  # IGNORE_IDIOM: independent per-module dependency co-occurrence (:net + :parity-git)
+motif: M-1ae1e6447fcd  # IGNORE_IDIOM: independent per-module dependency co-occurrence (:hashing + :files)
+motif: M-2ac85455a12b  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :hashing)
+motif: M-912547c2c8bc  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :parity)
+motif: M-bacfcd60a420  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :files)
+motif: M-db877f416629  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :text)
+motif: M-dbdc1b5be286  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + :stats)
+motif: M-f9a25ae28152  # IGNORE_IDIOM: independent per-module dependency co-occurrence (:file-candle-repository + :test)
+motif: M-9572af60356d  # IGNORE_IDIOM: independent per-module dependency co-occurrence (wiremock + :net)
+motif: M-b6eae64f1cc2  # IGNORE_IDIOM: independent per-module dependency co-occurrence (jackson bundle + jackson-bom)
+motif: M-dc257d273eba  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + testng)
+motif: M-edbaecae975c  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + slf4j api)
+motif: M-f784075ada86  # IGNORE_IDIOM: independent per-module dependency co-occurrence (base testArtifacts + diff-utils)
+motif: M-25882c8e1c37  # IGNORE_IDIOM: single-line Kotlin fail guard
+motif: M-91e24c3f9738  # IGNORE_IDIOM: single-line Kotlin target-exists fail guard
+motif: M-2f79e1d4232e  # IGNORE_IDIOM: single-line Gradle script GradleException guard
+motif: M-6807d402cdd3  # IGNORE_IDIOM: single-line Kotlin compound && fail guard
+motif: M-95d1cbe2e9b6  # IGNORE_IDIOM: single-line Kotlin compound || fail guard
+motif: M-d7b59af6486b  # IGNORE_IDIOM: named argument branch = main in test fixtures
+motif: M-830bc2547fc6  # IGNORE_IDIOM: single-line test root.dir(parent) fixture call
+motif: M-af3d439aaea0  # IGNORE_IDIOM: single-line test root.dir(views) fixture call
+motif: M-e13e89d446d3  # IGNORE_IDIOM: standard Gradle JavaExec main runtimeClasspath wiring
+motif: M-eb631bf6b5bb  # IGNORE_IDIOM: standard Gradle JavaExec runtimeClasspath wiring
+motif: M-57138a54715c  # IGNORE_IDIOM: standard Gradle interactive JavaExec standardInput wiring
+motif: M-3e0a0fa75df1  # IGNORE_IDIOM: intentional per-module JavaCompile release override

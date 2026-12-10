@@ -12,26 +12,10 @@ class JUnitReactorInfrastructureTest {
 	@TempDir lateinit var tempDir: File
 
 	private fun createPureJUnitReactor(name: String, viewsDir: File): File {
-		val root = File(tempDir, name).apply { mkdirs() }
-		File(root, "gradle/libs.versions.toml").apply {
-			parentFile.mkdirs()
-			writeText(
-				"""
-				[versions]
-				java = "27"
-				pmd = "7.26.0"
-				spotbugs = "4.9.8"
-				jacoco = "0.8.16"
-				junit = "5.11.4"
-
-				[libraries]
-				junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
-				junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version = "1.11.4" }
-				""".trimIndent() + "\n"
-			)
-		}
-		File(root, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		File(root, "gradle/reactor.properties").writeText(
+		val root = tempDir.dir(name)
+		root.writeMinimalVersionCatalog()
+		root.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.name=junit-lab
 			reactor.group=org.example
@@ -48,17 +32,19 @@ class JUnitReactorInfrastructureTest {
 			reactor.release.prepare.tasks.root=
 			reactor.version.initial=1.0.0
 			reactor.profiles.file=gradle/profiles.properties
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(root, "gradle/profiles.properties").writeText(
+		root.writeLines(
+			"gradle/profiles.properties",
 			"""
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test
 			quickcheck.reject=javadoc, jar, jacoco*, --rerun-tasks
 			quickcheck.timeout=30s
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(root, "settings.gradle.kts").writeText(
+		root.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "junit-lab"
 			plugins { id("org.jbax.reactor-view") }
@@ -68,7 +54,7 @@ class JUnitReactorInfrastructureTest {
 					create("release") { from(files("gradle/release.versions.toml")) }
 				}
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(root, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
 		return root
@@ -82,21 +68,20 @@ class JUnitReactorInfrastructureTest {
 
 	@Test
 	fun `junit reactor supports initializeModule, private tests, prepareRelease, and real viewList test-failure plus non-src update detection`() {
-		val viewsDir = File(tempDir, "views").apply { mkdirs() }
+		val viewsDir = tempDir.dir("views")
 		val root = createPureJUnitReactor("junit-e2e", viewsDir)
 
 		// 1. initializeModule under reactor.test.framework=junit must NOT create testng.xml.
 		val scaffold = runGradle(root, "initializeModule", "--mode=OSS", "--module=demo").build()
-		assertEquals(TaskOutcome.SUCCESS, scaffold.task(":initializeModule")?.outcome)
+		scaffold.assertSucceeded(":initializeModule")
 		val demoDir = File(root, "modules/demo")
 		assertTrue(File(demoDir, "build.gradle.kts").isFile)
 		assertFalse(File(demoDir, "src/test/resources/testng.xml").exists(), "JUnit scaffolding must not create testng.xml")
 
 		// Add production class + public JUnit 5 test + private sibling test repo (demo-tests) without any suite XML.
 		File(demoDir, "src/main/java/module-info.java").writeText("module org.example.demo { exports org.example.demo; }\n")
-		File(demoDir, "src/main/java/org/example/demo/Calc.java").apply {
-			parentFile.mkdirs()
-			writeText(
+		demoDir.writeFile(
+			"src/main/java/org/example/demo/Calc.java",
 				"""
 				package org.example.demo;
 				/// Basic calculator.
@@ -105,11 +90,9 @@ class JUnitReactorInfrastructureTest {
 					public static int add(int a, int b) { return a + b; }
 				}
 				""".trimIndent() + "\n"
-			)
-		}
-		File(demoDir, "src/test/java/org/example/demo/CalcPublicTest.java").apply {
-			parentFile.mkdirs()
-			writeText(
+		)
+		demoDir.writeFile(
+			"src/test/java/org/example/demo/CalcPublicTest.java",
 				"""
 				package org.example.demo;
 				import org.junit.jupiter.api.*;
@@ -118,12 +101,10 @@ class JUnitReactorInfrastructureTest {
 					@Test void addsNumbers() { assertEquals(5, Calc.add(2, 3)); }
 				}
 				""".trimIndent() + "\n"
-			)
-		}
-		val privateTestsDir = File(root, "modules/demo-tests").apply { mkdirs() }
-		File(privateTestsDir, "src/test/java/org/example/demo/CalcPrivateTest.java").apply {
-			parentFile.mkdirs()
-			writeText(
+		)
+		val privateTestsDir = root.dir("modules/demo-tests")
+		privateTestsDir.writeFile(
+			"src/test/java/org/example/demo/CalcPrivateTest.java",
 				"""
 				package org.example.demo;
 				import org.junit.jupiter.api.*;
@@ -132,12 +113,11 @@ class JUnitReactorInfrastructureTest {
 					@Test void privateNegativeCheck() { assertEquals(-1, Calc.add(2, -3)); }
 				}
 				""".trimIndent() + "\n"
-			)
-		}
+		)
 
 		// 2. Both public and private JUnit 5 tests execute cleanly under quickcheck --tests *.
 		val passRun = runGradle(root, ":demo:quickcheck", "--tests", "*").build()
-		assertEquals(TaskOutcome.SUCCESS, passRun.task(":demo:quickcheck")?.outcome)
+		passRun.assertSucceeded(":demo:quickcheck")
 		val xmlDir = File(demoDir, "build/test-results/test")
 		assertTrue(File(xmlDir, "TEST-org.example.demo.CalcPublicTest.xml").isFile)
 		assertTrue(File(xmlDir, "TEST-org.example.demo.CalcPrivateTest.xml").isFile)
@@ -150,11 +130,12 @@ class JUnitReactorInfrastructureTest {
 		git.run("add", ".")
 		git.run("commit", "-m", "initial")
 		val releaseRes = runGradle(root, ":demo:prepareRelease", "--minor").build()
-		assertEquals(TaskOutcome.SUCCESS, releaseRes.task(":demo:prepareRelease")?.outcome)
+		releaseRes.assertSucceeded(":demo:prepareRelease")
 		assertEquals("v1.1.0", git.exactTagsAtHead("v*").singleOrNull())
 
 		// 4. Real failing JUnit 5 tests (1 assertion failure + 1 uncaught runtime error) are detected by viewList.
-		File(demoDir, "src/test/java/org/example/demo/FailingJUnitTest.java").writeText(
+		demoDir.writeLines(
+			"src/test/java/org/example/demo/FailingJUnitTest.java",
 			"""
 			package org.example.demo;
 			import org.junit.jupiter.api.*;
@@ -163,13 +144,13 @@ class JUnitReactorInfrastructureTest {
 				@Test void assertionFailure() { assertEquals(99, Calc.add(1, 1)); }
 				@Test void runtimeError() { throw new IllegalStateException("boom"); }
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		val failRun = runGradle(root, ":demo:test").buildAndFail()
-		assertEquals(TaskOutcome.FAILED, failRun.task(":demo:test")?.outcome)
+		failRun.assertFailed(":demo:test")
 
-		val viewDir = File(viewsDir, "junit-view").apply { mkdirs() }
-		ViewSupport.writeManifest(
+		val viewDir = viewsDir.dir("junit-view")
+		writeManifest(
 			viewDir,
 			linkedMapOf(
 				"schema" to 1,
@@ -188,7 +169,7 @@ class JUnitReactorInfrastructureTest {
 
 		// 5. Editing a file inside a custom non-src/non-docs directory advances viewList UPDATED timestamp.
 		val beforeUpdated = ViewListTask.scanViews(viewsDir).single().updatedAt
-		val customFile = File(demoDir, "config/service.conf").apply { parentFile.mkdirs(); writeText("mode=fast\n") }
+		val customFile = demoDir.writeFile("config/service.conf", "mode=fast\n")
 		val futureMillis = beforeUpdated.toEpochMilli() + 120_000L
 		assertTrue(customFile.setLastModified(futureMillis))
 		val afterUpdated = ViewListTask.scanViews(viewsDir).single().updatedAt

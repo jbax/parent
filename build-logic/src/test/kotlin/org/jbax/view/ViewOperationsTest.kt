@@ -16,7 +16,7 @@ class ViewOperationsTest {
 	lateinit var root: File
 
 	private fun repo(name: String, parentDir: File = File(root, "reactor")): File {
-		val dir = File(parentDir, name).apply { mkdirs() }
+		val dir = parentDir.dir(name)
 		File(dir, "build.gradle.kts").writeText("// $name\n")
 		File(dir, "settings.gradle.kts").writeText("rootProject.name = \"$name\"\n")
 		dir.gitInitAndCommit("init", branch = "main")
@@ -24,13 +24,13 @@ class ViewOperationsTest {
 	}
 
 	private fun parentRepo(reactorProps: String? = null, withWrapper: Boolean = false): Pair<File, String> {
-		val parent = File(root, "parent").apply { mkdirs() }
+		val parent = root.dir("parent")
 		File(parent, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
 		File(parent, "build.gradle.kts").writeText("// fixture\n")
-		if (withWrapper) File(parent, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		if (withWrapper) parent.writeFakeWrapper()
 		File(parent, "gradle").mkdirs()
 		if (reactorProps != null) File(parent, "gradle/reactor.properties").writeText(reactorProps)
-		val sha = parent.gitInitAndCommit("parent", branch = "main").run("rev-parse", "HEAD")
+		val sha = parent.gitInitAndCommit("parent", branch = "main").requireHeadSha()
 		return parent to sha
 	}
 
@@ -39,26 +39,15 @@ class ViewOperationsTest {
 		val text = repo("text")
 		GitRepo(text).commitFile("build.gradle.kts", "dependencies { implementation(project(\":base\")) }\n", "depend on base")
 		val reactor = File(root, "reactor")
-		val views = File(root, "views").apply { mkdirs() }
-		val view = File(views, "source").apply { mkdirs() }
+		val views = root.dir("views")
+		val view = views.dir("source")
 		File(view, "settings.gradle.kts").writeText("rootProject.name = \"source\"\n")
 		File(view, "build.gradle.kts").writeText("// fixture\n")
-		File(view, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		view.writeFakeWrapper()
 		File(view, "gradle").mkdirs()
 		File(view, "build-logic").mkdirs()
-		val manifest = linkedMapOf<String, Any?>(
-			"schema" to 1, "kind" to "shared", "view" to "source", "targets" to listOf("text"),
-			"mode" to "dependencies", "modulesDir" to reactor.path,
-			"modules" to listOf("base", "text"), "order" to listOf("base", "text"), "cycles" to emptyList<Any>(),
-			"planHash" to "sha256:" + "a".repeat(64),
-			"createdAt" to "2026-01-01T00:00:00Z",
-			"participants" to listOf(
-				mapOf("name" to "base", "kind" to "module", "repo" to base.path, "git" to true),
-				mapOf("name" to "text", "kind" to "module", "repo" to text.path, "git" to true)
-			)
-		)
-		File(view, ".view.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
-		val project = ProjectBuilder.builder().withProjectDir(File(root, "project").apply { mkdirs() }).build()
+		view.writeSharedViewManifest(reactor, "base" to base, "text" to text)
+		val project = ProjectBuilder.builder().withProjectDir(root.dir("project")).build()
 		return Triple(ProjectView(project, views), base, text)
 	}
 
@@ -104,8 +93,8 @@ class ViewOperationsTest {
 		assertEquals("oss", manifest(clone)["branch"])
 		assertEquals("oss", GitRepo(File(clone, "modules/base")).branch())
 		assertEquals("oss", GitRepo(File(clone, "modules/text")).branch())
-		assertEquals("oss", readPropertiesFile(File(clone, ReactorConfig.FILE_VIEW_PROPS))[ReactorConfig.KEY_VIEW_BRANCH])
-		ViewSupport.validateWorktreeTree(clone, ViewManifest.read(clone))
+		assertEquals("oss", readPropertiesFile(clone.viewPropsFile)[ReactorConfig.KEY_VIEW_BRANCH])
+		validateWorktreeTree(clone, ViewManifest.read(clone))
 		val bad = pv.project.task<ViewCloneTask>("viewClone-bad-branch")
 		bad.sourceView.set(File(pv.views, "source").path)
 		bad.slug.set("bad-oss")
@@ -138,7 +127,7 @@ class ViewOperationsTest {
 		assertEquals(ossSha, GitRepo(File(clone, "modules/base")).requireHeadSha())
 		assertTrue(File(clone, "modules/base/oss-marker.txt").isFile)
 		assertEquals("oss", GitRepo(File(clone, "modules/text")).branch())
-		ViewSupport.validateWorktreeTree(clone, ViewManifest.read(clone))
+		validateWorktreeTree(clone, ViewManifest.read(clone))
 	}
 
 	@Test
@@ -154,30 +143,19 @@ class ViewOperationsTest {
 		File(nested, "reports-api/build.gradle.kts").writeText("// api\n")
 		GitRepo(nested).commitAll("nested subproject")
 
-		val views = File(root, "views").apply { mkdirs() }
-		val view = File(views, "source").apply { mkdirs() }
+		val views = root.dir("views")
+		val view = views.dir("source")
 		File(view, "settings.gradle.kts").writeText(
 			"pluginManagement { includeBuild(\"build-logic\") }\nrootProject.name = \"source\"\n"
 		)
 		File(view, "build.gradle.kts").writeText("// fixture\n")
-		File(view, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		view.writeFakeWrapper()
 		File(view, "gradle").mkdirs()
 		File(view, "build-logic").mkdirs()
 		File(view, "build-logic/settings.gradle.kts").writeText("rootProject.name = \"build-logic\"\n")
 		val reactor = File(root, "reactor")
-		val manifest = linkedMapOf<String, Any?>(
-			"schema" to 1, "kind" to "shared", "view" to "source", "targets" to listOf("reports"),
-			"mode" to "dependencies", "modulesDir" to reactor.path,
-			"modules" to listOf("base", "reports"), "order" to listOf("base", "reports"), "cycles" to emptyList<Any>(),
-			"planHash" to "sha256:" + "b".repeat(64),
-			"createdAt" to "2026-01-01T00:00:00Z",
-			"participants" to listOf(
-				mapOf("name" to "base", "kind" to "module", "repo" to base.path, "git" to true),
-				mapOf("name" to "reports", "kind" to "nested-build", "repo" to nested.path, "git" to true)
-			)
-		)
-		File(view, ".view.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
-		val pv = ProjectView(ProjectBuilder.builder().withProjectDir(File(root, "project").apply { mkdirs() }).build(), views)
+		view.writeSharedViewManifest(reactor, listOf(Triple("base", base, "module"), Triple("reports", nested, "nested-build")), planHashChar = 'b')
+		val pv = ProjectView(ProjectBuilder.builder().withProjectDir(root.dir("project")).build(), views)
 
 		val clone = clone(pv, "nested-clone")
 		assertTrue(File(clone, "modules/reports/settings.gradle.kts").isFile)
@@ -207,14 +185,14 @@ class ViewOperationsTest {
 
 	@Test
 	fun `scaffold build-logic is detected when the platform copies instead of linking`() {
-		val target = File(root, "copied-clone").apply { mkdirs() }
+		val target = root.dir("copied-clone")
 		File(target, "settings.gradle.kts").writeText("pluginManagement { includeBuild(\"build-logic\") }\n")
 		File(target, "build-logic").mkdirs()
 		File(target, "build-logic/settings.gradle.kts").writeText("rootProject.name = \"build-logic\"\n")
 		File(target, "modules/parent/build-logic").mkdirs()
 		File(target, "modules/parent/build-logic/settings.gradle.kts").writeText("rootProject.name = \"build-logic\"\n")
 
-		ViewSupport.pointViewAtScaffoldBuildLogic(target, "parent")
+		pointViewAtScaffoldBuildLogic(target, "parent")
 
 		assertTrue(
 			File(target, "settings.gradle.kts").readText().contains("includeBuild(\"modules/parent/build-logic\")"),
@@ -224,12 +202,12 @@ class ViewOperationsTest {
 
 	@Test
 	fun `copyTree recreates symbolic links instead of empty folders`() {
-		val source = File(root, "copy-source").apply { mkdirs() }
-		File(source, "real/keep.txt").apply { parentFile.mkdirs(); writeText("keep\n") }
+		val source = root.dir("copy-source")
+		source.writeFile("real/keep.txt", "keep\n")
 		Files.createSymbolicLink(File(source, "link").toPath(), File("real").toPath())
 
 		val target = File(root, "copy-target")
-		ViewSupport.copyTree(source, target)
+		copyTree(source, target)
 
 		assertTrue(Files.isSymbolicLink(File(target, "link").toPath()))
 		assertTrue(File(target, "link/keep.txt").isFile)
@@ -279,7 +257,7 @@ class ViewOperationsTest {
 		val target = File(pv.views, "renamed")
 		assertTrue(File(target, ".view.json").isFile)
 		assertEquals("view/$stamp-renamed", manifest(target)["branch"])
-		val renamedProps = readPropertiesFile(File(target, ReactorConfig.FILE_VIEW_PROPS))
+		val renamedProps = readPropertiesFile(target.viewPropsFile)
 		assertEquals("$stamp-renamed", renamedProps[ReactorConfig.KEY_VERSION_QUALIFIER])
 	}
 
@@ -290,20 +268,20 @@ class ViewOperationsTest {
 		val cloneB = clone(pv, "lane-b")
 		val stampA = manifest(cloneA)["timestamp"]
 		val stampB = manifest(cloneB)["timestamp"]
-		val propsA = readPropertiesFile(File(cloneA, ReactorConfig.FILE_VIEW_PROPS))
-		val propsB = readPropertiesFile(File(cloneB, ReactorConfig.FILE_VIEW_PROPS))
+		val propsA = readPropertiesFile(cloneA.viewPropsFile)
+		val propsB = readPropertiesFile(cloneB.viewPropsFile)
 		assertEquals("$stampA-lane-a", propsA[ReactorConfig.KEY_VERSION_QUALIFIER])
 		assertEquals("$stampB-lane-b", propsB[ReactorConfig.KEY_VERSION_QUALIFIER])
 		assertNotEquals(propsA[ReactorConfig.KEY_VERSION_QUALIFIER], propsB[ReactorConfig.KEY_VERSION_QUALIFIER])
 
 		// Noise files inside build-logic must never be copied into views.
-		val bl = File(pv.views, "source/build-logic").apply { mkdirs() }
-		File(bl, "src/main/kotlin/Keep.kt").apply { parentFile.mkdirs(); writeText("class Keep\n") }
-		File(bl, ".kotlin/sessions/cache.bin").apply { parentFile.mkdirs(); writeText("noise") }
+		val bl = pv.views.dir("source/build-logic")
+		bl.writeFile("src/main/kotlin/Keep.kt", "class Keep\n")
+		bl.writeFile(".kotlin/sessions/cache.bin", "noise")
 		File(bl, ".DS_Store").writeText("mac-noise")
 		File(bl, "latest.log").writeText("log-noise")
 		val copied = File(root, "copied-build-logic")
-		ViewSupport.copyTree(bl, copied)
+		copyTree(bl, copied)
 		assertTrue(File(copied, "src/main/kotlin/Keep.kt").isFile)
 		assertFalse(File(copied, ".kotlin").exists())
 		assertFalse(File(copied, ".DS_Store").exists())
@@ -333,7 +311,7 @@ class ViewOperationsTest {
 		)
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
 		GitRepo(base).run("tag", "base_jdk27.1.0.0")
-		val views = File(root, "views").apply { mkdirs() }
+		val views = root.dir("views")
 		val project = ProjectBuilder.builder().withProjectDir(parent).build()
 		val task = project.task<ViewFromTagTask>("viewFromTag")
 		task.tag.set("text_jdk27.1.0.0")
@@ -353,7 +331,7 @@ class ViewOperationsTest {
 		destroy.viewsRoot.set(views.path)
 		destroy.destroy()
 		assertFalse(view.exists())
-		val parentWorktrees = GitRepo(parent).run("worktree", "list", "--porcelain")
+		val parentWorktrees = GitRepo(parent).worktreeList()
 		assertFalse(parentWorktrees.contains("parent-scaffold"))
 		assertFalse(parentWorktrees.contains("prunable"))
 	}
@@ -437,10 +415,10 @@ class ViewOperationsTest {
 
 	@Test
 	fun `nested lock acquisition fails as GradleException`() {
-		val lockRoot = File(root, "lock-root/locks").apply { mkdirs() }
+		val lockRoot = root.dir("lock-root/locks")
 		val error = assertThrows(GradleException::class.java) {
-			ViewSupport.withLock(lockRoot) {
-				ViewSupport.withLock(lockRoot) { }
+			withLock(lockRoot) {
+				withLock(lockRoot) { }
 			}
 		}
 		assertTrue(error.message!!.contains("Another reactor view operation"))
@@ -503,7 +481,7 @@ class ViewOperationsTest {
 
 	@Test
 	fun `cross-process lock contention is a GradleException`() {
-		val lockRoot = File(root, "cross-lock").apply { mkdirs() }
+		val lockRoot = root.dir("cross-lock")
 		val lock = File(lockRoot, ".reactor-merge.lock")
 		val holderSource = File(lockRoot, "LockHolder.java").apply {
 			writeText(
@@ -531,7 +509,7 @@ class ViewOperationsTest {
 			val ready = process.inputStream.bufferedReader().readLine()
 			assertEquals("LOCKED", ready)
 			val error = assertThrows(GradleException::class.java) {
-				ViewSupport.withLock(lockRoot, ".reactor-merge.lock") { }
+				withLock(lockRoot, ".reactor-merge.lock") { }
 			}
 			assertTrue(error.message!!.contains("Another reactor view operation"))
 		} finally {
@@ -541,8 +519,9 @@ class ViewOperationsTest {
 
 	@Test
 	fun `isNestedBuild ignores multi-line pluginManagement includeBuild and comments`() {
-		val flat = File(root, "flat-mod").apply { mkdirs() }
-		File(flat, "settings.gradle.kts").writeText(
+		val flat = root.dir("flat-mod")
+		flat.writeLines(
+			"settings.gradle.kts",
 			"""
 			pluginManagement {
 				includeBuild("../parent/build-logic")
@@ -552,29 +531,30 @@ class ViewOperationsTest {
 			include(":block-commented")
 			*/
 			rootProject.name = "flat-mod"
-			""".trimIndent() + "\n"
+			"""
 		)
 		assertFalse(flat.isNestedBuild())
 
-		val nested = File(root, "nested-mod").apply { mkdirs() }
-		File(nested, "settings.gradle.kts").writeText(
+		val nested = root.dir("nested-mod")
+		nested.writeLines(
+			"settings.gradle.kts",
 			"""
 			pluginManagement {
 				includeBuild("../parent/build-logic")
 			}
 			include(":sub-a")
-			""".trimIndent() + "\n"
+			"""
 		)
 		assertTrue(nested.isNestedBuild())
 	}
 
 	@Test
 	fun `availableTags honors custom tag format such as v-prefixed semver`() {
-		val reactor = File(root, "tags-reactor").apply { mkdirs() }
+		val reactor = root.dir("tags-reactor")
 		val mod = repo("alpha", reactor)
 		GitRepo(mod).run("tag", "v1.2.3")
 		GitRepo(mod).run("tag", "not-a-release")
-		val tags = ViewSupport.availableTags(reactor, modules = setOf("alpha"), tagFormat = "v{version}")
+		val tags = availableTags(reactor, modules = setOf("alpha"), tagFormat = "v{version}")
 		assertEquals(listOf("v1.2.3"), tags)
 	}
 
@@ -595,7 +575,7 @@ class ViewOperationsTest {
 	@Test
 	fun `clone includes private test participants under tests`() {
 		val (pv, _, _) = fixture()
-		val testsRepo = File(root, "reactor/text-tests").apply { mkdirs() }
+		val testsRepo = root.dir("reactor/text-tests")
 		File(testsRepo, "src/test/java").mkdirs()
 		File(testsRepo, "src/test/java/PrivateTest.java").writeText("public class PrivateTest {}\n")
 		testsRepo.gitInitAndCommit("tests", branch = "main")
@@ -642,7 +622,7 @@ class ViewOperationsTest {
 			"manifest"
 		)
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
-		val views = File(root, "views").apply { mkdirs() }
+		val views = root.dir("views")
 		val project = ProjectBuilder.builder().withProjectDir(parent).build()
 		val task = project.task<ViewFromTagTask>("viewFromTagRemote")
 		task.tag.set("text_jdk27.1.0.0"); task.slug.set("remote"); task.viewsRoot.set(views.path)
@@ -671,13 +651,13 @@ class ViewOperationsTest {
 			"manifest"
 		)
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
-		val views = File(root, "views").apply { mkdirs() }
+		val views = root.dir("views")
 		val project = ProjectBuilder.builder().withProjectDir(parent).build()
 		val task = project.task<ViewFromTagTask>("viewFromTagMissing")
 		task.tag.set("text_jdk27.1.0.0"); task.slug.set("missing"); task.viewsRoot.set(views.path)
 		assertThrows(GradleException::class.java) { task.createFromTag() }
 		assertFalse(File(views, "missing").exists())
-		assertFalse(GitRepo(parent).run("worktree", "list", "--porcelain").contains("parent-scaffold"))
+		assertFalse(GitRepo(parent).worktreeList().contains("parent-scaffold"))
 	}
 
 	@Test
@@ -735,12 +715,12 @@ class ViewOperationsTest {
 		GitRepo(base).commitFile("sync-upstream.txt", "upstream\n", "upstream")
 		File(clone, "modules/text/dirty-sync.txt").writeText("dirty\n")
 		val baseWorktree = File(clone, "modules/base")
-		val before = GitRepo(baseWorktree).run("rev-parse", "HEAD")
+		val before = GitRepo(baseWorktree).requireHeadSha()
 		val sync = pv.project.task<ViewSyncTask>("viewSyncDirty")
 		sync.view.set(clone.path); sync.viewsRoot.set(pv.views.path)
 		val error = assertThrows(GradleException::class.java) { sync.sync() }
 		assertTrue(error.message!!.contains("Dirty worktree"))
-		assertEquals(before, GitRepo(baseWorktree).run("rev-parse", "HEAD"))
+		assertEquals(before, GitRepo(baseWorktree).requireHeadSha())
 		assertFalse(File(baseWorktree, "sync-upstream.txt").exists())
 	}
 
@@ -812,9 +792,7 @@ class ViewOperationsTest {
 	fun `merge push updates local bare origin`() {
 		val (pv, _, text) = fixture()
 		val bare = File(root, "text.git")
-		GitRepo(root).run("clone", "--bare", text.path, bare.path)
-		GitRepo(text).run("remote", "add", "origin", bare.path)
-		GitRepo(text).run("push", "-q", "-u", "origin", "main")
+		GitRepo(text).setupBareOrigin(bare)
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("pushed.txt", "pushed\n", "push me")
 		val merge = pv.project.task<ViewMergeTask>("viewMergePush")
@@ -873,7 +851,7 @@ class ViewOperationsTest {
 		val (pv, _, text) = fixture()
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("verify-change.txt", "change\n", "verify change")
-		File(clone, "gradlew").apply { writeText("#!/bin/sh\nexit 1\n"); setExecutable(true) }
+		clone.writeFakeWrapper("#!/bin/sh\nexit 1\n")
 		val merge = pv.project.task<ViewMergeTask>("viewMergeVerifyFail")
 		merge.view.set(clone.path); merge.viewsRoot.set(pv.views.path); merge.keep.set(true); merge.verify.set(true)
 		assertThrows(GradleException::class.java) { merge.mergeView() }
@@ -885,15 +863,13 @@ class ViewOperationsTest {
 	fun `merge push rejects non-fast-forward without destroying clone`() {
 		val (pv, _, text) = fixture()
 		val bare = File(root, "text-nff.git")
-		GitRepo(root).run("clone", "--bare", text.path, bare.path)
-		GitRepo(text).run("remote", "add", "origin", bare.path)
-		GitRepo(text).run("push", "-q", "-u", "origin", "main")
+		GitRepo(text).setupBareOrigin(bare)
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("nff.txt", "clone\n", "clone nff")
 		val writer = File(root, "remote-writer")
 		GitRepo(root).run("clone", bare.path, writer.path)
 		GitRepo(writer).commitFile("remote-ahead.txt", "remote\n", "remote ahead")
-		GitRepo(writer).run("push", "-q", "origin", "main")
+		GitRepo(writer).pushOrigin()
 		val merge = pv.project.task<ViewMergeTask>("viewMergeNff")
 		merge.view.set(clone.path); merge.viewsRoot.set(pv.views.path); merge.keep.set(false); merge.push.set(true)
 		assertThrows(GradleException::class.java) { merge.mergeView() }
@@ -904,18 +880,14 @@ class ViewOperationsTest {
 	fun `sync fetch rebases from local bare origin`() {
 		val (pv, base, text) = fixture()
 		val bare = File(root, "text-fetch.git")
-		GitRepo(root).run("clone", "--bare", text.path, bare.path)
-		GitRepo(text).run("remote", "add", "origin", bare.path)
-		GitRepo(text).run("push", "-q", "-u", "origin", "main")
+		GitRepo(text).setupBareOrigin(bare)
 		val baseBare = File(root, "base-fetch.git")
-		GitRepo(base).run("remote", "add", "origin", baseBare.path)
-		GitRepo(root).run("clone", "--bare", base.path, baseBare.path)
-		GitRepo(base).run("push", "-q", "-u", "origin", "main")
+		GitRepo(base).setupBareOrigin(baseBare)
 		val clone = clone(pv)
 		val writer = File(root, "fetched-writer")
 		GitRepo(root).run("clone", bare.path, writer.path)
 		GitRepo(writer).commitFile("fetched.txt", "fetched\n", "fetched")
-		GitRepo(writer).run("push", "-q", "origin", "main")
+		GitRepo(writer).pushOrigin()
 		val sync = pv.project.task<ViewSyncTask>("viewSyncFetch")
 		sync.view.set(clone.path); sync.viewsRoot.set(pv.views.path); sync.fetch.set(true)
 		sync.sync()
@@ -943,7 +915,7 @@ class ViewOperationsTest {
 
 		val helper = repo("helper", root)
 		GitRepo(helper).commitFile("build.gradle.kts", "plugins { id(\"java\") }\ndependencies { implementation(project(\":text\")) }\n", "helper")
-		val helperSha = GitRepo(helper).run("rev-parse", "HEAD")
+		val helperSha = GitRepo(helper).requireHeadSha()
 
 		val benchmark = repo("benchmark", root)
 		GitRepo(benchmark).commitFile("build.gradle.kts", "plugins { id(\"java\") }\ndependencies { implementation(project(\":text\")); testImplementation(project(\":helper\")) }\n", "bench")
@@ -971,7 +943,7 @@ class ViewOperationsTest {
 		)
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
 
-		val views = File(root, "views").apply { mkdirs() }
+		val views = root.dir("views")
 		val project = ProjectBuilder.builder().withProjectDir(parent).build()
 		val task = project.task<ViewFromTagTask>("viewFromTagWithTests")
 		task.tag.set("text_jdk27.1.0.0"); task.slug.set("with-tests"); task.viewsRoot.set(views.path)

@@ -170,7 +170,7 @@ Base Module: com.example.base -> Consumer(s): com.example.csv
 
 ### Step 3: Launch the interactive browser viewer (`couplingUi`)
 
-Start the built-in loopback HTTP server (pure JDK `HttpServer` via @@LINK(CouplingUiTask.kt) - zero python or node required). The default port comes from `reactor.coupling.ui.port` in @@LINK(gradle/reactor.properties) (`8080`, or `0` to pick any free port) and can be overridden with `--port` or `-Preactor.coupling.ui.port=...`:
+Start the built-in loopback HTTP server (pure JDK `HttpServer` via @@LINK(CouplingReportTask.kt, CouplingUiTask) - zero python or node required). The default port comes from `reactor.coupling.ui.port` in @@LINK(gradle/reactor.properties) (`8080`, or `0` to pick any free port) and can be overridden with `--port` or `-Preactor.coupling.ui.port=...`:
 
 ```bash
 ./gradlew couplingUi --port=8080

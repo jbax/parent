@@ -30,10 +30,9 @@ class ReactorProfilesTest {
 	@Test
 	fun `inline comments and unknown profile fields are handled strictly`() {
 		assertEquals("test --tests *, test", stripInlineComment("test --tests *, test # comma chooses mode"))
-		val root = File(tempDir, "profiles-parse").apply { mkdirs() }
-		File(root, "gradle/profiles.properties").apply {
-			parentFile.mkdirs()
-			writeText(
+		val root = tempDir.dir("profiles-parse")
+		root.writeFile(
+			"gradle/profiles.properties",
 				"""
 				quickcheck.run=compile
 				quickcheck.choose=test --tests *, test # inline comment
@@ -41,8 +40,7 @@ class ReactorProfilesTest {
 				quickcheck.timeout=15s
 				quickcheck.reactor.test.reports=false
 				""".trimIndent() + "\n"
-			)
-		}
+		)
 		val loaded = loadReactorProfiles(root, emptyMap(), mapOf("quickcheck.timeout" to "25s"))
 		val qc = loaded["quickcheck"] ?: fail("Expected quickcheck profile")
 		assertEquals(listOf("compileJava", "compileTestJava"), qc.expandedRunTasks())
@@ -55,26 +53,10 @@ class ReactorProfilesTest {
 	}
 
 	private fun createSampleReactor(name: String, includeSlowTest: Boolean = false): File {
-		val root = File(tempDir, name).apply { mkdirs() }
-		File(root, "gradle/libs.versions.toml").apply {
-			parentFile.mkdirs()
-			writeText(
-				"""
-				[versions]
-				java = "27"
-				pmd = "7.26.0"
-				spotbugs = "4.9.8"
-				jacoco = "0.8.16"
-				junit = "5.11.4"
-
-				[libraries]
-				junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
-				junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version = "1.11.4" }
-				""".trimIndent() + "\n"
-			)
-		}
-		File(root, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		File(root, "gradle/reactor.properties").writeText(
+		val root = tempDir.dir(name)
+		root.writeMinimalVersionCatalog()
+		root.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.name=profile-lab
 			reactor.group=org.example
@@ -85,9 +67,10 @@ class ReactorProfilesTest {
 			reactor.test.reports=true
 			reactor.cpd.min-tokens=15
 			reactor.profiles.file=gradle/profiles.properties
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(root, "gradle/profiles.properties").writeText(
+		root.writeLines(
+			"gradle/profiles.properties",
 			"""
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test # comma selects filtered or all
@@ -96,9 +79,10 @@ class ReactorProfilesTest {
 
 			deployall.run=clean compile test render-docs javadoc build
 			deployall.timeout=10m
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(root, "settings.gradle.kts").writeText(
+		root.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "profile-lab"
 			plugins { id("org.jbax.reactor-view") }
@@ -108,15 +92,14 @@ class ReactorProfilesTest {
 					create("release") { from(files("gradle/release.versions.toml")) }
 				}
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(root, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
 
-		val appDir = File(root, "modules/app").apply { mkdirs() }
+		val appDir = root.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
-		File(appDir, "src/main/java/org/example/app/Greeter.java").apply {
-			parentFile.mkdirs()
-			writeText(
+		appDir.writeFile(
+			"src/main/java/org/example/app/Greeter.java",
 				"""
 				package org.example.app;
 				/// Simple greeter.
@@ -125,10 +108,10 @@ class ReactorProfilesTest {
 					public static String hello(String name) { return "hi " + name; }
 				}
 				""".trimIndent() + "\n"
-			)
-		}
-		val testSrc = File(appDir, "src/test/java/org/example/app").apply { mkdirs() }
-		File(testSrc, "AlphaTest.java").writeText(
+		)
+		val testSrc = appDir.dir("src/test/java/org/example/app")
+		testSrc.writeLines(
+			"AlphaTest.java",
 			"""
 			package org.example.app;
 			import org.junit.jupiter.api.*;
@@ -136,9 +119,10 @@ class ReactorProfilesTest {
 			class AlphaTest {
 				@Test void alphaOne() { assertEquals("hi a", Greeter.hello("a")); }
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(testSrc, "AlphaExtraTest.java").writeText(
+		testSrc.writeLines(
+			"AlphaExtraTest.java",
 			"""
 			package org.example.app;
 			import org.junit.jupiter.api.*;
@@ -146,9 +130,10 @@ class ReactorProfilesTest {
 			class AlphaExtraTest {
 				@Test void alphaExtra() { assertEquals("hi ae", Greeter.hello("ae")); }
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(testSrc, "BetaTest.java").writeText(
+		testSrc.writeLines(
+			"BetaTest.java",
 			"""
 			package org.example.app;
 			import org.junit.jupiter.api.*;
@@ -156,18 +141,19 @@ class ReactorProfilesTest {
 			class BetaTest {
 				@Test void betaOne() { assertEquals("hi b", Greeter.hello("b")); }
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		if (includeSlowTest) {
-			File(testSrc, "SlowTest.java").writeText(
-				"""
+			testSrc.writeLines(
+			"SlowTest.java",
+			"""
 				package org.example.app;
 				import org.junit.jupiter.api.*;
 				class SlowTest {
 					@Test void sleeps() throws Exception { Thread.sleep(6000); }
 				}
-				""".trimIndent() + "\n"
-			)
+				"""
+		)
 		}
 		return root
 	}
@@ -182,12 +168,12 @@ class ReactorProfilesTest {
 	fun `jacoco is disabled by default and enabled only when explicitly requested`() {
 		val root = createSampleReactor("jacoco-optin")
 		val plain = runGradle(root, ":app:test", "-Preactor.test.reports=false").build()
-		assertEquals(TaskOutcome.SUCCESS, plain.task(":app:test")?.outcome)
+		plain.assertSucceeded(":app:test")
 		assertFalse(File(root, "modules/app/build/jacoco/test.exec").exists(), "JaCoCo must NOT run on plain :test")
 		assertFalse(File(root, "modules/app/build/reports/tests/test/index.html").exists(), "HTML test reports must respect -Preactor.test.reports=false")
 
 		val withCov = runGradle(root, ":app:test", "--rerun", ":app:jacocoTestReport").build()
-		assertEquals(TaskOutcome.SUCCESS, withCov.task(":app:jacocoTestReport")?.outcome)
+		withCov.assertSucceeded(":app:jacocoTestReport")
 		assertTrue(File(root, "modules/app/build/jacoco/test.exec").exists(), "JaCoCo must run when :jacocoTestReport is explicitly requested")
 		assertTrue(File(root, "modules/app/build/reports/tests/test/index.html").exists(), "HTML test reports default to true")
 	}
@@ -206,7 +192,7 @@ class ReactorProfilesTest {
 		assertTrue(commaOnly.output.contains("empty pattern found"), commaOnly.output)
 
 		val twoTests = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest, BetaTest", "--warning-mode=all").build()
-		assertEquals(TaskOutcome.SUCCESS, twoTests.task(":app:quickcheck")?.outcome)
+		twoTests.assertSucceeded(":app:quickcheck")
 		assertFalse(twoTests.output.contains("Task.project"), twoTests.output)
 		assertFalse(twoTests.output.contains("at execution time has been deprecated"), twoTests.output)
 		assertTrue(twoTests.output.contains("Profile 'quickcheck' completed on :app"), twoTests.output)
@@ -216,13 +202,13 @@ class ReactorProfilesTest {
 		assertFalse(File(resultsDir, "TEST-org.example.app.AlphaExtraTest.xml").exists())
 
 		val globTests = runGradle(root, ":app:cleanTest", ":app:quickcheck", "--tests", "Alpha*").build()
-		assertEquals(TaskOutcome.SUCCESS, globTests.task(":app:quickcheck")?.outcome)
+		globTests.assertSucceeded(":app:quickcheck")
 		assertTrue(File(resultsDir, "TEST-org.example.app.AlphaTest.xml").isFile)
 		assertTrue(File(resultsDir, "TEST-org.example.app.AlphaExtraTest.xml").isFile)
 		assertFalse(File(resultsDir, "TEST-org.example.app.BetaTest.xml").exists())
 
 		val allTests = runGradle(root, ":app:cleanTest", ":app:quickcheck", "--tests", "*").build()
-		assertEquals(TaskOutcome.SUCCESS, allTests.task(":app:quickcheck")?.outcome)
+		allTests.assertSucceeded(":app:quickcheck")
 		assertTrue(File(resultsDir, "TEST-org.example.app.AlphaTest.xml").isFile)
 		assertTrue(File(resultsDir, "TEST-org.example.app.AlphaExtraTest.xml").isFile)
 		assertTrue(File(resultsDir, "TEST-org.example.app.BetaTest.xml").isFile)
@@ -251,7 +237,7 @@ class ReactorProfilesTest {
 	fun `deployall profile runs clean compile test render-docs javadoc build in order`() {
 		val root = createSampleReactor("deployall-test")
 		val res = runGradle(root, ":app:deployall").build()
-		assertEquals(TaskOutcome.SUCCESS, res.task(":app:deployall")?.outcome)
+		res.assertSucceeded(":app:deployall")
 		assertNotNull(res.task(":app:clean"))
 		assertNotNull(res.task(":app:compileJava"))
 		assertNotNull(res.task(":app:test"))
@@ -263,9 +249,10 @@ class ReactorProfilesTest {
 	@Test
 	fun `custom reactor extension scripts compose cleanly with profiles`() {
 		val root = createSampleReactor("profiles-with-extensions")
-		val extDir = File(root, "custom-ext").apply { mkdirs() }
-		val extModulesDir = File(extDir, "modules").apply { mkdirs() }
-		File(extDir, "doc-gate.gradle.kts").writeText(
+		val extDir = root.dir("custom-ext")
+		val extModulesDir = extDir.dir("modules")
+		extDir.writeLines(
+			"doc-gate.gradle.kts",
 			"""
 			tasks.register("custom-doc-review") {
 				doLast { println("CUSTOM_DOC_REVIEW_OK:" + project.name) }
@@ -273,9 +260,10 @@ class ReactorProfilesTest {
 			tasks.matching { it.name == "render-docs" }.configureEach {
 				dependsOn("custom-doc-review")
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(extModulesDir, "test-hook.gradle.kts").writeText(
+		extModulesDir.writeLines(
+			"test-hook.gradle.kts",
 			"""
 			import org.gradle.api.tasks.testing.*
 			val prep = tasks.register("custom-prep") {
@@ -290,7 +278,7 @@ class ReactorProfilesTest {
 				mustRunAfter(prep)
 				doFirst { println("CUSTOM_TEST_HOOK_OK:" + project.name) }
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(root, "gradle/profiles.properties").appendText(
 			"""
@@ -301,7 +289,7 @@ class ReactorProfilesTest {
 		)
 
 		val extRun = runGradle(root, ":app:extcheck", "-Preactor.extensions.dir=${extDir.absolutePath}").build()
-		assertEquals(TaskOutcome.SUCCESS, extRun.task(":app:extcheck")?.outcome)
+		extRun.assertSucceeded(":app:extcheck")
 		assertTrue(extRun.output.contains("CUSTOM_DOC_REVIEW_OK:app"), extRun.output)
 		assertTrue(extRun.output.contains("LATE_CUSTOM_TASK_OK:app"), extRun.output)
 
@@ -309,37 +297,22 @@ class ReactorProfilesTest {
 			root, ":app:custom-prep", ":app:quickcheck", "--tests", "AlphaTest",
 			"-Preactor.extensions.dir=${extDir.absolutePath}"
 		).build()
-		assertEquals(TaskOutcome.SUCCESS, qcWithHook.task(":app:quickcheck")?.outcome)
+		qcWithHook.assertSucceeded(":app:quickcheck")
 		assertTrue(qcWithHook.output.contains("CUSTOM_PREP_OK:app"), qcWithHook.output)
 		assertTrue(qcWithHook.output.contains("CUSTOM_TEST_HOOK_OK:app"), qcWithHook.output)
 		assertTrue(qcWithHook.output.indexOf("CUSTOM_PREP_OK:app") < qcWithHook.output.indexOf("CUSTOM_TEST_HOOK_OK:app"))
 
 		val deployWithExt = runGradle(root, ":app:deployall", "-Preactor.extensions.dir=${extDir.absolutePath}").build()
-		assertEquals(TaskOutcome.SUCCESS, deployWithExt.task(":app:deployall")?.outcome)
+		deployWithExt.assertSucceeded(":app:deployall")
 		assertTrue(deployWithExt.output.contains("CUSTOM_DOC_REVIEW_OK:app"), deployWithExt.output)
 	}
 
 	@Test
 	fun `quickcheck profile also works end-to-end with TestNG suite`() {
-		val root = File(tempDir, "testng-profile").apply { mkdirs() }
-		File(root, "gradle/libs.versions.toml").apply {
-			parentFile.mkdirs()
-			writeText(
-				"""
-				[versions]
-				java = "27"
-				pmd = "7.26.0"
-				spotbugs = "4.9.8"
-				jacoco = "0.8.16"
-				testng = "7.10.2"
-
-				[libraries]
-				testng = { module = "org.testng:testng", version.ref = "testng" }
-				""".trimIndent() + "\n"
-			)
-		}
-		File(root, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		File(root, "gradle/reactor.properties").writeText(
+		val root = tempDir.dir("testng-profile")
+		root.writeMinimalVersionCatalog(framework = "testng")
+		root.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.name=testng-lab
 			reactor.group=org.example
@@ -350,17 +323,19 @@ class ReactorProfilesTest {
 			reactor.test.timeout=5m
 			reactor.test.reports=true
 			reactor.profiles.file=gradle/profiles.properties
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(root, "gradle/profiles.properties").writeText(
+		root.writeLines(
+			"gradle/profiles.properties",
 			"""
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test
 			quickcheck.reject=javadoc, jar, jacoco*, --rerun-tasks
 			quickcheck.timeout=30s
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(root, "settings.gradle.kts").writeText(
+		root.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "testng-lab"
 			plugins { id("org.jbax.reactor-view") }
@@ -370,48 +345,48 @@ class ReactorProfilesTest {
 					create("release") { from(files("gradle/release.versions.toml")) }
 				}
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(root, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
-		val appDir = File(root, "modules/app").apply { mkdirs() }
+		val appDir = root.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
-		File(appDir, "src/test/resources/testng.xml").apply {
-			parentFile.mkdirs()
-			writeText(
+		appDir.writeFile(
+			"src/test/resources/testng.xml",
 				"""
 				<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
 				<suite name="AppSuite">
 					<test name="All"><packages><package name="org.example.app.*"/></packages></test>
 				</suite>
 				""".trimIndent() + "\n"
-			)
-		}
-		val testSrc = File(appDir, "src/test/java/org/example/app").apply { mkdirs() }
-		File(testSrc, "OneTest.java").writeText(
+		)
+		val testSrc = appDir.dir("src/test/java/org/example/app")
+		testSrc.writeLines(
+			"OneTest.java",
 			"""
 			package org.example.app;
 			import org.testng.annotations.*;
 			import static org.testng.Assert.*;
 			public class OneTest { @Test public void t1() { assertEquals(2, 1 + 1); } }
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(testSrc, "TwoTest.java").writeText(
+		testSrc.writeLines(
+			"TwoTest.java",
 			"""
 			package org.example.app;
 			import org.testng.annotations.*;
 			import static org.testng.Assert.*;
 			public class TwoTest { @Test public void t2() { assertEquals(4, 2 + 2); } }
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		val oneOnly = runGradle(root, ":app:quickcheck", "--tests", "OneTest").build()
-		assertEquals(TaskOutcome.SUCCESS, oneOnly.task(":app:quickcheck")?.outcome)
+		oneOnly.assertSucceeded(":app:quickcheck")
 		val xmlDir = File(appDir, "build/test-results/test")
 		assertTrue(File(xmlDir, "TEST-org.example.app.OneTest.xml").isFile)
 		assertFalse(File(xmlDir, "TEST-org.example.app.TwoTest.xml").exists())
 
 		val allNg = runGradle(root, ":app:cleanTest", ":app:quickcheck", "--tests", "*").build()
-		assertEquals(TaskOutcome.SUCCESS, allNg.task(":app:quickcheck")?.outcome)
+		allNg.assertSucceeded(":app:quickcheck")
 		assertTrue(File(xmlDir, "TEST-org.example.app.OneTest.xml").isFile)
 		assertTrue(File(xmlDir, "TEST-org.example.app.TwoTest.xml").isFile)
 		assertFalse(File(appDir, "build/jacoco/test.exec").exists())
@@ -420,12 +395,9 @@ class ReactorProfilesTest {
 	@Test
 	fun `quickcheck allows upstream JPMS dependency jars while still rejecting direct packaging tasks`() {
 		val root = createSampleReactor("jpms-quickcheck")
-		val coreDir = File(root, "modules/core").apply { mkdirs() }
+		val coreDir = root.dir("modules/core")
 		File(coreDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
-		File(coreDir, "src/main/java/module-info.java").apply {
-			parentFile.mkdirs()
-			writeText("module org.example.core { exports org.example.core; }\n")
-		}
+		coreDir.writeFile("src/main/java/module-info.java", "module org.example.core { exports org.example.core; }\n")
 		File(coreDir, "src/main/java/org/example/core/Msg.java").apply {
 			parentFile.mkdirs()
 			writeText("package org.example.core;\npublic final class Msg { public static String prefix() { return \"hi \"; } }\n")
@@ -433,7 +405,8 @@ class ReactorProfilesTest {
 		val appDir = File(root, "modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\ndependencies { api(project(\":core\")) }\n")
 		File(appDir, "src/main/java/module-info.java").writeText("module org.example.app { requires org.example.core; exports org.example.app; }\n")
-		File(appDir, "src/main/java/org/example/app/Greeter.java").writeText(
+		appDir.writeLines(
+			"src/main/java/org/example/app/Greeter.java",
 			"""
 			package org.example.app;
 			import org.example.core.*;
@@ -442,7 +415,7 @@ class ReactorProfilesTest {
 				/// Returns a greeting.
 				public static String hello(String name) { return Msg.prefix() + name; }
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		// Even when a profile explicitly rejects `jar` and packaging tasks, JPMS upstream `:core:jar` must succeed.
@@ -450,8 +423,8 @@ class ReactorProfilesTest {
 			root, ":app:quickcheck", "--tests", "AlphaTest",
 			"-Pquickcheck.reject=javadoc, jar, sourcesJar, javadocJar, shadowJar, assemble, --rerun-tasks"
 		).build()
-		assertEquals(TaskOutcome.SUCCESS, ok.task(":app:quickcheck")?.outcome)
-		assertEquals(TaskOutcome.SUCCESS, ok.task(":core:jar")?.outcome)
+		ok.assertSucceeded(":app:quickcheck")
+		ok.assertSucceeded(":core:jar")
 
 		// Direct packaging tasks on target projects are still rejected before running.
 		val rejectDirectJar = runGradle(
@@ -481,7 +454,7 @@ class ReactorProfilesTest {
 			strictloop.reactor.test.timeout=60s
 			""".trimIndent() + "\n"
 		)
-		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=strictloop\nreactor.profile.lock=true\n")
+		root.viewPropsFile.writeText("reactor.profile=strictloop\nreactor.profile.lock=true\n")
 
 		// 1. Bare `./gradlew` rejected immediately.
 		val bare = runGradle(root).buildAndFail()
@@ -504,28 +477,26 @@ class ReactorProfilesTest {
 
 		// 4. Direct compileJava still works under the default profile, and shorthand `:app:strictloop --tests AlphaTest` succeeds.
 		val compileOnly = runGradle(root, ":app:compileJava").build()
-		assertEquals(TaskOutcome.SUCCESS, compileOnly.task(":app:compileJava")?.outcome)
+		compileOnly.assertSucceeded(":app:compileJava")
 
 		val ok = runGradle(root, ":app:strictloop", "--tests", "AlphaTest").build()
-		assertEquals(TaskOutcome.SUCCESS, ok.task(":app:strictloop")?.outcome)
-		assertEquals(TaskOutcome.SUCCESS, ok.task(":app:test")?.outcome)
+		ok.assertSucceeded(":app:strictloop")
+		ok.assertSucceeded(":app:test")
 	}
 
 	@Test
 	fun `profile lock parsing, validation, view selection, and CLI override guard work strictly`() {
-		val root = File(tempDir, "profile-lock-unit").apply { mkdirs() }
-		File(root, "gradle/profiles.properties").apply {
-			parentFile.mkdirs()
-			writeText(
-				"""
-				quickcheck.run=compile
-				quickcheck.timeout=30s
-				strict.run=compile
-				strict.timeout=15s
-				strict.lock=true
-				""".trimIndent() + "\n"
-			)
-		}
+		val root = tempDir.dir("profile-lock-unit")
+		root.writeFile(
+			"gradle/profiles.properties",
+			"""
+			quickcheck.run=compile
+			quickcheck.timeout=30s
+			strict.run=compile
+			strict.timeout=15s
+			strict.lock=true
+			""".trimIndent() + "\n"
+		)
 
 		validateProfileName(root, emptyMap(), "quickcheck")
 		validateProfileName(root, emptyMap(), "strict")
@@ -603,17 +574,17 @@ class ReactorProfilesTest {
 		assertTrue(swapProfilesOnDirect.output.contains(PROFILE_LOCKED_PREFIX), swapProfilesOnDirect.output)
 
 		// 2. Misconfigured reactor.profile.lock=true without reactor.profile fails loudly.
-		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile.lock=true\n")
+		root.viewPropsFile.writeText("reactor.profile.lock=true\n")
 		val missingProfile = runGradle(root, ":app:compileJava").buildAndFail()
 		assertTrue(missingProfile.output.contains("requires reactor.profile to be set"), missingProfile.output)
 
 		// 3. Invalid boolean for reactor.profile.lock fails loudly.
-		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=quickcheck\nreactor.profile.lock=yes\n")
+		root.viewPropsFile.writeText("reactor.profile=quickcheck\nreactor.profile.lock=yes\n")
 		val badBool = runGradle(root, ":app:compileJava").buildAndFail()
 		assertTrue(badBool.output.contains("Invalid boolean"), badBool.output)
 
 		// 4. Locking an otherwise-unlocked profile (quickcheck) via reactor.profile.lock=true closes all CLI bypasses.
-		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=quickcheck\nreactor.profile.lock=true\n")
+		root.viewPropsFile.writeText("reactor.profile=quickcheck\nreactor.profile.lock=true\n")
 		listOf(
 			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Pquickcheck.timeout=10m"),
 			arrayOf(":app:quickcheck", "--tests", "AlphaTest", "-Pquickcheck.reject="),
@@ -628,10 +599,10 @@ class ReactorProfilesTest {
 			assertTrue(res.output.contains(PROFILE_LOCKED_PREFIX), "Expected PROFILE_LOCKED for ${args.joinToString(" ")}:\n${res.output}")
 		}
 		val unlockedProfileRun = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest").build()
-		assertEquals(TaskOutcome.SUCCESS, unlockedProfileRun.task(":app:quickcheck")?.outcome)
+		unlockedProfileRun.assertSucceeded(":app:quickcheck")
 
 		// 5. Filtered-only locked profile hints `<pattern>` (not `<pattern|*>`) when rejecting direct :test.
-		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=filteredonly\n")
+		root.viewPropsFile.writeText("reactor.profile=filteredonly\n")
 		val directOnFiltered = runGradle(root, ":app:test").buildAndFail()
 		assertTrue(directOnFiltered.output.contains(PROFILE_LOCKED_PREFIX), directOnFiltered.output)
 		assertTrue(directOnFiltered.output.contains("--tests <pattern>"), directOnFiltered.output)
@@ -645,9 +616,9 @@ class ReactorProfilesTest {
 		assertFalse(isIdeSyncInvocation(listOf(":app:test"), mapOf("idea.sync.active" to "true")) { null })
 		assertFalse(isIdeSyncInvocation(listOf(":app:build"), mapOf("idea.sync.active" to "true")) { null })
 
-		File(root, ReactorConfig.FILE_VIEW_PROPS).writeText("reactor.profile=quickcheck\nreactor.profile.lock=true\n")
+		root.viewPropsFile.writeText("reactor.profile=quickcheck\nreactor.profile.lock=true\n")
 		val ideSyncOk = runGradle(root, "-Didea.sync.active=true").build()
-		assertEquals(TaskOutcome.SUCCESS, ideSyncOk.task(":help")?.outcome)
+		ideSyncOk.assertSucceeded(":help")
 
 		val spoofedTest = runGradle(root, ":app:test", "-Didea.sync.active=true").buildAndFail()
 		assertTrue(spoofedTest.output.contains(PROFILE_LOCKED_PREFIX), spoofedTest.output)
@@ -661,35 +632,34 @@ class ReactorProfilesTest {
 
 	@Test
 	fun `createView and viewClone validate, persist, inherit, and unlock default view profiles`() {
-		val parent = File(tempDir, "view-profile-parent").apply { mkdirs() }
+		val parent = tempDir.dir("view-profile-parent")
 		File(parent, "settings.gradle.kts").writeText("rootProject.name = \"view-profile-lab\"\n")
 		File(parent, "build.gradle.kts").writeText("// parent\n")
-		File(parent, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		parent.writeFakeWrapper()
 		File(parent, "gradle.properties").writeText("")
 		File(parent, "build-logic").mkdirs()
-		File(parent, "gradle/reactor.properties").apply {
-			parentFile.mkdirs()
-			writeText(
+		parent.writeFile(
+			"gradle/reactor.properties",
 				"""
 				reactor.name=view-profile-lab
 				reactor.modules.dir=modules
 				reactor.ignored.dirs=parent,gradle,build,.gradle,.git
 				reactor.profiles.file=gradle/profiles.properties
 				""".trimIndent() + "\n"
-			)
-		}
-		File(parent, "gradle/profiles.properties").writeText(
+		)
+		parent.writeLines(
+			"gradle/profiles.properties",
 			"""
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test
 			quickcheck.timeout=30s
 			deployall.run=clean compile test
-			""".trimIndent() + "\n"
+			"""
 		)
-		val appDir = File(parent, "modules/app").apply { mkdirs() }
+		val appDir = parent.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"java\") }\n")
 		appDir.gitInitAndCommit("init app", branch = "main")
-		val viewsDir = File(tempDir, "views").apply { mkdirs() }
+		val viewsDir = tempDir.dir("views")
 
 		fun newCreateView(name: String): CreateViewTask {
 			val proj = ProjectBuilder.builder().withProjectDir(parent).build()
@@ -783,7 +753,7 @@ class ReactorProfilesTest {
 		assertEquals(listOf("--offline", "--rerun"), profileWithFlags.requiredFlags())
 		assertEquals(listOf("compileJava"), profileWithFlags.requiredTaskPatterns())
 
-		val realGradle = ProjectBuilder.builder().withProjectDir(File(tempDir, "daemon-probe").apply { mkdirs() }).build().gradle
+		val realGradle = ProjectBuilder.builder().withProjectDir(tempDir.dir("daemon-probe")).build().gradle
 		assertFalse(isSingleUseDaemon(realGradle) { null })
 		assertTrue(isSingleUseDaemon(realGradle) { if (it == "org.gradle.daemon") "false" else null })
 		assertFalse(isCliFlagActive(realGradle, "--offline") { null })
@@ -827,7 +797,8 @@ class ReactorProfilesTest {
 
 		// 2. Profile-level flag reject & require (global Gradle flags + arbitrary task options) and locked default profile.
 		val root = createSampleReactor("default-profile-guard")
-		File(root, "gradle/profiles.properties").writeText(
+		root.writeLines(
+			"gradle/profiles.properties",
 			"""
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test
@@ -842,7 +813,7 @@ class ReactorProfilesTest {
 
 			deployall.run=clean compile test render-docs javadoc build
 			deployall.timeout=10m
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		// Arbitrary required task option (--task), required task (compileJava), and rejected global flag (--info) via guard mode.
@@ -853,17 +824,18 @@ class ReactorProfilesTest {
 		assertTrue(strictRejectInfo.output.contains("Profile 'stricthelp' rejects '--info'"), strictRejectInfo.output)
 
 		val strictOk = runGradle(root, "-Preactor.profile=stricthelp", ":app:help", "--task", "help", "--offline").build()
-		assertEquals(TaskOutcome.SUCCESS, strictOk.task(":app:help")?.outcome)
+		strictOk.assertSucceeded(":app:help")
 
 		val strictMissingTask = runGradle(root, "-Preactor.profile=needcompile", ":app:help").buildAndFail()
 		assertTrue(strictMissingTask.output.contains("Profile 'needcompile' requires a task matching 'compileJava'"), strictMissingTask.output)
 
 		// Now enable locked default profile in profiles.local.properties (zero extra reactor.* keys).
-		File(root, "gradle/profiles.local.properties").writeText(
+		root.writeLines(
+			"gradle/profiles.local.properties",
 			"""
 			default.reject=clean, build, check, assemble, --rerun-tasks, --no-daemon
 			default.lock=true
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		val missingOffline = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest").buildAndFail()
@@ -871,7 +843,7 @@ class ReactorProfilesTest {
 		assertNull(missingOffline.task(":app:compileJava"))
 
 		val withOfflineOk = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "--offline").build()
-		assertEquals(TaskOutcome.SUCCESS, withOfflineOk.task(":app:quickcheck")?.outcome)
+		withOfflineOk.assertSucceeded(":app:quickcheck")
 
 		val profileNoDaemon = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "--offline", "-Dorg.gradle.daemon=false").buildAndFail()
 		assertTrue(profileNoDaemon.output.contains("Profile 'quickcheck' rejects '--no-daemon'"), profileNoDaemon.output)
@@ -916,13 +888,13 @@ class ReactorProfilesTest {
 
 		// 4. Allowed unprofiled tasks, bare ./gradlew (guard-only default has no run/choose), and IDE sync still work.
 		val cleanTestOk = runGradle(root, ":app:cleanTest", ":app:test", "--tests", "AlphaTest").build()
-		assertEquals(TaskOutcome.SUCCESS, cleanTestOk.task(":app:test")?.outcome)
+		cleanTestOk.assertSucceeded(":app:test")
 
 		val bareHelpOk = runGradle(root).build()
-		assertEquals(TaskOutcome.SUCCESS, bareHelpOk.task(":help")?.outcome)
+		bareHelpOk.assertSucceeded(":help")
 
 		val ideSyncOk = runGradle(root, "-Didea.sync.active=true").build()
-		assertEquals(TaskOutcome.SUCCESS, ideSyncOk.task(":help")?.outcome)
+		ideSyncOk.assertSucceeded(":help")
 
 		// Guard-only default profile does not register a no-op ':app:default' task.
 		val noDefaultTask = runGradle(root, ":app:default").buildAndFail()
@@ -930,10 +902,10 @@ class ReactorProfilesTest {
 
 		// 5. Explicit profiles take precedence over default for both tasks and CLI flags.
 		val deployOk = runGradle(root, ":app:deployall").build()
-		assertEquals(TaskOutcome.SUCCESS, deployOk.task(":app:deployall")?.outcome)
+		deployOk.assertSucceeded(":app:deployall")
 
 		val deployNoDaemonOk = runGradle(root, ":app:deployall", "-Dorg.gradle.daemon=false").build()
-		assertEquals(TaskOutcome.SUCCESS, deployNoDaemonOk.task(":app:deployall")?.outcome)
+		deployNoDaemonOk.assertSucceeded(":app:deployall")
 
 		// 6. Pinned view profile still overrides default and blocks other profile tasks.
 		File(root, "gradle.view.properties").writeText("reactor.profile=quickcheck\nreactor.profile.lock=true\n")

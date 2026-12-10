@@ -11,23 +11,25 @@ class ReactorExtensionsTest {
 	@TempDir lateinit var root: File
 
 	private fun setupWorkspace(extraReactorProps: String = ""): Pair<File, File> {
-		val parent = File(root, "parent").apply { mkdirs() }
-		val modA = File(root, "mod-a").apply { mkdirs() }
+		val parent = root.dir("parent")
+		val modA = root.dir("mod-a")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/libs.versions.toml").writeText(
 			"[versions]\njava = \"27\"\npmd = \"7.26.0\"\nspotbugs = \"4.9.8\"\njacoco = \"0.8.14\"\n"
 		)
 		File(parent, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		File(parent, "gradle/reactor.properties").writeText(
+		parent.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.name=ext-test
 			reactor.base.package=com.example
 			reactor.group=org.example
 			reactor.test.framework=none
 			$extraReactorProps
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(parent, "settings.gradle.kts").writeText(
+		parent.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "ext-test"
 			plugins { id("org.jbax.reactor-view") }
@@ -36,7 +38,7 @@ class ReactorExtensionsTest {
 					create("release") { from(files("gradle/release.versions.toml")) }
 				}
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(parent, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
 		File(modA, "settings.gradle.kts").writeText("rootProject.name = \"mod-a\"\n")
@@ -48,12 +50,13 @@ class ReactorExtensionsTest {
 
 	@Test
 	fun `top-level, root, and module extension scripts apply to their exact scopes and hook before render-docs`() {
-		val extA = File(root, "ext-a").apply { mkdirs() }
-		val extB = File(root, "ext-b").apply { mkdirs() }
+		val extA = root.dir("ext-a")
+		val extB = root.dir("ext-b")
 		File(extA, "root").mkdirs()
 		File(extA, "modules").mkdirs()
 
-		File(extA, "shared-check.gradle.kts").writeText(
+		extA.writeLines(
+			"shared-check.gradle.kts",
 			"""
 			val marker = project.name
 			val markerDir = project.projectDir
@@ -68,7 +71,7 @@ class ReactorExtensionsTest {
 			tasks.matching { it.name == "render-docs" }.configureEach {
 				dependsOn("documentation-review")
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(extA, "root/root-only.gradle.kts").writeText(
 			"tasks.register(\"rootOnlyExt\") { doLast { println(\"ROOT_ONLY\") } }\n"
@@ -126,10 +129,10 @@ class ReactorExtensionsTest {
 
 	@Test
 	fun `createView persists resolved canonical reactor extensions dir into gradle view properties`() {
-		val extDir = File(root, "custom-ext").apply { mkdirs() }
+		val extDir = root.dir("custom-ext")
 		File(extDir, "ping.gradle.kts").writeText("tasks.register(\"extPing\") { doLast { println(\"PING_OK\") } }\n")
 		val (parent, modA) = setupWorkspace("reactor.extensions.dir=../custom-ext")
-		File(parent, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		parent.writeFakeWrapper()
 		File(parent, "gradlew.bat").writeText("@echo off\n")
 		File(parent, "gradle.properties").writeText("org.gradle.jvmargs=-Xmx2g\n")
 		File(parent, "build-logic").mkdirs()
@@ -142,7 +145,7 @@ class ReactorExtensionsTest {
 		assertTrue(createRes.output.contains("View ready for module: mod-a"), createRes.output)
 
 		val viewDir = File(viewsRoot, "mod-a")
-		val viewProps = readPropertiesFile(File(viewDir, ReactorConfig.FILE_VIEW_PROPS))
+		val viewProps = readPropertiesFile(viewDir.viewPropsFile)
 		assertEquals(extDir.canonicalPath, viewProps[ReactorConfig.KEY_EXTENSIONS_DIR])
 	}
 }

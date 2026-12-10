@@ -20,7 +20,8 @@ class PrepareReleaseTaskTest {
 		extraBuild: String = "",
 		withDocs: Boolean = true
 	): GitRepo {
-		File(projectDir, "settings.gradle.kts").writeText(
+		projectDir.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "sample-lib"
 			dependencyResolutionManagement {
@@ -32,9 +33,10 @@ class PrepareReleaseTaskTest {
 					}
 				}
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(projectDir, "build.gradle.kts").writeText(
+		projectDir.writeLines(
+			"build.gradle.kts",
 			"""
 			plugins {
 				id("org.jbax.java-conventions")
@@ -43,10 +45,11 @@ class PrepareReleaseTaskTest {
 			}
 			extra["isOss"] = true
 			$extraBuild
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/reactor.properties").writeText(
+		projectDir.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.group=org.example
 			reactor.test.framework=none
@@ -55,7 +58,7 @@ class PrepareReleaseTaskTest {
 			reactor.release.tag.format=v{version}
 			reactor.release.prepare.tasks=render-docs,javadoc
 			$extraProps
-			""".trimIndent() + "\n"
+			"""
 		)
 		val src = File(projectDir, "src/main/java/org/example/Greeter.java").apply { parentFile.mkdirs() }
 		src.writeText(

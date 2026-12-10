@@ -1,102 +1,101 @@
-# Shared baseline profile copied to gradle/reactor.common.properties.
-# Pair with templates/reactor.properties.public or templates/reactor.properties.private
-# copied to gradle/reactor.properties.
+# Shared defaults copied to gradle/reactor.common.properties.
+# Pair with reactor.properties.public or reactor.properties.private as gradle/reactor.properties.
 
-# Default Java/JPMS package prefix for scaffolding, shaded relocations, and coupling labels (module "csv" gets "com.example.csv").
+# Base Java package for new modules and shaded jars.
 reactor.base.package=com.example
 
-# Maven groupId assigned to all modules (module "text" at version 1.2.0 publishes as "com.example:text:1.2.0").
+# Maven groupId for all modules.
 reactor.group=com.example
 
-# Target bytecode and API level (positive integer up to libs.versions.java; setting 21 publishes "text-jdk21").
+# Target Java version for compiled classes and published artifacts.
 reactor.target.jdk=27
 
-# Whitespace-separated javac compiler arguments passed to every JavaCompile task (blank disables all extra flags).
+# Extra javac flags applied to all Java builds.
 reactor.java.compiler.args=-parameters
 
-# Derive OSS module versions from Git tags instead of commit counts (boolean; tag "v1.2.0" or "text_jdk27.1.2.0" + 3 commits -> "1.2.0.3").
+# Compute OSS versions from Git tags instead of commit counts.
 reactor.version.tag-based=true
 
-# Starting version used for {tag} (and first prepareRelease) when no matching release tags exist yet (e.g. "0.0.0" or "1.0.0").
+# Starting version when no release tags exist yet.
 reactor.version.initial=0.0.0
 
-# Version template for OSS modules when reactor.version.tag-based is false (tokens: {revision}, {distance}, {commits}, {sha}, {branch}, {jdk}, {module}, {date:<pattern>}).
+# OSS version template when tag-based is false.
 reactor.version.format.revision={revision}.{distance}
 
-# Version template for OSS modules when reactor.version.tag-based is true and HEAD sits on an exact matching tag (e.g. "v1.2.0" -> "1.2.0").
+# OSS version template when HEAD is on an exact release tag.
 reactor.version.format.tag={tag}
 
-# Version template for OSS modules when reactor.version.tag-based is true and HEAD is not on an exact matching tag (e.g. "{tag}.{distance}" or "{tag}-SNAPSHOT").
+# OSS version template when HEAD is ahead of the nearest release tag.
 reactor.version.format.untagged={tag}.{distance}
 
-# Version template for internal modules when internal-release is "AUTO" in gradle/release.versions.toml (e.g. "{date:yyyy.MM.dd}" -> "2026.11.25").
+# Internal module version template when internal-release is AUTO.
 reactor.version.format.internal={date:yyyy.MM.dd}
 
-# Version template applied when reactor.version.qualifier is non-blank, such as inside Git worktree clones (e.g. "1.2.0.3-2611251430").
+# Version template when reactor.version.qualifier is set.
 reactor.version.format.qualified={base}-{qualifier}
 
-# Require HEAD to sit on an exact matching release tag with a clean Git tree before remote publish (boolean).
+# Require HEAD to sit on a clean release tag before remote publish.
 reactor.publish.require-tag=true
 
-# Require remote publish to run strictly from a detached viewFromTag (release-tag) view (boolean; set true for multi-repo release trains).
+# Require remote publish to run from a detached release-tag view.
 reactor.publish.require-release-tag-view=false
 
-# Comma-separated module tasks executed before remote publish / PublishToMavenRepository ("render-docs" runs in --check mode; leave blank to skip).
+# Module tasks run before remote publish (blank disables).
 reactor.publish.tasks=render-docs
 
-# Verify zero documentation drift via render-docs --check before publicExport copies files (boolean; set false to disable).
+# Check docs are up to date before publicExport copies files.
 reactor.export.check-docs=true
 
-# Tag label template required by prepareRelease and used by tag-based versioning/publish checks (tokens: {version}, {module}, {jdk}; e.g. "v{version}" -> v1.0.0 or "{module}_jdk{jdk}.{version}" -> text_jdk27.1.0.0).
+# Git tag format used by prepareRelease and tag-based versions.
 reactor.release.tag.format=v{version}
 
-# Comma-separated module tasks executed by prepareRelease before tagging ("render-docs" runs in --check mode; e.g. "render-docs,test,javadoc" or blank to run none).
+# Module tasks run by prepareRelease before creating a tag.
 reactor.release.prepare.tasks=render-docs,test,javadoc
 
-# Comma-separated root tasks executed by root :prepareRelease before tagging ("render-docs" runs in --check mode; e.g. "render-docs" or blank to run none).
+# Root tasks run by :prepareRelease before creating a tag.
 reactor.release.prepare.tasks.root=render-docs
 
-# Default unit test framework applied to all Java modules: testng, junit (JUnit 5 Platform), or none.
+# Unit test framework for Java modules: testng, junit, or none.
 reactor.test.framework=testng
 
-# Path to the TestNG suite XML inside each module (used when reactor.test.framework=testng).
+# TestNG suite XML path inside each module.
 reactor.test.suite=src/test/resources/testng.xml
 
-# Execute backport tests using the build JDK instead of the target JDK launcher (boolean).
+# Run backport tests with the build JDK instead of the target JDK.
 reactor.test.use-build-jdk=false
 
-# Maximum duration allowed for a single module test task (e.g. 30s, 5m; blank disables the timeout).
+# Max duration for a single module test task.
 reactor.test.timeout=5m
 
-# Generate HTML test reports and TestNG default HTML listeners on test runs (boolean; JUnit XML output stays enabled).
+# Generate HTML test reports.
 reactor.test.reports=true
 
-# Fail test tasks when any test is disabled, ignored, or skipped at runtime (boolean; overridable per module via ext["enforceStrictTests"] or CLI -PenforceStrictTests/-Preactor.test.strict).
+# Fail test runs if any test is disabled, ignored, or skipped.
 reactor.test.strict=true
 
-# Fail executed test tasks that run 0 test cases (boolean; skipped NO-SOURCE and UP-TO-DATE tasks never trip this guard).
+# Fail executed test tasks that run 0 tests.
 reactor.test.require-executed=true
 
-# Comma-separated JVM properties/env vars forwarded into forked test JVMs as "sysProp[:ENV_VAR][=default]" (blank disables).
+# System properties or env vars forwarded to test JVMs as key[:ENV][=default].
 reactor.test.forward-properties=
 
-# Minimum duplicate token count for PMD copy/paste detection (cpdCheck; positive integer).
+# Minimum duplicate token count for CPD checks.
 reactor.cpd.min-tokens=15
 
-# Loopback HTTP port used by couplingUi (0 picks a free ephemeral port).
+# Local HTTP port for couplingUi (0 picks a free port).
 reactor.coupling.ui.port=8080
 
-# HTTP connect and read timeout for webhook escalation notifications (e.g. 3s, 5000ms).
+# Connect and read timeout for conflict webhook calls.
 reactor.notify.timeout=3s
 
-# Path to named build profiles relative to the build root or absolute.
+# Named build profiles file.
 reactor.profiles.file=gradle/profiles.properties
 
-# Active build profile enforced on every Gradle command (blank disables guard mode).
+# Active build profile enforced on every command (blank disables).
 reactor.profile=
 
-# Comma-separated upstream module dependencies resolved from pre-built JARs instead of compiling sources (blank disables).
+# Upstream modules resolved as pre-built jars instead of source.
 reactor.deps.binary=
 
-# Permit worktree-qualified versions when resolving unpinned latest binary dependencies (boolean).
+# Allow worktree-qualified versions when resolving binary dependencies.
 reactor.deps.binary.allow-worktree-versions=false

@@ -15,10 +15,12 @@ class ReleaseDependencyParsingTest {
 			dependencies {
 				api(project(":base"))
 				testImplementation(project(":internal-test-helper"))
+				testImplementation(testArtifacts(":base-test"))
 				testRuntimeOnly(project(":test-runtime"))
 			}
 			""".trimIndent()
 		)
 		assertEquals(listOf("base"), dir.declaredMainProjectDependencies())
+		assertEquals(listOf("base", "internal-test-helper", "base-test", "test-runtime"), dir.declaredProjectDependencies())
 	}
 }

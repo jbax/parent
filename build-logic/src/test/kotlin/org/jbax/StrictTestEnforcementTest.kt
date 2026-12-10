@@ -18,7 +18,7 @@ class StrictTestEnforcementTest {
 	@TempDir lateinit var tempDir: File
 
 	private fun compileSources(outDir: File, sources: Map<String, String>): File {
-		val srcRoot = File(tempDir, "src-${System.nanoTime()}").apply { mkdirs() }
+		val srcRoot = tempDir.dir("src-${System.nanoTime()}")
 		val junit4Stubs = mapOf(
 			"org/junit/Ignore.java" to "package org.junit;\nimport java.lang.annotation.*;\n@Retention(RetentionPolicy.RUNTIME)\npublic @interface Ignore { String value() default \"\"; }\n",
 			"org/junit/Test.java" to "package org.junit;\nimport java.lang.annotation.*;\n@Retention(RetentionPolicy.RUNTIME)\npublic @interface Test {}\n"
