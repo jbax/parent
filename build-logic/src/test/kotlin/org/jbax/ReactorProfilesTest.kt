@@ -3,7 +3,6 @@ package org.jbax
 import org.gradle.*
 import org.gradle.api.*
 import org.gradle.api.invocation.*
-import org.gradle.testfixtures.*
 import org.gradle.testkit.runner.*
 import org.jbax.view.*
 import org.junit.jupiter.api.*
@@ -94,7 +93,7 @@ class ReactorProfilesTest {
 			}
 			"""
 		)
-		File(root, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		root.writeReactorBuildScript()
 
 		val appDir = root.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
@@ -343,7 +342,7 @@ class ReactorProfilesTest {
 			}
 			"""
 		)
-		File(root, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		root.writeReactorBuildScript()
 		val appDir = root.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
 		appDir.writeFile(
@@ -454,21 +453,21 @@ class ReactorProfilesTest {
 
 		// 1. Bare `./gradlew` rejected immediately.
 		val bare = runGradle(root).buildAndFail()
-		assertTrue(bare.output.contains("PROFILE_LOCKED"), bare.output)
+		bare.assertOutputContains(PROFILE_LOCKED_PREFIX)
 
 		// 2. CLI tampering with profile timeout, reactor.test.timeout, or reactor.profile rejected.
 		val tamperTimeout = runGradle(root, ":app:strictloop", "--tests", "AlphaTest", "-Pstrictloop.timeout=10m").buildAndFail()
-		assertTrue(tamperTimeout.output.contains("PROFILE_LOCKED"), tamperTimeout.output)
+		tamperTimeout.assertOutputContains(PROFILE_LOCKED_PREFIX)
 
 		val tamperTestTimeout = runGradle(root, ":app:strictloop", "--tests", "AlphaTest", "-Preactor.test.timeout=10m").buildAndFail()
-		assertTrue(tamperTestTimeout.output.contains("PROFILE_LOCKED"), tamperTestTimeout.output)
+		tamperTestTimeout.assertOutputContains(PROFILE_LOCKED_PREFIX)
 
 		val tamperDefaultProfile = runGradle(root, ":app:test", "-Preactor.profile=").buildAndFail()
-		assertTrue(tamperDefaultProfile.output.contains("PROFILE_LOCKED"), tamperDefaultProfile.output)
+		tamperDefaultProfile.assertOutputContains(PROFILE_LOCKED_PREFIX)
 
 		// 3. Direct `:app:test` bypass rejected.
 		val directTest = runGradle(root, ":app:test").buildAndFail()
-		assertTrue(directTest.output.contains("PROFILE_LOCKED"), directTest.output)
+		directTest.assertOutputContains(PROFILE_LOCKED_PREFIX)
 		assertTrue(directTest.output.contains(":app:test"), directTest.output)
 
 		// 4. Direct compileJava still works under the default profile, and shorthand `:app:strictloop --tests AlphaTest` succeeds.
@@ -567,7 +566,7 @@ class ReactorProfilesTest {
 			root, ":app:filteredonly", "--tests", "AlphaTest",
 			"-Preactor.profiles.file=nonexistent.properties"
 		).buildAndFail()
-		assertTrue(swapProfilesOnDirect.output.contains(PROFILE_LOCKED_PREFIX), swapProfilesOnDirect.output)
+		swapProfilesOnDirect.assertOutputContains(PROFILE_LOCKED_PREFIX)
 
 		// 2. Misconfigured reactor.profile.lock=true without reactor.profile fails loudly.
 		root.viewPropsFile.writeText("reactor.profile.lock=true\n")
@@ -600,7 +599,7 @@ class ReactorProfilesTest {
 		// 5. Filtered-only locked profile hints `<pattern>` (not `<pattern|*>`) when rejecting direct :test.
 		root.viewPropsFile.writeText("reactor.profile=filteredonly\n")
 		val directOnFiltered = runGradle(root, ":app:test").buildAndFail()
-		assertTrue(directOnFiltered.output.contains(PROFILE_LOCKED_PREFIX), directOnFiltered.output)
+		directOnFiltered.assertOutputContains(PROFILE_LOCKED_PREFIX)
 		assertTrue(directOnFiltered.output.contains("--tests <pattern>"), directOnFiltered.output)
 		assertFalse(directOnFiltered.output.contains("<pattern|*>"), directOnFiltered.output)
 
@@ -617,10 +616,10 @@ class ReactorProfilesTest {
 		ideSyncOk.assertSucceeded(":help")
 
 		val spoofedTest = runGradle(root, ":app:test", "-Didea.sync.active=true").buildAndFail()
-		assertTrue(spoofedTest.output.contains(PROFILE_LOCKED_PREFIX), spoofedTest.output)
+		spoofedTest.assertOutputContains(PROFILE_LOCKED_PREFIX)
 
 		val spoofedTimeout = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "-Pquickcheck.timeout=10m", "-Didea.sync.active=true").buildAndFail()
-		assertTrue(spoofedTimeout.output.contains(PROFILE_LOCKED_PREFIX), spoofedTimeout.output)
+		spoofedTimeout.assertOutputContains(PROFILE_LOCKED_PREFIX)
 
 		val spoofedBuild = runGradle(root, ":app:build", "-Didea.sync.active=true").buildAndFail()
 		assertTrue(spoofedBuild.output.contains("rejects task"), spoofedBuild.output)
@@ -658,12 +657,12 @@ class ReactorProfilesTest {
 		val viewsDir = tempDir.dir("views")
 
 		fun newCreateView(name: String): CreateViewTask {
-			val proj = ProjectBuilder.builder().withProjectDir(parent).build()
+			val proj = parent.testProject()
 			return proj.tasks.register("createView_$name", CreateViewTask::class.java).get()
 		}
 
 		fun newViewClone(name: String): ViewCloneTask {
-			val proj = ProjectBuilder.builder().withProjectDir(parent).build()
+			val proj = parent.testProject()
 			return proj.tasks.register("viewClone_$name", ViewCloneTask::class.java).get()
 		}
 
@@ -749,7 +748,7 @@ class ReactorProfilesTest {
 		assertEquals(listOf("--offline", "--rerun"), profileWithFlags.requiredFlags())
 		assertEquals(listOf("compileJava"), profileWithFlags.requiredTaskPatterns())
 
-		val realGradle = ProjectBuilder.builder().withProjectDir(tempDir.dir("daemon-probe")).build().gradle
+		val realGradle = tempDir.dir("daemon-probe").testProject().gradle
 		assertFalse(isSingleUseDaemon(realGradle) { null })
 		assertTrue(isSingleUseDaemon(realGradle) { if (it == "org.gradle.daemon") "false" else null })
 		assertFalse(isCliFlagActive(realGradle, "--offline") { null })

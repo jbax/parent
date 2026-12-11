@@ -5,7 +5,6 @@ import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
 import java.io.*
-import java.util.jar.*
 
 class BinaryDependencySupportTest {
 	@TempDir lateinit var tempDir: File
@@ -65,7 +64,7 @@ class BinaryDependencySupportTest {
 			}
 			"""
 		)
-		File(root, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		root.writeReactorBuildScript()
 
 		val coreDir = root.dir("modules/core")
 		coreDir.writeLines(
@@ -157,11 +156,12 @@ class BinaryDependencySupportTest {
 		return root
 	}
 
+	private fun breakSource(root: File, module: String, className: String) {
+		File(root, "modules/$module/src/main/java/org/example/$module/$className.java").writeText("BROKEN JAVA SOURCE")
+	}
+
 	private fun runGradle(projectDir: File, m2Dir: File, vararg args: String): GradleRunner =
-		GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withPluginClasspath()
-			.withArguments("-Dmaven.repo.local=${m2Dir.absolutePath}", *args, "--stacktrace")
+		projectDir.gradleRunner("-Dmaven.repo.local=${m2Dir.absolutePath}", *args)
 
 	@Test
 	fun `build libs fallback skips compiling upstream modules and wires transitive module jars plus testArtifacts`() {
@@ -177,8 +177,8 @@ class BinaryDependencySupportTest {
 		assertTrue(midMeta!!.readText().contains("deps=core:"), midMeta.readText())
 
 		// Break core and mid Java sources to prove neither is compiled when reactor.deps.binary=* is active.
-		File(root, "modules/core/src/main/java/org/example/core/CoreVal.java").writeText("BROKEN JAVA SOURCE")
-		File(root, "modules/mid/src/main/java/org/example/mid/MidVal.java").writeText("BROKEN JAVA SOURCE")
+		breakSource(root, "core", "CoreVal")
+		breakSource(root, "mid", "MidVal")
 
 		val appTest = runGradle(root, m2, ":app:test", "-Preactor.deps.binary=*").build()
 		appTest.assertSucceeded(":app:test")
@@ -200,13 +200,13 @@ class BinaryDependencySupportTest {
 
 		// Wipe mid build/libs so mid MUST come from mavenLocal, and break core source so core cannot compile.
 		File(root, "modules/mid/build/libs").deleteRecursively()
-		File(root, "modules/core/src/main/java/org/example/core/CoreVal.java").writeText("BROKEN JAVA SOURCE")
+		breakSource(root, "core", "CoreVal")
 
 		val fromM2 = runGradle(root, m2, ":app:test", "-Preactor.deps.binary=*").build()
 		fromM2.assertSucceeded(":app:test")
 		assertNull(fromM2.task(":core:compileJava"))
 		assertNull(fromM2.task(":mid:compileJava"))
-		assertTrue(fromM2.output.contains("(mavenLocal)"), fromM2.output)
+		fromM2.assertOutputContains("(mavenLocal)")
 
 		// Exclusion !mid compiles mid from source while still taking core from mavenLocal.
 		val excludeMid = runGradle(root, m2, ":app:test", "--rerun", "-Preactor.deps.binary=*,!mid").build()
@@ -272,13 +272,13 @@ class BinaryDependencySupportTest {
 		published.assertSucceeded(":app:publishDepsToMavenLocal")
 
 		File(root, "modules/mid/build/libs").deleteRecursively()
-		File(root, "modules/core/src/main/java/org/example/core/CoreVal.java").writeText("BROKEN JAVA SOURCE")
+		breakSource(root, "core", "CoreVal")
 
 		val appTest = runGradle(root, m2, ":app:test", "-Preactor.deps.binary=*").build()
 		appTest.assertSucceeded(":app:test")
 		assertNull(appTest.task(":core:compileJava"))
 		assertNull(appTest.task(":mid:compileJava"))
-		assertTrue(appTest.output.contains("(mavenLocal)"), appTest.output)
+		appTest.assertOutputContains("(mavenLocal)")
 	}
 
 	@Test
@@ -300,7 +300,7 @@ class BinaryDependencySupportTest {
 
 		val binaryMid = runGradle(root, m2, ":app:dependencyInsight", "--configuration", "testRuntimeClasspath", "--dependency", "mid", "-Preactor.deps.binary=*").build()
 		assertTrue(binaryMid.output.contains("[binary-dep] :mid -> mid:"), binaryMid.output)
-		assertTrue(binaryMid.output.contains("(mavenLocal)"), binaryMid.output)
+		binaryMid.assertOutputContains("(mavenLocal)")
 		assertTrue(binaryMid.output.contains("org.example:mid:"), binaryMid.output)
 		assertTrue(binaryMid.output.contains("(selected by rule)"), binaryMid.output)
 		assertTrue(binaryMid.output.contains("project ':mid' -> org.example:mid:"), binaryMid.output)

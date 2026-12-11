@@ -1,7 +1,6 @@
 package org.jbax
 
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -28,7 +27,7 @@ class ExtensionDirConfigTest {
 	}
 
 	private fun configOf(parent: File): ReactorConfig =
-		ProjectBuilder.builder().withProjectDir(parent).build().getReactorConfig()
+		parent.testProject().getReactorConfig()
 
 	@Test
 	fun `extension directory supplies machine settings and profiles outside the repository`() {

@@ -1,19 +1,14 @@
 package org.jbax
 
-import com.github.tomakehurst.wiremock.*
 import com.github.tomakehurst.wiremock.client.WireMock.*
-import com.github.tomakehurst.wiremock.core.*
 import com.github.tomakehurst.wiremock.http.*
-import groovy.json.*
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.gradle.testkit.runner.*
 import org.jbax.view.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
 import java.io.*
-import java.util.jar.*
 
 /// Catastrophic failure and recovery tests covering partial merge/push recovery,
 /// mid-sync rebase conflict resolve/abort, crashed locks, deleted worktrees,
@@ -30,14 +25,7 @@ class CatastrophicRecoveryTest {
 	private fun setupCloneFixture(): Triple<Project, File, Pair<File, File>> =
 		root.createTwoModuleCloneFixture().let { Triple(it.project, it.views, it.base to it.text) }
 
-	private fun createClone(project: Project, views: File, slug: String): File {
-		val clone = project.task<ViewCloneTask>("viewClone_$slug")
-		clone.sourceView.set(File(views, "source").path)
-		clone.slug.set(slug)
-		clone.viewsRoot.set(views.path)
-		clone.cloneView()
-		return File(views, slug)
-	}
+	private fun createClone(project: Project, views: File, slug: String): File = project.cloneView(views, slug)
 
 	@Test
 	fun `partial multi-repo merge push failure preserves clone and recovers cleanly after rebase and push`() {
@@ -59,8 +47,7 @@ class CatastrophicRecoveryTest {
 		GitRepo(other).commitFile("concurrent.txt", "remote\n", "concurrent upstream commit")
 		GitRepo(other).pushOrigin()
 
-		val merge = project.task<ViewMergeTask>("mergePartialPush")
-		merge.view.set(clone.path); merge.viewsRoot.set(views.path); merge.push.set(true); merge.keep.set(false)
+		val merge = project.targetViewTask<ViewMergeTask>("mergePartialPush", clone, views); merge.push.set(true); merge.keep.set(false)
 		assertThrows(GradleException::class.java) { merge.mergeView() }
 
 		/// Clone must still exist; base was pushed while text remained unpushed.
@@ -75,8 +62,7 @@ class CatastrophicRecoveryTest {
 		textGit.pushOrigin()
 		assertTrue(GitRepo(textBare).run("log", "--oneline", "main").contains("text feature"))
 
-		val destroy = project.task<ViewDestroyTask>("destroyAfterRecover")
-		destroy.view.set(clone.path); destroy.viewsRoot.set(views.path); destroy.force.set(true)
+		val destroy = project.targetViewTask<ViewDestroyTask>("destroyAfterRecover", clone, views); destroy.force.set(true)
 		destroy.destroy()
 		assertFalse(clone.exists())
 		assertFalse(GitRepo(base).run("worktree", "list").contains("partial-push"))
@@ -94,8 +80,7 @@ class CatastrophicRecoveryTest {
 		GitRepo(File(cloneA, "modules/text")).commitFile("shared.txt", "clone-side\n", "clone edit")
 		GitRepo(text).commitFile("shared.txt", "base-side\n", "base edit")
 
-		val syncA = project.task<ViewSyncTask>("syncA")
-		syncA.view.set(cloneA.path); syncA.viewsRoot.set(views.path)
+		val syncA = project.targetViewTask<ViewSyncTask>("syncA", cloneA, views)
 		assertThrows(GradleException::class.java) { syncA.sync() }
 		assertTrue(File(cloneA, "modules/base/base-up.txt").isFile)
 		val textWtA = GitRepo(File(cloneA, "modules/text"))
@@ -106,8 +91,7 @@ class CatastrophicRecoveryTest {
 		textWtA.run("-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "core.editor=true", "rebase", "--continue")
 		assertNull(textWtA.inProgressOperation())
 
-		val syncARetry = project.task<ViewSyncTask>("syncARetry")
-		syncARetry.view.set(cloneA.path); syncARetry.viewsRoot.set(views.path)
+		val syncARetry = project.targetViewTask<ViewSyncTask>("syncARetry", cloneA, views)
 		syncARetry.sync()
 		assertEquals("resolved-both\n", File(cloneA, "modules/text/shared.txt").readText())
 
@@ -116,13 +100,11 @@ class CatastrophicRecoveryTest {
 		GitRepo(File(cloneB, "modules/text")).commitFile("conflict2.txt", "clone2\n", "clone2")
 		GitRepo(text).commitFile("conflict2.txt", "base2\n", "base2")
 
-		val syncB = project.task<ViewSyncTask>("syncB")
-		syncB.view.set(cloneB.path); syncB.viewsRoot.set(views.path)
+		val syncB = project.targetViewTask<ViewSyncTask>("syncB", cloneB, views)
 		assertThrows(GradleException::class.java) { syncB.sync() }
 		assertNotNull(GitRepo(File(cloneB, "modules/text")).inProgressOperation())
 
-		val forceDestroy = project.task<ViewDestroyTask>("forceDestroyMidRebase")
-		forceDestroy.view.set(cloneB.path); forceDestroy.viewsRoot.set(views.path); forceDestroy.force.set(true)
+		val forceDestroy = project.targetViewTask<ViewDestroyTask>("forceDestroyMidRebase", cloneB, views); forceDestroy.force.set(true)
 		forceDestroy.destroy()
 		assertFalse(cloneB.exists())
 		assertFalse(GitRepo(text).worktreeList().contains("sync-abort"))
@@ -144,8 +126,7 @@ class CatastrophicRecoveryTest {
 		val deletedWtClone = createClone(project, views, "deleted-wt")
 		val deletedBranch = ViewManifest.read(deletedWtClone).branch
 		File(deletedWtClone, "modules/text").deleteRecursively()
-		val destroyDeleted = project.task<ViewDestroyTask>("destroyDeletedWt")
-		destroyDeleted.view.set(deletedWtClone.path); destroyDeleted.viewsRoot.set(views.path); destroyDeleted.force.set(true)
+		val destroyDeleted = project.targetViewTask<ViewDestroyTask>("destroyDeletedWt", deletedWtClone, views); destroyDeleted.force.set(true)
 		destroyDeleted.destroy()
 		assertFalse(deletedWtClone.exists())
 		assertFalse(GitRepo(text).branchExists(deletedBranch))
@@ -168,11 +149,10 @@ class CatastrophicRecoveryTest {
 		File(corruptView, ".view.json").writeText("{ truncated-json")
 		val listRoot = root.dir("list-root")
 		File(listRoot, "settings.gradle.kts").writeText("rootProject.name = \"list-root\"\n")
-		File(listRoot, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		listRoot.writeReactorBuildScript()
 		File(listRoot, "gradle").mkdirs()
 		File(listRoot, "gradle/reactor.properties").writeText("reactor.views.root=${views.absolutePath}\n")
-		val listResult = GradleRunner.create().withProjectDir(listRoot)
-			.withArguments("viewList", "--stacktrace").withPluginClasspath().build()
+		val listResult = listRoot.gradleRunner("viewList").build()
 		assertTrue(listResult.output.contains("corrupt-view\t<corrupt>"), listResult.output)
 		assertTrue(listResult.output.contains("source\tshared"), listResult.output)
 	}
@@ -185,13 +165,12 @@ class CatastrophicRecoveryTest {
 			val secrets = File(root, "transient.secrets.properties").apply {
 				writeText("reactor.publish.backport.username=ci-user\nreactor.publish.backport.password=super-secret-token-99\n")
 			}
-			File(proj, ".gitignore").writeText("build/\n.gradle/\n")
-			File(proj, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
+			proj.writeStandardGitIgnore()
+			proj.writeFixtureSettings()
 			File(proj, "build.gradle.kts").writeText(
 				"plugins { id(\"org.jbax.publishing-conventions\") }\ngroup = \"org.jbax\"\nversion = \"1.0.0\"\n"
 			)
-			File(proj, "gradle").mkdirs()
-			File(proj, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+			proj.writeMinimalLibsToml()
 			File(proj, "gradle/reactor.properties").writeText(
 				"""
 				reactor.group=org.jbax
@@ -204,9 +183,7 @@ class CatastrophicRecoveryTest {
 			proj.gitInitAndCommit().run("tag", "fixture_jdk21.1.0.0")
 
 			val runner = {
-				GradleRunner.create().withProjectDir(proj)
-					.withArguments("publishMavenPublicationToBackportRepository", "-PtargetJdk=21", "--stacktrace")
-					.withPluginClasspath()
+				proj.gradleRunner("publishMavenPublicationToBackportRepository", "-PtargetJdk=21")
 			}
 
 			/// 1. Server returns 503 Service Unavailable.
@@ -229,8 +206,7 @@ class CatastrophicRecoveryTest {
 			/// 4. Recovery: server comes back online (201 Created), retry succeeds cleanly.
 			server.resetAll()
 			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
-			val recovered = runner().build()
-			recovered.assertBuildSuccessful()
+			val recovered = runner().buildOk()
 		} finally {
 			server.stop()
 		}
@@ -239,7 +215,7 @@ class CatastrophicRecoveryTest {
 	@Test
 	fun `publicExport blocks commented-out isOss, internal modules, existing output, and strips all secret and test files`() {
 		val reactor = root.dir("export-reactor")
-		val project = ProjectBuilder.builder().withProjectDir(reactor).build()
+		val project = reactor.testProject()
 
 		fun moduleDir(name: String, buildScript: String): File =
 			File(reactor, "modules/$name").apply {
@@ -302,9 +278,8 @@ class CatastrophicRecoveryTest {
 			}
 			""".trimIndent()
 		)
-		File(reactor, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
-		File(reactor, "gradle").mkdirs()
-		File(reactor, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		reactor.writeReactorBuildScript()
+		reactor.writeMinimalLibsToml()
 		File(reactor, "gradle/reactor.properties").writeText(
 			"""
 			reactor.group=org.jbax
@@ -316,7 +291,7 @@ class CatastrophicRecoveryTest {
 		)
 
 		val text = reactor.dir("text")
-		File(text, ".gitignore").writeText("build/\n.gradle/\n")
+		text.writeStandardGitIgnore()
 		File(text, "build.gradle.kts").writeText(
 			"""
 			plugins {
@@ -331,7 +306,7 @@ class CatastrophicRecoveryTest {
 		textRepo.run("tag", "text_jdk27.1.0.0")
 
 		fun runner(vararg args: String) =
-			GradleRunner.create().withProjectDir(reactor).withArguments(*args, "--stacktrace").withPluginClasspath().build()
+			reactor.gradleRunner(*args).build()
 
 		/// 1. First release without prior manifest -> Initial release.
 		runner(":text:recordReleaseToManifest")
@@ -370,8 +345,7 @@ class CatastrophicRecoveryTest {
 		fun setupShadeProject(dir: File, buildExtra: String) {
 			dir.mkdirs()
 			File(dir, "settings.gradle.kts").writeText("rootProject.name = \"sample\"\n")
-			File(dir, "gradle").mkdirs()
-			File(dir, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+			dir.writeMinimalLibsToml()
 			File(dir, "gradle/reactor.properties").writeText("reactor.base.package=org.jbax\nreactor.test.framework=none\n")
 			File(dir, "build.gradle.kts").writeText(
 				"""
@@ -389,31 +363,26 @@ class CatastrophicRecoveryTest {
 		/// 1. Missing mainClass fails fast before producing broken shaded JAR.
 		val missingMain = File(root, "shade-missing-main")
 		setupShadeProject(missingMain, "extra[\"shade\"] = true\nextra[\"mainClass\"] = \"org.jbax.sample.DoesNotExist\"\n")
-		val missingFail = GradleRunner.create().withProjectDir(missingMain)
-			.withArguments("postShadeJar", "--stacktrace").withPluginClasspath().buildAndFail()
+		val missingFail = missingMain.gradleRunner("postShadeJar").buildAndFail()
 		assertTrue(missingFail.output.contains("Shading target class [org.jbax.sample.DoesNotExist] not found"), missingFail.output)
 
 		/// 2. Backport shaded JAR carries -jdk21 suffix to avoid clobbering latest-JDK shaded JAR.
 		val backportShade = File(root, "shade-backport")
 		setupShadeProject(backportShade, "extra[\"shade\"] = true\nextra[\"mainClass\"] = \"org.jbax.sample.App\"\n")
-		val okBackport = GradleRunner.create().withProjectDir(backportShade)
-			.withArguments("postShadeJar", "-PtargetJdk=21", "--stacktrace").withPluginClasspath().build()
-		okBackport.assertBuildSuccessful()
+		val okBackport = backportShade.gradleRunner("postShadeJar", "-PtargetJdk=21").buildOk()
 		assertTrue(File(backportShade, "build/libs/sample-jdk21-shaded.jar").isFile)
 
 		/// 3. shadeEmbed refuses to relocate packages inside reactorBasePackage and refuses empty JARs.
 		val ownPkgJar = File(root, "own-pkg.jar").writeEmptyJar("org/jbax/bad/Evil.class", byteArrayOf(0))
 		val ownPkgProj = File(root, "shade-own-pkg")
 		setupShadeProject(ownPkgProj, "dependencies { shadeEmbed(files(\"${ownPkgJar.invariantSeparatorsPath}\")) }\n")
-		val ownFail = GradleRunner.create().withProjectDir(ownPkgProj)
-			.withArguments("help", "--stacktrace").withPluginClasspath().buildAndFail()
+		val ownFail = ownPkgProj.gradleRunner("help").buildAndFail()
 		assertTrue(ownFail.output.contains("refusing to relocate"), ownFail.output)
 
 		val emptyJar = File(root, "empty.jar").writeEmptyJar()
 		val emptyProj = File(root, "shade-empty")
 		setupShadeProject(emptyProj, "dependencies { shadeEmbed(files(\"${emptyJar.invariantSeparatorsPath}\")) }\n")
-		val emptyFail = GradleRunner.create().withProjectDir(emptyProj)
-			.withArguments("help", "--stacktrace").withPluginClasspath().buildAndFail()
+		val emptyFail = emptyProj.gradleRunner("help").buildAndFail()
 		assertTrue(emptyFail.output.contains("no packages found"), emptyFail.output)
 	}
 
@@ -423,8 +392,7 @@ class CatastrophicRecoveryTest {
 		val ciWork = root.dir("ci-shell")
 		val runnerTemp = root.dir("runner-temp")
 		val parentStub = ciWork.dir("parent")
-		File(parentStub, "gradle").mkdirs()
-		File(parentStub, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		parentStub.writeMinimalLibsToml()
 		File(parentStub, "gradle/reactor.common.properties").writeText("reactor.target.jdk=25\n")
 		File(parentStub, "gradle/reactor.properties").writeText("reactor.target.jdk=26\n")
 
@@ -470,7 +438,7 @@ class CatastrophicRecoveryTest {
 		val secretsProj = root.dir("secrets-loader")
 		File(secretsProj, "gradle").mkdirs()
 		File(secretsProj, "gradle/reactor.properties").writeText("reactor.secrets.file=${secretsOut.absolutePath}\n")
-		val loaded = ProjectBuilder.builder().withProjectDir(secretsProj).build().getReactorSecrets()
+		val loaded = secretsProj.testProject().getReactorSecrets()
 		assertEquals(armoredKey, loaded.required("signing.key"))
 		assertEquals(specialPass, loaded.required("signing.password"))
 
@@ -480,8 +448,7 @@ class CatastrophicRecoveryTest {
 			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
 			val ciLayout = root.dir("ci-standalone")
 			val ciParent = ciLayout.dir("parent")
-			File(ciParent, "gradle").mkdirs()
-			File(ciParent, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+			ciParent.writeMinimalLibsToml()
 			File(ciParent, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
 			File(ciParent, "gradle/reactor.properties").writeText(
 				"""
@@ -493,7 +460,7 @@ class CatastrophicRecoveryTest {
 				""".trimIndent()
 			)
 			val ciModule = ciLayout.dir("module")
-			File(ciModule, ".gitignore").writeText("build/\n.gradle/\n")
+			ciModule.writeStandardGitIgnore()
 			File(ciModule, "gradle").mkdirs()
 			File(ciParent, "gradle/reactor.properties").copyTo(File(ciModule, "gradle/reactor.properties"))
 			File(ciModule, "settings.gradle.kts").writeText(

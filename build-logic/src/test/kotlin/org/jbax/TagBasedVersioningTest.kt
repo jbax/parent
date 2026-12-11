@@ -153,8 +153,7 @@ class TagBasedVersioningTest {
 	@Test
 	fun `unknown version format token fails the build`() {
 		fixture(tagBased = false, extraProps = "reactor.version.format.revision={revision}.{bogus}\n")
-		val failed = GradleRunner.create().withProjectDir(projectDir)
-			.withArguments("help", "-PtargetJdk=21").withPluginClasspath().buildAndFail()
+		val failed = projectDir.gradleRunner("help", "-PtargetJdk=21").buildAndFail()
 		assertTrue(failed.output.contains("Unknown version format token '{bogus}'"), failed.output)
 	}
 }

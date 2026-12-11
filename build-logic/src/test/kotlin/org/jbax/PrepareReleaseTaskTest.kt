@@ -72,7 +72,7 @@ class PrepareReleaseTaskTest {
 			}
 			""".trimIndent() + "\n"
 		)
-		File(projectDir, ".gitignore").writeText("build/\n.gradle/\n")
+		projectDir.writeStandardGitIgnore()
 		if (withDocs) {
 			File(projectDir, "docs/templates").mkdirs()
 			File(projectDir, "docs/templates/README.md").writeText("# Sample Lib\n\nSimple library documentation.\n")
@@ -259,46 +259,32 @@ class PrepareReleaseTaskTest {
 		wtGit.commitFile("backport-17.txt", "jdk 17 backport\n", "jdk 17 backport")
 
 		/// 1. prepareRelease succeeds inside the WORKTREE clone and creates sample-lib_jdk17.5.5.0 without touching main!
-		val tagged = GradleRunner.create().withProjectDir(worktreeDir)
-			.withArguments(
-				"prepareRelease",
+		val tagged = worktreeDir.gradleRunner("prepareRelease",
 				"--release-version=5.5.0",
 				"-PtargetJdk=17",
 				"-Preactor.view=sample-lib",
 				"-Preactor.view.kind=worktree",
-				"-Preactor.version.qualifier=2611271420",
-				"--stacktrace"
-			)
-			.withPluginClasspath().build()
+				"-Preactor.version.qualifier=2611271420").build()
 		assertTrue(tagged.output.contains("Created release tag 'sample-lib_jdk17.5.5.0'"), tagged.output)
 		assertTrue(git.tagExists("sample-lib_jdk17.5.5.0"))
 		assertEquals(mainShaBefore, git.headSha(), "main reactor branch must remain untouched")
 		assertFalse(File(projectDir, "backport-17.txt").exists(), "main reactor working tree must remain untouched")
 
 		/// 2. Tagged worktree suppresses dev timestamp qualifier so version resolves cleanly to 5.5.0.
-		val taggedVersion = GradleRunner.create().withProjectDir(worktreeDir)
-			.withArguments(
-				"help",
+		val taggedVersion = worktreeDir.gradleRunner("help",
 				"-PtargetJdk=17",
 				"-Preactor.view=sample-lib",
 				"-Preactor.view.kind=worktree",
-				"-Preactor.version.qualifier=2611271420"
-			)
-			.withPluginClasspath().build().output
+				"-Preactor.version.qualifier=2611271420").build().output
 		assertTrue(taggedVersion.contains("sample-lib (v5.5.0)"), taggedVersion)
 		assertFalse(taggedVersion.contains("-2611271420"), taggedVersion)
 
 		/// 3. WORKTREE stays strictly non-publishing even when HEAD sits on an exact release tag!
-		val worktreePublishFail = GradleRunner.create().withProjectDir(worktreeDir)
-			.withArguments(
-				"publish",
+		val worktreePublishFail = worktreeDir.gradleRunner("publish",
 				"-PtargetJdk=17",
 				"-Preactor.view=sample-lib",
 				"-Preactor.view.kind=worktree",
-				"-Preactor.version.qualifier=2611271420",
-				"--stacktrace"
-			)
-			.withPluginClasspath().buildAndFail()
+				"-Preactor.version.qualifier=2611271420").buildAndFail()
 		assertTrue(worktreePublishFail.output.contains("Refusing to release 'sample-lib' from worktree view"), worktreePublishFail.output)
 
 		/// 4. REACTOR publish is ALSO blocked when reactor.publish.require-release-tag-view=true!
@@ -309,16 +295,10 @@ class PrepareReleaseTaskTest {
 		/// 5. Detached viewFromTag (release-tag) view publishes cleanly!
 		val releaseTagDir = File(siblingTempDir, "rel-sample-lib-17")
 		git.run("worktree", "add", "--detach", releaseTagDir.absolutePath, "sample-lib_jdk17.5.5.0")
-		val releasePublishOk = GradleRunner.create().withProjectDir(releaseTagDir)
-			.withArguments(
-				"publish",
+		val releasePublishOk = releaseTagDir.gradleRunner("publish",
 				"-PtargetJdk=17",
 				"-Preactor.view=sample-lib",
-				"-Preactor.view.kind=release-tag",
-				"--stacktrace"
-			)
-			.withPluginClasspath().build()
-		assertTrue(releasePublishOk.output.contains("BUILD SUCCESSFUL"), releasePublishOk.output)
+				"-Preactor.view.kind=release-tag").buildOk()
 		assertTrue(releasePublishOk.output.contains("sample-lib (v5.5.0)"), releasePublishOk.output)
 	}
 

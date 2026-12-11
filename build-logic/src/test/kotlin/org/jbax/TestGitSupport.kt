@@ -7,6 +7,7 @@ import groovy.json.*
 import org.gradle.api.*
 import org.gradle.testfixtures.*
 import org.gradle.testkit.runner.*
+import org.jbax.view.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import java.io.*
@@ -20,6 +21,12 @@ internal fun File.writeFile(relativePath: String, content: String): File =
 
 internal fun File.writeLines(relativePath: String, content: String): File =
 	writeFile(relativePath, content.trimIndent() + "\n")
+
+internal fun File.writeStandardGitIgnore(): File = writeFile(".gitignore", "build/\n.gradle/\n")
+internal fun File.writeMinimalLibsToml(javaVersion: String = "27"): File = writeFile("gradle/libs.versions.toml", "[versions]\njava = \"$javaVersion\"\n")
+internal fun File.writeReactorBuildScript(): File = writeFile("build.gradle.kts", "plugins { id(\"org.jbax.reactor-conventions\") }\n")
+internal fun File.writeFixtureSettings(rootName: String = "fixture"): File = writeFile("settings.gradle.kts", "rootProject.name = \"$rootName\"\n")
+internal fun File.testProject(): Project = ProjectBuilder.builder().withProjectDir(this).build()
 
 internal fun File.writeMinimalVersionCatalog(framework: String = "junit", jacoco: String = "0.8.16") {
 	val testEntries = if (framework == "testng") {
@@ -117,8 +124,7 @@ internal fun File.createTwoModuleCloneFixture(): TwoModuleCloneFixture {
 	File(source, "gradle").mkdirs()
 	File(source, "build-logic").mkdirs()
 	source.writeSharedViewManifest(reactor, "base" to base, "text" to text)
-	val project = ProjectBuilder.builder().withProjectDir(dir("project")).build()
-	return TwoModuleCloneFixture(project, views, base, text)
+	return TwoModuleCloneFixture(dir("project").testProject(), views, base, text)
 }
 
 internal fun File.runRenderDocs(
@@ -127,8 +133,7 @@ internal fun File.runRenderDocs(
 	props: Map<String, String> = mapOf("reactor.target.jdk" to "27"),
 	checkOnly: Boolean = false
 ) {
-	val project = ProjectBuilder.builder().withProjectDir(targetProject).build()
-	val task = project.tasks.register("render-docs", RenderDocsTask::class.java).get()
+	val task = targetProject.testProject().registerTestTask<RenderDocsTask>("render-docs")
 	task.projectRootDir.set(targetProject)
 	task.reactorRootDir.set(this)
 	task.buildRootDir.set(parent)
@@ -180,17 +185,40 @@ abstract class WireMockPublishingTest(private val putStubPattern: String = "/rep
 internal inline fun <reified T : Task> Project.registerTestTask(name: String): T =
 	tasks.register(name, T::class.java).get()
 
-internal fun File.gradleRunner(vararg args: String): GradleRunner =
-	GradleRunner.create().withProjectDir(this).withPluginClasspath().withArguments(*args, "--stacktrace")
+internal inline fun <reified T : TargetViewTask> Project.targetViewTask(name: String, viewDir: File, viewsRoot: File, block: T.() -> Unit = {}): T =
+	registerTestTask<T>(name).apply { view.set(viewDir.path); this.viewsRoot.set(viewsRoot.path); block() }
+
+internal fun Project.cloneView(viewsRoot: File, slug: String, sourceView: File = File(viewsRoot, "source"), taskName: String = "viewClone_$slug", block: ViewCloneTask.() -> Unit = {}): File {
+	registerTestTask<ViewCloneTask>(taskName).apply {
+		this.sourceView.set(sourceView.path)
+		this.slug.set(slug)
+		this.viewsRoot.set(viewsRoot.path)
+		block()
+	}.cloneView()
+	return File(viewsRoot, slug)
+}
+
+internal fun File.gradleRunner(vararg args: String, stacktrace: Boolean = true): GradleRunner {
+	val finalArgs = if (stacktrace && "--stacktrace" !in args) arrayOf(*args, "--stacktrace") else arrayOf(*args)
+	return GradleRunner.create().withProjectDir(this).withPluginClasspath().withArguments(*finalArgs)
+}
+
+internal fun GradleRunner.buildOk(): BuildResult = build().apply { assertBuildSuccessful() }
 
 internal fun BuildResult.assertSucceeded(vararg taskPaths: String) = assertTaskOutcome(TaskOutcome.SUCCESS, "succeed", taskPaths)
 
 internal fun BuildResult.assertFailed(vararg taskPaths: String) = assertTaskOutcome(TaskOutcome.FAILED, "fail", taskPaths)
 
+internal fun BuildResult.assertOutcome(taskPath: String, expected: TaskOutcome) {
+	assertEquals(expected, task(taskPath)?.outcome, "Expected $taskPath to be $expected:\n$output")
+}
+
+internal fun BuildResult.assertOutputContains(expected: String, message: String = output) {
+	assertTrue(output.contains(expected), message)
+}
+
 private fun BuildResult.assertTaskOutcome(expected: TaskOutcome, verb: String, taskPaths: Array<out String>) {
 	taskPaths.forEach { path -> assertEquals(expected, task(path)?.outcome, "Expected $path to $verb:\n$output") }
 }
 
-internal fun BuildResult.assertBuildSuccessful() {
-	assertTrue(output.contains("BUILD SUCCESSFUL"), "Expected BUILD SUCCESSFUL:\n$output")
-}
+internal fun BuildResult.assertBuildSuccessful() = assertOutputContains("BUILD SUCCESSFUL", "Expected BUILD SUCCESSFUL:\n$output")

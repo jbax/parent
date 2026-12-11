@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testfixtures.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -22,32 +21,14 @@ class ReactorPerformanceTest {
 			"base" to createModule("base"),
 			"strings" to createModule("strings", "dependencies { api(project(\":base\")) }\n")
 		)
+		fun seeds(vararg tasks: String, excluded: List<String> = emptyList()) =
+			resolveAutoViewSeeds(tasks.toList(), excluded, modules, emptyMap())
 
-		assertEquals(
-			listOf("base"),
-			resolveAutoViewSeeds(listOf(":base:test"), emptyList(), modules, emptyMap())
-		)
-		assertEquals(
-			listOf("base"),
-			resolveAutoViewSeeds(
-				listOf(":base:quickcheck", "--tests", "org.jbax.base.FooTest", "--tests", "org.jbax.base.BarTest"),
-				emptyList(),
-				modules,
-				emptyMap()
-			)
-		)
-		assertEquals(
-			listOf("base"),
-			resolveAutoViewSeeds(listOf(":base:test", "--tests=org.jbax.base.FooTest"), emptyList(), modules, emptyMap())
-		)
-		assertEquals(
-			listOf("base", "strings"),
-			resolveAutoViewSeeds(listOf(":base:test", "--rerun", ":strings:compileJava"), emptyList(), modules, emptyMap())
-		)
-		assertEquals(
-			listOf("base"),
-			resolveAutoViewSeeds(listOf(":base:test"), listOf("javadoc", ":base:spotbugsMain"), modules, emptyMap())
-		)
+		assertEquals(listOf("base"), seeds(":base:test"))
+		assertEquals(listOf("base"), seeds(":base:quickcheck", "--tests", "org.jbax.base.FooTest", "--tests", "org.jbax.base.BarTest"))
+		assertEquals(listOf("base"), seeds(":base:test", "--tests=org.jbax.base.FooTest"))
+		assertEquals(listOf("base", "strings"), seeds(":base:test", "--rerun", ":strings:compileJava"))
+		assertEquals(listOf("base"), seeds(":base:test", excluded = listOf("javadoc", ":base:spotbugsMain")))
 	}
 
 	@Test
@@ -57,12 +38,13 @@ class ReactorPerformanceTest {
 			"strings" to createModule("strings", "// mentions subprojects in comment only\ndependencies { api(project(\":base\")) }\n"),
 			"scripts" to createModule("scripts", "gradle.projectsEvaluated { rootProject.subprojects.forEach { } }\n")
 		)
+		fun seeds(vararg tasks: String) = resolveAutoViewSeeds(tasks.toList(), emptyList(), modules, emptyMap())
 
-		assertTrue(resolveAutoViewSeeds(emptyList(), emptyList(), modules, emptyMap()).isEmpty())
-		assertTrue(resolveAutoViewSeeds(listOf("test"), emptyList(), modules, emptyMap()).isEmpty())
-		assertTrue(resolveAutoViewSeeds(listOf(":analyzeCoupling"), emptyList(), modules, emptyMap()).isEmpty())
-		assertTrue(resolveAutoViewSeeds(listOf(":base:test", "test"), emptyList(), modules, emptyMap()).isEmpty())
-		assertTrue(resolveAutoViewSeeds(listOf(":base:test", "--rerun", "test"), emptyList(), modules, emptyMap()).isEmpty())
+		assertTrue(seeds().isEmpty())
+		assertTrue(seeds("test").isEmpty())
+		assertTrue(seeds(":analyzeCoupling").isEmpty())
+		assertTrue(seeds(":base:test", "test").isEmpty())
+		assertTrue(seeds(":base:test", "--rerun", "test").isEmpty())
 		assertTrue(resolveAutoViewSeeds(listOf(":unknown:test"), emptyList(), modules, emptyMap()).isEmpty())
 		assertTrue(resolveAutoViewSeeds(listOf(":base:test"), listOf(":strings:test"), modules, emptyMap()).isEmpty())
 		assertTrue(resolveAutoViewSeeds(listOf(":base:test"), listOf(":check"), modules, emptyMap()).isEmpty())
@@ -105,7 +87,7 @@ class ReactorPerformanceTest {
 		val propsFile = File(tempDir, "gradle/reactor.properties")
 		propsFile.writeText("reactor.name=first\n", Charsets.UTF_8)
 
-		val project = ProjectBuilder.builder().withProjectDir(tempDir).build()
+		val project = tempDir.testProject()
 		val first = project.getReactorConfig()
 		val second = project.getReactorConfig()
 		assertSame(first, second)

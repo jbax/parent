@@ -65,6 +65,14 @@ internal data class ViewParticipant(
 	fun repoGit(): GitRepo = GitRepo(repo)
 	fun worktreeGit(): GitRepo = GitRepo(worktree ?: fail("Missing worktree for $name"))
 
+	fun requireReadyBaseRepo() {
+		val git = repoGit()
+		val current = git.branch().orEmpty()
+		if (current != base) fail("$name reactor repo is on '$current', expected '$base'")
+		if (!git.isClean()) fail("$name reactor repo is dirty")
+		git.requireNoInProgressOperation(name)
+	}
+
 	fun conflictDetail(branch: String, files: List<String>, reason: String, sourceRef: String = base, cloneShaOverride: String? = null): ConflictModuleDetail {
 		val repoGit = repoGit()
 		return ConflictModuleDetail(name, repo.path, worktree?.path.orEmpty(), base, repoGit.revParseOrNull(sourceRef), cloneShaOverride ?: repoGit.revParseOrNull(branch), repoGit.mergeBase(sourceRef, branch), files, reason)
@@ -297,18 +305,15 @@ internal fun validateWorktreeTree(viewDir: File, manifest: ViewManifest, require
 	if (violations.isNotEmpty()) fail("Worktree branch-uniformity invariant violated in view '${manifest.view}' (required branch: $expectedBranch):\n" + violations.joinToString("\n") { " - $it" })
 }
 
-internal fun requireReadyBaseRepo(module: String, repo: File, expectedBase: String) {
-	val git = GitRepo(repo)
-	val current = git.branch().orEmpty()
-	if (current != expectedBase) fail("$module reactor repo is on '$current', expected '$expectedBase'")
-	if (!git.isClean()) fail("$module reactor repo is dirty")
-	git.requireNoInProgressOperation(module)
+private fun copyTreeWithExecutableWrapper(fromDir: File, toDir: File) {
+	copyTree(fromDir, toDir)
+	(toDir / "gradlew").ifFile()?.setExecutable(true)
 }
 
 internal fun linkOrCopyParentScaffold(target: File, buildDirName: String) {
 	val link = target / "${ReactorConfig.DIR_MODULES}/$buildDirName"
 	try { Files.createSymbolicLink(link.toPath(), File("../$DIR_PARENT_SCAFFOLD").toPath()) }
-	catch (_: Exception) { copyTree(target / DIR_PARENT_SCAFFOLD, link); (link / "gradlew").ifFile()?.setExecutable(true) }
+	catch (_: Exception) { copyTreeWithExecutableWrapper(target / DIR_PARENT_SCAFFOLD, link) }
 }
 
 /// Links the scaffold's `build-logic` to the view's own copy so both include one build instead of two directories.
@@ -360,7 +365,7 @@ internal fun copyParentScaffoldLink(oldDir: File, targetDir: File, buildDirName:
 	val newLink = targetDir / "${ReactorConfig.DIR_MODULES}/$buildDirName"
 	when {
 		Files.isSymbolicLink(oldLink.toPath()) -> Files.createSymbolicLink(newLink.toPath(), Files.readSymbolicLink(oldLink.toPath()))
-		oldLink.isDirectory -> { copyTree(oldLink, newLink); (newLink / "gradlew").ifFile()?.setExecutable(true) }
+		oldLink.isDirectory -> copyTreeWithExecutableWrapper(oldLink, newLink)
 	}
 }
 

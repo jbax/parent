@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testkit.runner.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -40,7 +39,7 @@ class ReactorExtensionsTest {
 			}
 			"""
 		)
-		File(parent, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		parent.writeReactorBuildScript()
 		File(modA, "settings.gradle.kts").writeText("rootProject.name = \"mod-a\"\n")
 		File(modA, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
 		File(modA, "docs/templates").mkdirs()
@@ -86,9 +85,7 @@ class ReactorExtensionsTest {
 		val (parent, modA) = setupWorkspace("reactor.extensions.dir=../ext-a, ../ext-b")
 
 		/// Shared + root + module + second directory all wire cleanly with zero warnings.
-		val ok = GradleRunner.create().withProjectDir(parent)
-			.withArguments(":rootOnlyExt", ":mod-a:moduleOnlyExt", ":mod-a:secondDirExt", ":mod-a:render-docs", "--warning-mode=all")
-			.withPluginClasspath().build()
+		val ok = parent.gradleRunner(":rootOnlyExt", ":mod-a:moduleOnlyExt", ":mod-a:secondDirExt", ":mod-a:render-docs", "--warning-mode=all").build()
 		assertTrue(ok.output.contains("ROOT_ONLY"), ok.output)
 		assertTrue(ok.output.contains("MOD_ONLY:mod-a"), ok.output)
 		assertTrue(ok.output.contains("SECOND:mod-a"), ok.output)
@@ -98,19 +95,16 @@ class ReactorExtensionsTest {
 		assertFalse(ok.output.contains("Invocation of 'Task.project' at execution time"), ok.output)
 
 		/// Scoped tasks must NOT leak across root/module boundary.
-		val noRootOnMod = GradleRunner.create().withProjectDir(parent)
-			.withArguments(":mod-a:rootOnlyExt").withPluginClasspath().buildAndFail()
+		val noRootOnMod = parent.gradleRunner(":mod-a:rootOnlyExt").buildAndFail()
 		assertTrue(noRootOnMod.output.contains("not found in project ':mod-a'"), noRootOnMod.output)
 
-		val noModOnRoot = GradleRunner.create().withProjectDir(parent)
-			.withArguments(":moduleOnlyExt").withPluginClasspath().buildAndFail()
+		val noModOnRoot = parent.gradleRunner(":moduleOnlyExt").buildAndFail()
 		assertTrue(noModOnRoot.output.contains("not found in root project"), noModOnRoot.output)
 
 		/// Failing documentation-review must block render-docs from overwriting README.md!
 		File(modA, "README.md").delete()
 		File(modA, "docs/templates/README.md").writeText("# mod-a\n\nFAIL_MARKER\n")
-		val blocked = GradleRunner.create().withProjectDir(parent)
-			.withArguments(":mod-a:render-docs").withPluginClasspath().buildAndFail()
+		val blocked = parent.gradleRunner(":mod-a:render-docs").buildAndFail()
 		assertTrue(blocked.output.contains("Review rejected mod-a"), blocked.output)
 		assertFalse(File(modA, "README.md").exists(), "render-docs must not run when documentation-review fails")
 	}
@@ -118,13 +112,10 @@ class ReactorExtensionsTest {
 	@Test
 	fun `missing extensions directory fails loudly and reactor extensions enabled false bypasses loading`() {
 		val (parent, _) = setupWorkspace("reactor.extensions.dir=../does-not-exist")
-		val missing = GradleRunner.create().withProjectDir(parent)
-			.withArguments("help").withPluginClasspath().buildAndFail()
+		val missing = parent.gradleRunner("help").buildAndFail()
 		assertTrue(missing.output.contains("Configured reactor.extensions.dir directory does not exist"), missing.output)
 
-		val disabled = GradleRunner.create().withProjectDir(parent)
-			.withArguments("help", "-Preactor.extensions.enabled=false").withPluginClasspath().build()
-		assertTrue(disabled.output.contains("BUILD SUCCESSFUL"), disabled.output)
+		val disabled = parent.gradleRunner("help", "-Preactor.extensions.enabled=false").buildOk()
 	}
 
 	@Test
@@ -139,9 +130,7 @@ class ReactorExtensionsTest {
 		modA.gitInitAndCommit("init mod-a")
 
 		val viewsRoot = File(root, "views")
-		val createRes = GradleRunner.create().withProjectDir(parent)
-			.withArguments("createView", "--module=mod-a", "--views-root=${viewsRoot.absolutePath}")
-			.withPluginClasspath().build()
+		val createRes = parent.gradleRunner("createView", "--module=mod-a", "--views-root=${viewsRoot.absolutePath}").build()
 		assertTrue(createRes.output.contains("View ready for module: mod-a"), createRes.output)
 
 		val viewDir = File(viewsRoot, "mod-a")

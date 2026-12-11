@@ -1,8 +1,5 @@
 package org.jbax.publishing
 
-import com.github.tomakehurst.wiremock.*
-import com.github.tomakehurst.wiremock.client.WireMock.*
-import com.github.tomakehurst.wiremock.core.*
 import org.gradle.testkit.runner.*
 import org.jbax.*
 import org.junit.jupiter.api.*
@@ -15,13 +12,12 @@ class PublishTagGateTest : WireMockPublishingTest() {
 	@TempDir lateinit var projectDir: File
 
 	private fun fixture(view: String? = null, missingSecrets: Boolean = false): GitRepo {
-		File(projectDir, ".gitignore").writeText("build/\n.gradle/\n")
-		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
+		projectDir.writeStandardGitIgnore()
+		projectDir.writeFixtureSettings()
 		File(projectDir, "build.gradle.kts").writeText(
 			"plugins { id(\"org.jbax.publishing-conventions\") }\ngroup = \"org.jbax\"\nversion = \"1.0.0\"\n"
 		)
-		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		projectDir.writeMinimalLibsToml()
 		File(projectDir, "gradle/reactor.properties").writeText(
 			"""
 			reactor.group=org.jbax

@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testkit.runner.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -21,7 +20,7 @@ class ReleaseManifestTaskTest {
 		File(projectDir, "settings.gradle.kts").writeText(
 			"rootProject.name = \"reactor\"\ninclude(\":base\", \":text\", \":helper\")\n"
 		)
-		File(projectDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		projectDir.writeReactorBuildScript()
 		val helperDir = projectDir.dir("helper")
 		File(helperDir, "build.gradle.kts").writeText("plugins { id(\"java\") }\n$helperDependencies")
 		val helperRepo = helperDir.gitInitAndCommit("helper")
@@ -40,8 +39,7 @@ class ReleaseManifestTaskTest {
 			)
 			dir.gitInitAndCommit("module")
 		}
-		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		projectDir.writeMinimalLibsToml()
 		val ignored = if (includeHelperInReactor) {
 			"parent,gradle,build,.gradle,.git,modules"
 		} else {
@@ -56,6 +54,10 @@ class ReleaseManifestTaskTest {
 	}
 
 	private fun runner(vararg args: String) = projectDir.gradleRunner(*args, "-PtargetJdk=21")
+	private fun runManifestToml(vararg extraArgs: String): String {
+		runner("releaseManifest", *extraArgs).buildOk()
+		return File(projectDir, "build/release/text/release-dependencies.toml").readText()
+	}
 
 	@Test
 	fun `release manifest rejects cyclic production dependencies`() {
@@ -75,9 +77,7 @@ class ReleaseManifestTaskTest {
 	fun `release manifest writes reused tag TOML`() {
 		fixture()
 		val reuse = File(projectDir, "reuse.properties").apply { writeText("base=base_jdk21.9.9.9\n") }
-		val result = runner("releaseManifest", "-Preactor.release.tags.file=${reuse.path}").build()
-		result.assertBuildSuccessful()
-		val toml = File(projectDir, "build/release/text/release-dependencies.toml").readText()
+		val toml = runManifestToml("-Preactor.release.tags.file=${reuse.path}")
 		assertTrue(toml.contains("base = \"base_jdk21.9.9.9\""))
 		assertFalse(toml.contains("[test-dependencies]"), toml)
 	}
@@ -96,9 +96,7 @@ class ReleaseManifestTaskTest {
 			helperDependencies = "dependencies { implementation(project(\":text\")) }\n",
 			includeHelperInReactor = true
 		)
-		val result = runner("releaseManifest").build()
-		result.assertBuildSuccessful()
-		val toml = File(projectDir, "build/release/text/release-dependencies.toml").readText()
+		val toml = runManifestToml()
 		assertTrue(toml.contains("[dependencies]\nbase = \"base_jdk21.1.0.0\""), toml)
 		assertTrue(toml.contains("[test-dependencies]\nhelper = \"$helperSha\""), toml)
 	}
@@ -110,9 +108,7 @@ class ReleaseManifestTaskTest {
 			includeHelperInReactor = true,
 			helperTag = "helper_jdk21.0.5.0"
 		)
-		val result = runner("releaseManifest").build()
-		result.assertBuildSuccessful()
-		val toml = File(projectDir, "build/release/text/release-dependencies.toml").readText()
+		val toml = runManifestToml()
 		assertTrue(toml.contains("[test-dependencies]\nhelper = \"helper_jdk21.0.5.0\""), toml)
 	}
 
@@ -126,8 +122,7 @@ class ReleaseManifestTaskTest {
 	@Test
 	fun `findProject conditional test helper does not trip guard`() {
 		fixture(textDependencies = "dependencies { findProject(\":helper\")?.let { testImplementation(it) } }\n")
-		val result = runner("releaseManifest").build()
-		result.assertBuildSuccessful()
+		runner("releaseManifest").buildOk()
 	}
 
 	@Test
@@ -143,9 +138,7 @@ class ReleaseManifestTaskTest {
 		fixture()
 		File(projectDir, "build-logic").mkdirs()
 		File(projectDir, "gradle/reactor.properties").appendText("reactor.release.tag.format=v{version}\n")
-		val result = runner("releaseManifest").build()
-		result.assertBuildSuccessful()
-		val toml = File(projectDir, "build/release/text/release-dependencies.toml").readText()
+		val toml = runManifestToml()
 		assertTrue(toml.contains("tag = \"v1.0.0\""), toml)
 		assertTrue(toml.contains("tagFormat = \"v{version}\""), toml)
 		assertTrue(toml.contains("base = \"v1.0.0\""), toml)

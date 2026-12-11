@@ -56,7 +56,7 @@ class JUnitReactorInfrastructureTest {
 			}
 			"""
 		)
-		File(root, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		root.writeReactorBuildScript()
 		return root
 	}
 

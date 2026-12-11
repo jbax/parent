@@ -119,6 +119,8 @@ abstract class RecordReleaseManifestTask : DefaultTask() {
 internal fun isRemotePublishTask(task: Task): Boolean = task is PublishToMavenRepository || task.name == "publish"
 
 /// Wires POM metadata, remote publish gates, in-memory PGP signing, repositories, test jars, and manifest recording.
+private fun Project.publishingExtension(): PublishingExtension = extensions.getByType(PublishingExtension::class.java)
+
 internal fun Project.configureReactorPublishing() {
 	val config = getReactorConfig()
 	config.group?.let { project.group = it }
@@ -198,7 +200,7 @@ internal fun Project.configureReactorPublishing() {
 		configureBundledLicenseAndTestJar()
 	}
 
-	val publishing = extensions.getByType(PublishingExtension::class.java)
+	val publishing = publishingExtension()
 	publishing.publications.create("maven", MavenPublication::class.java) {
 		artifactId = publishedArtifactId
 		from(components.getByName("java"))
@@ -334,7 +336,7 @@ private fun Project.configureBundledLicenseAndTestJar() {
 	val extraName = extraString("bundledLicenseName")
 	val extraUrl = extraString("bundledLicenseUrl")
 	if (extraName != null && extraUrl != null) {
-		extensions.getByType(PublishingExtension::class.java).publications.named("maven", MavenPublication::class.java) {
+		publishingExtension().publications.named("maven", MavenPublication::class.java) {
 			pom.licenses { license { name.set(extraName); url.set(extraUrl); extraString("bundledLicenseComments")?.let { comments.set(it) } } }
 		}
 	}

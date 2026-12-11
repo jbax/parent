@@ -1,12 +1,8 @@
 package org.jbax.view
 
-import com.github.tomakehurst.wiremock.*
 import com.github.tomakehurst.wiremock.client.WireMock.*
-import com.github.tomakehurst.wiremock.core.*
 import groovy.json.*
 import org.gradle.api.*
-import org.gradle.testfixtures.*
-import org.gradle.testkit.runner.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -41,8 +37,7 @@ class MultiCloneMergeAndBranchGuardTest {
 		val views = root.dir("views")
 		val source = views.dir("source")
 		source.writeFakeWrapper("#!/bin/sh\nexit 0\n")
-		File(source, "gradle").mkdirs()
-		File(source, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		source.writeMinimalLibsToml()
 		File(source, "gradle/reactor.properties").writeText("reactor.modules.dir=modules\n$extraProps")
 		File(source, "build-logic").mkdirs()
 		File(source, "settings.gradle.kts").writeText(
@@ -62,7 +57,7 @@ class MultiCloneMergeAndBranchGuardTest {
 			}
 			""".trimIndent()
 		)
-		File(source, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		source.writeReactorBuildScript()
 		source.writeSharedViewManifest(reactor, "base" to base, "text" to text)
 
 		val parent = root.dir("parent")
@@ -71,15 +66,7 @@ class MultiCloneMergeAndBranchGuardTest {
 		return Triple(parent, views, base to text)
 	}
 
-	private fun clone(parent: File, views: File, slug: String): File {
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
-		val task = project.task<ViewCloneTask>("viewClone_$slug")
-		task.sourceView.set(File(views, "source").path)
-		task.slug.set(slug)
-		task.viewsRoot.set(views.path)
-		task.cloneView()
-		return File(views, slug)
-	}
+	private fun clone(parent: File, views: File, slug: String): File = parent.testProject().cloneView(views, slug)
 
 	@Test
 	fun `worktree clone build fails immediately when any single module switches branch or detaches HEAD`() {
@@ -88,45 +75,33 @@ class MultiCloneMergeAndBranchGuardTest {
 		val expectedBranch = ViewManifest.read(cloneDir).branch
 
 		/// 1. Clean uniform tree builds normally.
-		val ok = GradleRunner.create().withProjectDir(cloneDir)
-			.withArguments(":text:compileJava", "--warning-mode=all", "--stacktrace")
-			.withPluginClasspath().build()
-		ok.assertBuildSuccessful()
+		val ok = cloneDir.gradleRunner(":text:compileJava", "--warning-mode=all").buildOk()
 		assertFalse(ok.output.contains("Starting an external process at configuration time"), ok.output)
 
 		/// 2. Switching ONE module in the cloned tree to a rogue branch fails the build immediately.
 		val textWt = GitRepo(File(cloneDir, "modules/text"))
 		textWt.run("checkout", "-qb", "rogue-branch")
-		val switchedFail = GradleRunner.create().withProjectDir(cloneDir)
-			.withArguments(":text:compileJava", "--stacktrace")
-			.withPluginClasspath().buildAndFail()
+		val switchedFail = cloneDir.gradleRunner(":text:compileJava").buildAndFail()
 		assertTrue(switchedFail.output.contains("Worktree branch-uniformity invariant violated"), switchedFail.output)
 		assertTrue(switchedFail.output.contains("on 'rogue-branch'"), switchedFail.output)
 		assertTrue(switchedFail.output.contains("expected uniform view branch '$expectedBranch'"), switchedFail.output)
 		assertTrue(switchedFail.output.contains("checkout $expectedBranch"), switchedFail.output)
 
 		/// 3. Diagnostic viewStatus MUST still run so operators can inspect a broken clone.
-		val statusOk = GradleRunner.create().withProjectDir(cloneDir)
-			.withArguments("viewStatus", "--json", "--stacktrace")
-			.withPluginClasspath().build()
+		val statusOk = cloneDir.gradleRunner("viewStatus", "--json").build()
 		assertTrue(statusOk.output.contains("rogue-branch"), statusOk.output)
 
 		/// 4. Restoring text and detaching HEAD in base also fails the build immediately.
 		textWt.run("checkout", "-q", expectedBranch)
 		val baseWt = GitRepo(File(cloneDir, "modules/base"))
 		baseWt.run("checkout", "-q", "--detach", "HEAD")
-		val detachedFail = GradleRunner.create().withProjectDir(cloneDir)
-			.withArguments(":text:compileJava", "--stacktrace")
-			.withPluginClasspath().buildAndFail()
+		val detachedFail = cloneDir.gradleRunner(":text:compileJava").buildAndFail()
 		assertTrue(detachedFail.output.contains("detached HEAD"), detachedFail.output)
 		assertTrue(detachedFail.output.contains("expected uniform view branch '$expectedBranch'"), detachedFail.output)
 
 		/// 5. Restoring uniform branch unblocks the build.
 		baseWt.run("checkout", "-q", expectedBranch)
-		val restored = GradleRunner.create().withProjectDir(cloneDir)
-			.withArguments(":text:compileJava", "--stacktrace")
-			.withPluginClasspath().build()
-		restored.assertBuildSuccessful()
+		val restored = cloneDir.gradleRunner(":text:compileJava").buildOk()
 	}
 
 	@Test
@@ -143,21 +118,18 @@ class MultiCloneMergeAndBranchGuardTest {
 		GitRepo(File(cloneB, "modules/text")).commitFile("b-text.txt", "from B\n", "B text")
 
 		/// Clone A lands first into main.
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
-		val mergeA = project.task<ViewMergeTask>("mergeA")
-		mergeA.view.set(cloneA.path); mergeA.viewsRoot.set(views.path)
+		val project = parent.testProject()
+		val mergeA = project.targetViewTask<ViewMergeTask>("mergeA", cloneA, views)
 		mergeA.mergeView()
 		assertTrue(File(base, "a-base.txt").isFile)
 		assertTrue(File(text, "a-text.txt").isFile)
 
 		/// Clone B is now behind main; --verify alone rejects it, while --verify --auto-sync auto-rebases and merges cleanly!
-		val mergeBNoAuto = project.task<ViewMergeTask>("mergeBNoAuto")
-		mergeBNoAuto.view.set(cloneB.path); mergeBNoAuto.viewsRoot.set(views.path); mergeBNoAuto.verify.set(true)
+		val mergeBNoAuto = project.targetViewTask<ViewMergeTask>("mergeBNoAuto", cloneB, views); mergeBNoAuto.verify.set(true)
 		val behindErr = assertThrows(GradleException::class.java) { mergeBNoAuto.mergeView() }
 		assertTrue(behindErr.message!!.contains("behind main"), behindErr.message)
 
-		val mergeBAuto = project.task<ViewMergeTask>("mergeBAuto")
-		mergeBAuto.view.set(cloneB.path); mergeBAuto.viewsRoot.set(views.path)
+		val mergeBAuto = project.targetViewTask<ViewMergeTask>("mergeBAuto", cloneB, views)
 		mergeBAuto.verify.set(true); mergeBAuto.autoSync.set(true)
 		mergeBAuto.mergeView()
 
@@ -188,9 +160,8 @@ class MultiCloneMergeAndBranchGuardTest {
 			val cloneB = clone(parent, views, "conflict-b")
 
 			GitRepo(File(cloneA, "modules/text")).commitFile("shared.txt", "line-from-A\n", "A edit")
-			val project = ProjectBuilder.builder().withProjectDir(parent).build()
-			val mergeA = project.task<ViewMergeTask>("mergeAConflict")
-			mergeA.view.set(cloneA.path); mergeA.viewsRoot.set(views.path)
+			val project = parent.testProject()
+			val mergeA = project.targetViewTask<ViewMergeTask>("mergeAConflict", cloneA, views)
 			mergeA.mergeView()
 
 			/// Clone B edits base cleanly AND edits text/shared.txt conflictingly.
@@ -200,8 +171,7 @@ class MultiCloneMergeAndBranchGuardTest {
 			val baseHeadBefore = GitRepo(base).requireHeadSha()
 			val textHeadBefore = GitRepo(text).requireHeadSha()
 
-			val mergeB = project.task<ViewMergeTask>("mergeBConflict")
-			mergeB.view.set(cloneB.path); mergeB.viewsRoot.set(views.path); mergeB.keep.set(true)
+			val mergeB = project.targetViewTask<ViewMergeTask>("mergeBConflict", cloneB, views); mergeB.keep.set(true)
 			val err = assertThrows(GradleException::class.java) { mergeB.mergeView() }
 			assertTrue(err.message!!.contains("Conflict in text"), err.message)
 
@@ -233,8 +203,7 @@ class MultiCloneMergeAndBranchGuardTest {
 			textWtB.runOrNull("merge", "main")
 			textWtB.commitFile("shared.txt", "line-from-A\nline-from-B\n", "merge resolution")
 
-			val mergeBResolved = project.task<ViewMergeTask>("mergeBResolved")
-			mergeBResolved.view.set(cloneB.path); mergeBResolved.viewsRoot.set(views.path); mergeBResolved.keep.set(true)
+			val mergeBResolved = project.targetViewTask<ViewMergeTask>("mergeBResolved", cloneB, views); mergeBResolved.keep.set(true)
 			mergeBResolved.mergeView()
 
 			assertTrue(File(base, "clean-base.txt").isFile)
@@ -256,17 +225,15 @@ class MultiCloneMergeAndBranchGuardTest {
 
 		GitRepo(File(cloneA, "modules/base")).commitFile("base-a.txt", "A\n", "A base")
 		GitRepo(File(cloneA, "modules/text")).commitFile("shared.txt", "A\n", "A text")
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
-		val mergeA = project.task<ViewMergeTask>("mergeAutoA")
-		mergeA.view.set(cloneA.path); mergeA.viewsRoot.set(views.path)
+		val project = parent.testProject()
+		val mergeA = project.targetViewTask<ViewMergeTask>("mergeAutoA", cloneA, views)
 		mergeA.mergeView()
 
 		GitRepo(File(cloneB, "modules/base")).commitFile("base-b.txt", "B\n", "B base")
 		GitRepo(File(cloneB, "modules/text")).commitFile("shared.txt", "B\n", "B text")
 		val baseCloneHeadBefore = GitRepo(File(cloneB, "modules/base")).requireHeadSha()
 
-		val mergeB = project.task<ViewMergeTask>("mergeAutoB")
-		mergeB.view.set(cloneB.path); mergeB.viewsRoot.set(views.path); mergeB.autoSync.set(true)
+		val mergeB = project.targetViewTask<ViewMergeTask>("mergeAutoB", cloneB, views); mergeB.autoSync.set(true)
 		val err = assertThrows(GradleException::class.java) { mergeB.mergeView() }
 		assertTrue(err.message!!.contains("Auto-sync conflict in text"), err.message)
 
@@ -299,9 +266,8 @@ class MultiCloneMergeAndBranchGuardTest {
 			val oldLauncher = ExternalDiff.launcher
 			ExternalDiff.launcher = { _, _, _ -> true }
 			try {
-				val project = ProjectBuilder.builder().withProjectDir(parent).build()
-				val merge = project.task<ViewMergeTask>("mergePhase2")
-				merge.view.set(cloneDir.path); merge.viewsRoot.set(views.path)
+				val project = parent.testProject()
+				val merge = project.targetViewTask<ViewMergeTask>("mergePhase2", cloneDir, views)
 				merge.diffTool.set(true); merge.keep.set(true)
 				val err = assertThrows(GradleException::class.java) { merge.mergeView() }
 				assertTrue(err.message!!.contains("Conflict in text"), err.message)

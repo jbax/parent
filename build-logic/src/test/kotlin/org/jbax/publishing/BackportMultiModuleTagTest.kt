@@ -1,9 +1,5 @@
 package org.jbax.publishing
 
-import com.github.tomakehurst.wiremock.*
-import com.github.tomakehurst.wiremock.client.WireMock.*
-import com.github.tomakehurst.wiremock.core.*
-import org.gradle.testkit.runner.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -19,7 +15,7 @@ class BackportMultiModuleTagTest : WireMockPublishingTest() {
 			writeText("reactor.publish.backport.username=user\nreactor.publish.backport.password=pass\n")
 			deleteOnExit()
 		}
-		File(projectDir, ".gitignore").writeText("build/\n.gradle/\n")
+		projectDir.writeStandardGitIgnore()
 		File(projectDir, "settings.gradle.kts").writeText("""
 			rootProject.name = "reactor"
 			include(":base", ":text")
@@ -38,8 +34,7 @@ class BackportMultiModuleTagTest : WireMockPublishingTest() {
 				"plugins { id(\"java\"); id(\"org.jbax.versioning-conventions\"); id(\"org.jbax.publishing-conventions\") }\nextra[\"isOss\"] = true\n$dependency"
 			)
 		}
-		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		projectDir.writeMinimalLibsToml()
 		File(projectDir, "gradle.view.properties").writeText("reactor.view=text\nreactor.view.kind=release-tag\n")
 		File(projectDir, "gradle/reactor.properties").writeText(
 			"""
@@ -53,13 +48,10 @@ class BackportMultiModuleTagTest : WireMockPublishingTest() {
 		)
 		listOf("base", "text").forEach { module ->
 			val moduleDir = File(projectDir, module)
-			File(moduleDir, ".gitignore").writeText("build/\n.gradle/\n")
+			moduleDir.writeStandardGitIgnore()
 			moduleDir.gitInitAndCommit().run("tag", "${module}_jdk21.1.0.0")
 		}
-		val result = GradleRunner.create().withProjectDir(projectDir)
-			.withArguments(":text:publishMavenPublicationToBackportRepository", "--stacktrace", "-PtargetJdk=21")
-			.withPluginClasspath().build()
-		result.assertBuildSuccessful()
+		val result = projectDir.gradleRunner(":text:publishMavenPublicationToBackportRepository", "-PtargetJdk=21").buildOk()
 		val pom = server.allServeEvents.map { it.request }.first { it.url.endsWith(".pom") }
 		assertTrue(pom.url.endsWith("text-jdk21-1.0.0.pom"), pom.url)
 		assertTrue(pom.bodyAsString.contains("<artifactId>base-jdk21</artifactId>"), pom.bodyAsString)

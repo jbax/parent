@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testfixtures.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -14,7 +13,7 @@ class InitializeModuleTaskTest {
 		val parent = root.dir("parent")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/reactor.properties").writeText("reactor.base.package=com.example\n")
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
+		val project = parent.testProject()
 		val task = project.tasks.register("initializeModule", InitializeModuleTask::class.java).get()
 		val target = File(root, "my-feature")
 		task.mode.set("INTERNAL"); task.module.set("my-feature"); task.target.set(target.path)
@@ -40,7 +39,7 @@ class InitializeModuleTaskTest {
 	fun `initialize module omits testng suite for junit and none frameworks and respects modulesDir`() {
 		val parent = root.dir("parent")
 		val customModules = root.dir("modules")
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
+		val project = parent.testProject()
 		val task = project.tasks.register("initializeJunit", InitializeModuleTask::class.java).get()
 		task.mode.set("OSS")
 		task.module.set("sample-lib")

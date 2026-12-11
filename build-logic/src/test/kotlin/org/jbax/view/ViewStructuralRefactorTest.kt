@@ -1,8 +1,6 @@
 package org.jbax.view
 
-import groovy.json.*
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -51,12 +49,11 @@ class ViewStructuralRefactorTest {
 		val views = root.dir("views")
 		val source = views.dir("source")
 		source.writeFakeWrapper("#!/bin/sh\nexit 0\n")
-		File(source, "gradle").mkdirs()
-		File(source, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		source.writeMinimalLibsToml()
 		File(source, "gradle/reactor.properties").writeText("reactor.modules.dir=modules\n")
 		File(source, "build-logic").mkdirs()
 		File(source, "settings.gradle.kts").writeText("rootProject.name = \"source\"\n")
-		File(source, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		source.writeReactorBuildScript()
 		source.writeSharedViewManifest(
 			reactor,
 			listOf(Triple("base", base, "module"), Triple("util-core", utilCore, "module"), Triple("app", app, "module")),
@@ -71,22 +68,10 @@ class ViewStructuralRefactorTest {
 		return Lab(reactor, parent, views, source, base, app, utilCore)
 	}
 
-	private fun clone(lab: Lab, slug: String): File {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewCloneTask>("viewClone_$slug")
-		task.sourceView.set(lab.sourceView.path)
-		task.slug.set(slug)
-		task.viewsRoot.set(lab.views.path)
-		task.cloneView()
-		return File(lab.views, slug)
-	}
+	private fun clone(lab: Lab, slug: String): File = lab.parent.testProject().cloneView(lab.views, slug, sourceView = lab.sourceView)
 
 	private inline fun <reified T : TargetViewTask> runTargetTask(lab: Lab, name: String, cloneDir: File, block: T.() -> Unit) {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<T>(name)
-		task.view.set(cloneDir.path)
-		task.viewsRoot.set(lab.views.path)
-		task.block()
+		lab.parent.testProject().targetViewTask<T>(name, cloneDir, lab.views, block)
 	}
 
 	private fun addModule(lab: Lab, cloneDir: File, moduleName: String) =
@@ -315,7 +300,7 @@ class ViewStructuralRefactorTest {
 		assertFalse(File(lab.reactor, ".retired").exists(), "--purge-retired should not archive under .retired")
 
 		/// Now destroy orphan-clone even though its backing reactor/util-core repo is already gone!
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
+		val project = lab.parent.testProject()
 		val destroy = project.task<ViewDestroyTask>("viewDestroy_orphan")
 		destroy.view.set(cloneOrphan.path)
 		destroy.viewsRoot.set(lab.views.path)
@@ -378,7 +363,7 @@ class ViewStructuralRefactorTest {
 		assertFalse("app" in seedsAfterRetire, propsAfterRetire.toString())
 		assertTrue("split-committed" in seedsAfterRetire, propsAfterRetire.toString())
 
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
+		val project = lab.parent.testProject()
 		val rename = project.task<ViewRenameTask>("viewRename_clone_added")
 		rename.view.set(cloneDir.path)
 		rename.newSlug.set("renamed-split")

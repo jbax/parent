@@ -1,15 +1,12 @@
 package org.jbax.publishing
 
-import com.github.tomakehurst.wiremock.*
 import com.github.tomakehurst.wiremock.client.WireMock.*
-import com.github.tomakehurst.wiremock.core.*
 import com.github.tomakehurst.wiremock.http.*
 import org.bouncycastle.bcpg.*
 import org.bouncycastle.jce.provider.*
 import org.bouncycastle.openpgp.*
 import org.bouncycastle.openpgp.jcajce.*
 import org.bouncycastle.openpgp.operator.jcajce.*
-import org.gradle.testkit.runner.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -81,7 +78,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 		configureCentral: Boolean = true
 	): GitRepo {
 		dir.mkdirs()
-		File(dir, ".gitignore").writeText("build/\n.gradle/\n")
+		dir.writeStandardGitIgnore()
 		File(dir, "settings.gradle.kts").writeText(
 			"""
 			rootProject.name = "demo-lib"
@@ -103,8 +100,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 			extra["isOss"] = true
 			""".trimIndent()
 		)
-		File(dir, "gradle").mkdirs()
-		File(dir, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		dir.writeMinimalLibsToml()
 		val centralBlock = if (configureCentral) {
 			"reactor.publish.central.url=http://127.0.0.1:${server.port()}/central\nreactor.publish.central.allow-insecure=true\n"
 		} else ""
@@ -135,10 +131,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 		val proj = File(root, "central-ok")
 		createModuleFixture(proj, secrets)
 
-		val result = GradleRunner.create().withProjectDir(proj)
-			.withArguments("publishMavenPublicationToCentralRepository", "--warning-mode=all", "--stacktrace")
-			.withPluginClasspath().build()
-		result.assertBuildSuccessful()
+		val result = proj.gradleRunner("publishMavenPublicationToCentralRepository", "--warning-mode=all").buildOk()
 		assertFalse(result.output.contains("Invocation of 'Task.project' at execution time"), result.output)
 		assertFalse(result.output.contains("Starting an external process at configuration time"), result.output)
 		assertFalse(result.output.contains("pgp-pass-999"))
@@ -169,8 +162,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 		val badKeySecrets = writeSecrets("bad-key", signingKey = "-----BEGIN PGP PRIVATE KEY BLOCK-----\ntruncated-garbage", signingPassword = "secret-pass-abc")
 		val badKeyDir = File(root, "bad-key")
 		createModuleFixture(badKeyDir, badKeySecrets)
-		val badKeyRes = GradleRunner.create().withProjectDir(badKeyDir)
-			.withArguments("publishMavenPublicationToCentralRepository", "--stacktrace").withPluginClasspath().buildAndFail()
+		val badKeyRes = badKeyDir.gradleRunner("publishMavenPublicationToCentralRepository").buildAndFail()
 		assertTrue(badKeyRes.output.contains("invalid PGP signing key"), badKeyRes.output)
 		assertFalse(badKeyRes.output.contains("truncated-garbage"))
 		assertFalse(badKeyRes.output.contains("secret-pass-abc"))
@@ -180,8 +172,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 		val wrongPassSecrets = writeSecrets("wrong-pass", signingKey = key.armoredSecret, signingPassword = "wrong-passphrase-xyz")
 		val wrongPassDir = File(root, "wrong-pass")
 		createModuleFixture(wrongPassDir, wrongPassSecrets)
-		val wrongPassRes = GradleRunner.create().withProjectDir(wrongPassDir)
-			.withArguments("publishMavenPublicationToCentralRepository", "--stacktrace").withPluginClasspath().buildAndFail()
+		val wrongPassRes = wrongPassDir.gradleRunner("publishMavenPublicationToCentralRepository").buildAndFail()
 		assertTrue(wrongPassRes.output.contains("invalid PGP signing key"), wrongPassRes.output)
 		assertFalse(wrongPassRes.output.contains("wrong-passphrase-xyz"))
 		assertTrue(server.allServeEvents.isEmpty(), "HTTP upload occurred despite wrong passphrase")
@@ -190,8 +181,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 		val missingKeySecrets = writeSecrets("missing-key", signingKey = null, signingPassword = null)
 		val missingKeyDir = File(root, "missing-key")
 		createModuleFixture(missingKeyDir, missingKeySecrets)
-		val missingKeyRes = GradleRunner.create().withProjectDir(missingKeyDir)
-			.withArguments("publishMavenPublicationToCentralRepository", "--stacktrace").withPluginClasspath().buildAndFail()
+		val missingKeyRes = missingKeyDir.gradleRunner("publishMavenPublicationToCentralRepository").buildAndFail()
 		assertTrue(missingKeyRes.output.contains("signing.key is not set"), missingKeyRes.output)
 		assertTrue(server.allServeEvents.isEmpty(), "HTTP upload occurred despite missing signing.key")
 	}
@@ -202,23 +192,20 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 
 		val untagged = File(root, "gate-untagged")
 		createModuleFixture(untagged, missingSecrets, tagVersion = null)
-		val untaggedRes = GradleRunner.create().withProjectDir(untagged)
-			.withArguments("publishMavenPublicationToCentralRepository", "--stacktrace").withPluginClasspath().buildAndFail()
+		val untaggedRes = untagged.gradleRunner("publishMavenPublicationToCentralRepository").buildAndFail()
 		assertTrue(untaggedRes.output.contains("not on an exact tag"), untaggedRes.output)
 		assertFalse(untaggedRes.output.contains("secrets file"))
 
 		val dirty = File(root, "gate-dirty")
 		createModuleFixture(dirty, missingSecrets)
 		File(dirty, "dirty.txt").writeText("uncommitted\n")
-		val dirtyRes = GradleRunner.create().withProjectDir(dirty)
-			.withArguments("publishMavenPublicationToCentralRepository", "--stacktrace").withPluginClasspath().buildAndFail()
+		val dirtyRes = dirty.gradleRunner("publishMavenPublicationToCentralRepository").buildAndFail()
 		assertTrue(dirtyRes.output.contains("working tree is not clean"), dirtyRes.output)
 		assertFalse(dirtyRes.output.contains("secrets file"))
 
 		val worktree = File(root, "gate-worktree")
 		createModuleFixture(worktree, missingSecrets, viewProps = "reactor.view=demo-lib\nreactor.view.kind=worktree\nreactor.version.qualifier=2611260000\n")
-		val wtRes = GradleRunner.create().withProjectDir(worktree)
-			.withArguments("publishMavenPublicationToCentralRepository", "--stacktrace").withPluginClasspath().buildAndFail()
+		val wtRes = worktree.gradleRunner("publishMavenPublicationToCentralRepository").buildAndFail()
 		assertTrue(wtRes.output.contains("Only the reactor or a release-tag"), wtRes.output)
 		assertTrue(server.allServeEvents.isEmpty())
 	}
@@ -230,8 +217,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 		val proj = File(root, "central-retry")
 		createModuleFixture(proj, secrets)
 
-		fun runPublish() = GradleRunner.create().withProjectDir(proj)
-			.withArguments("publishMavenPublicationToCentralRepository", "--stacktrace").withPluginClasspath()
+		fun runPublish() = proj.gradleRunner("publishMavenPublicationToCentralRepository")
 
 		listOf(401, 403, 409, 429, 503).forEach { status ->
 			server.resetAll()
@@ -249,16 +235,14 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 
 		server.resetAll()
 		server.stubFor(put(urlMatching("/central/.*")).willReturn(aResponse().withStatus(201)))
-		assertTrue(runPublish().build().output.contains("BUILD SUCCESSFUL"))
+		runPublish().buildOk()
 	}
 
 	@Test
 	fun `publishToMavenLocal succeeds with zero signing key or secrets configured even when Central URL is set`() {
 		val proj = File(root, "local-no-secrets")
 		createModuleFixture(proj, secrets = null)
-		val result = GradleRunner.create().withProjectDir(proj)
-			.withArguments("publishToMavenLocal", "--stacktrace").withPluginClasspath().build()
-		result.assertBuildSuccessful()
+		val result = proj.gradleRunner("publishToMavenLocal").buildOk()
 		assertTrue(server.allServeEvents.isEmpty())
 	}
 }

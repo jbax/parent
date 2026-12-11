@@ -1,7 +1,6 @@
 package org.jbax.view
 
 import groovy.json.*
-import org.gradle.testkit.runner.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -120,12 +119,11 @@ class ViewListTaskTest {
 		/// End-to-end Gradle CLI execution in both text and --json modes.
 		val parentDir = root.dir("parent")
 		File(parentDir, "settings.gradle.kts").writeText("rootProject.name = \"parent\"\n")
-		File(parentDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		parentDir.writeReactorBuildScript()
 		File(parentDir, "gradle").mkdirs()
 		File(parentDir, "gradle/reactor.properties").writeText("reactor.views.root=${views.absolutePath}\n")
 
-		val textOut = GradleRunner.create().withProjectDir(parentDir)
-			.withArguments("viewList", "--stacktrace").withPluginClasspath().build().output
+		val textOut = parentDir.gradleRunner("viewList").build().output
 		val idxGamma = textOut.indexOf("gamma-conflict\tworktree")
 		val idxBeta = textOut.indexOf("beta-failing\tworktree\tfailing-tests(3)")
 		val idxAlpha = textOut.indexOf("alpha-clean\tshared\tclean")
@@ -133,8 +131,7 @@ class ViewListTaskTest {
 		assertTrue(idxGamma in 0 until idxBeta && idxBeta < idxAlpha && idxAlpha < idxDelta, textOut)
 		assertTrue(textOut.contains(conflictView.canonicalFile.absolutePath), textOut)
 
-		val jsonOut = GradleRunner.create().withProjectDir(parentDir)
-			.withArguments("viewList", "--json", "--stacktrace").withPluginClasspath().build().output
+		val jsonOut = parentDir.gradleRunner("viewList", "--json").build().output
 		assertTrue(jsonOut.contains("\"state\": \"failing-tests(3)\""), jsonOut)
 		assertTrue(jsonOut.contains("\"createdAt\": \"2026-11-27T14:00:00Z\""), jsonOut)
 	}

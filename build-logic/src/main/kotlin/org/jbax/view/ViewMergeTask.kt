@@ -99,7 +99,7 @@ abstract class ViewMergeTask : TargetViewTask() {
 	private fun collectModifiedParticipants(manifest: ViewManifest, all: List<ViewParticipant>): List<ViewParticipant> = all.filter { p ->
 		if (p.isCloneAdded()) return@filter false
 		if (p.worktreeGit().commitCount("${p.base}..${manifest.branch}") == 0) { logger.lifecycle("skip {} (no commits)", p.name); return@filter false }
-		requireReadyBaseRepo(p.name, p.repo, p.base)
+		p.requireReadyBaseRepo()
 		true
 	}
 
@@ -205,7 +205,7 @@ abstract class ViewMergeTask : TargetViewTask() {
 		if (!allowRetire.isTrue) fail("View '${manifest.view}' retires reactor module(s): ${retiredParticipants.namesCsv()}.\nRe-run with --allow-retire to archive them atomically during viewMerge.")
 		retiredParticipants.forEach { p ->
 			if (!p.repo.isDirectory) fail("Cannot retire '${p.name}': reactor repository no longer exists at ${p.repo.path}")
-			requireReadyBaseRepo(p.name, p.repo, p.base)
+			p.requireReadyBaseRepo()
 		}
 
 		val reactorRoot = manifest.resolvedReactorModulesDir()?.ifDir() ?: return
@@ -274,7 +274,7 @@ abstract class ViewMergeTask : TargetViewTask() {
 			val (changed, untracked) = p.worktreeGit().changedAndUntrackedFiles(p.base)
 			(changed + untracked).takeIf { it.isNotEmpty() }?.let { p to it }
 		}
-		changes.forEach { (p, _) -> requireReadyBaseRepo(p.name, p.repo, p.base) }
+		changes.forEach { (p, _) -> p.requireReadyBaseRepo() }
 		changes.forEach { (p, paths) ->
 			val worktree = p.worktree!!
 			paths.forEach { path ->

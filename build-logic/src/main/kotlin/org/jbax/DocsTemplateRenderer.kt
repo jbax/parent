@@ -237,13 +237,13 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 				if (args.size != 2) return err("INCLUDE_SNIPPET requires (file, tag)")
 				val file = resolver.resolve(args[0]) ?: return
 				val snippet = extractTaggedSnippet(file, args[1]) ?: return
-				appendCodeBlock(out, languageFor(file), formatCodeLines(snippet))
+				appendCodeBlock(out, file, snippet)
 			}
 			"INCLUDE_CLASS" -> {
 				val target = args.firstOrNull() ?: return err("INCLUDE_CLASS requires a class or file")
 				val file = resolver.resolveSource(target) ?: return
 				val lines = extractClass(file) ?: return
-				appendCodeBlock(out, languageFor(file), formatCodeLines(lines))
+				appendCodeBlock(out, file, lines)
 			}
 			"INCLUDE_METHOD" -> {
 				val spec = args.firstOrNull() ?: return err("INCLUDE_METHOD requires ClassName.methodName")
@@ -251,7 +251,7 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 				if (dot <= 0 || dot == spec.lastIndex) return err("INCLUDE_METHOD expects ClassName.methodName, got '$spec'")
 				val file = resolver.resolveSource(spec.substring(0, dot)) ?: return
 				val lines = extractMethod(file, spec.substring(dot + 1)) ?: return
-				appendCodeBlock(out, languageFor(file), formatCodeLines(lines))
+				appendCodeBlock(out, file, lines)
 			}
 			"RENDER_CONTENT" -> {
 				val target = args.firstOrNull() ?: return err("RENDER_CONTENT requires a file path")
@@ -290,7 +290,7 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 			}
 			else -> return err("INCLUDE_CONTENT accepts 1 to 3 arguments")
 		}
-		appendCodeBlock(out, languageFor(file), formatCodeLines(selected))
+		appendCodeBlock(out, file, selected)
 	}
 
 	private fun resolveInlineDirectives(line: String, destFile: File): String = transformOutsideCodeSpans(line) { segment ->
@@ -331,7 +331,7 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 			val crossMatch = CROSS_SECTION_LINK.matchEntire(trimmed)
 			when {
 				crossMatch != null -> {
-					val targetMd = crossMatch.groupValues[1].trim()
+					val targetMd = crossMatch.trimmedGroup()
 					val heading = crossMatch.groupValues[2].trim()
 					val targetTemplate = resolvePath(templatesDir, targetMd)
 					if (!targetTemplate.isFile) {
@@ -358,7 +358,7 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 			at(template, lineNo) {
 				transformOutsideCodeSpans(line) { segment ->
 					MARKDOWN_LINK.findAll(segment).forEach { match ->
-						val raw = match.groupValues[1].trim()
+						val raw = match.trimmedGroup()
 						if (raw.isEmpty() || raw.contains("://") || raw.startsWith("mailto:")) return@forEach
 						if (raw.startsWith("#")) { verifyAnchor(raw.removePrefix("#"), raw, currentHeadings, template.name); return@forEach }
 						val pathPart = raw.substringBefore('#')
@@ -481,8 +481,8 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 		return trimmed.joinToString("\n") { if (it.length >= indent) it.substring(indent) else it.trimStart() }
 	}
 
-	private fun appendCodeBlock(out: StringBuilder, lang: String, body: String) {
-		out.append("```").append(lang).append('\n').append(body.trimEnd('\n')).append("\n```\n")
+	private fun appendCodeBlock(out: StringBuilder, file: File, lines: List<String>) {
+		out.append("```").append(languageFor(file)).append('\n').append(formatCodeLines(lines).trimEnd('\n')).append("\n```\n")
 	}
 
 	private fun languageFor(file: File): String = when (val ext = file.extension.lowercase()) {
@@ -513,12 +513,14 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 		val seen = HashSet<String>()
 		forEachMarkdownLine(markdown.lines()) { _, line ->
 			val match = HEADING_REGEX.matchEntire(line.trim()) ?: return@forEachMarkdownLine
-			val title = match.groupValues[1].trim().trimEnd('#').trim()
+			val title = match.trimmedGroup().trimEnd('#').trim()
 			val key = normalizeHeadingKey(title)
 			if (seen.add(key)) headings += HeadingInfo(title, key, toGithubAnchor(title))
 		}
 		return headings
 	}
+
+	private fun MatchResult.trimmedGroup(index: Int = 1): String = groupValues[index].trim()
 
 	private fun normalizeHeadingKey(heading: String): String = heading.replace("`", "").trim().lowercase()
 

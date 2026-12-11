@@ -32,17 +32,20 @@ internal fun Project.configureReactorShading() {
 	}
 }
 
+private fun Project.mainSourceSet(): SourceSet = extensions.getByType(SourceSetContainer::class.java).getByName("main")
+
 private fun Project.configurePostShadeJar(reactorBasePackage: String, projectPathNamespace: String) {
+	val depsDir = layout.buildDirectory.dir("deps")
 	val copyDeps = tasks.register("copyDeps", Copy::class.java) {
 		from(configurations.getByName("runtimeClasspath"))
-		into(layout.buildDirectory.dir("deps"))
+		into(depsDir)
 		duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 	}
 	val extra = extensions.extraProperties
 	tasks.register("postShadeJar", ShadowJar::class.java) {
 		dependsOn("jar", copyDeps)
 		from(provider { layout.buildDirectory.file("libs/${project.name}-${project.version}.jar") })
-		from(layout.buildDirectory.dir("deps"))
+		from(depsDir)
 		configurations.set(emptyList())
 
 		val shadeSuffix = artifactIdSuffix()
@@ -65,9 +68,8 @@ private fun Project.configurePostShadeJar(reactorBasePackage: String, projectPat
 			attributes(attrs)
 		}
 
-		val mainSourceFiles = project.extensions.getByType(SourceSetContainer::class.java).getByName("main").allSource
+		val mainSourceFiles = project.mainSourceSet().allSource
 		val shadeTargets = listOfNotNull(extraString("agentClass"), extraString("mainClass"))
-		val depsDir = layout.buildDirectory.dir("deps")
 		val relocationPrefix = extraString("relocationPrefix") ?: projectPathNamespace
 		inputs.property("relocationTarget", "$reactorBasePackage.$relocationPrefix")
 		doFirst {
@@ -143,7 +145,7 @@ private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePa
 		duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 	}
 
-	val mainSourceSet = extensions.getByType(SourceSetContainer::class.java).getByName("main")
+	val mainSourceSet = mainSourceSet()
 	val compileJavaTask = tasks.named("compileJava", JavaCompile::class.java)
 	val patchArg = moduleName?.let { "$it=${classesDir.file.absolutePath}" }
 

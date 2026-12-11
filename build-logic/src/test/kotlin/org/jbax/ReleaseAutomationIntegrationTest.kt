@@ -24,7 +24,7 @@ class ReleaseAutomationIntegrationTest {
 		baseGit: Boolean = true
 	): Map<String, File> {
 		val parent = root.dir("parent")
-		File(parent, ".gitignore").writeText("build/\n.gradle/\n")
+		parent.writeStandardGitIgnore()
 		parent.writeFakeWrapper()
 		File(parent, "build-logic").mkdirs()
 		File(parent, "build-logic/.gitkeep").writeText("")
@@ -79,11 +79,11 @@ class ReleaseAutomationIntegrationTest {
 				}
 			""".trimIndent()
 		)
-		File(parent, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		parent.writeReactorBuildScript()
 		File(parent, "gradle.properties").writeText("org.gradle.jvmargs=-Xmx1g\n")
 
 		val base = root.dir("base")
-		File(base, ".gitignore").writeText("build/\n.gradle/\n")
+		base.writeStandardGitIgnore()
 		File(base, "settings.gradle.kts").writeText("rootProject.name = \"base\"\n")
 		File(base, "build.gradle.kts").writeText(
 			"""
@@ -103,7 +103,7 @@ class ReleaseAutomationIntegrationTest {
 		if (baseGit) base.gitInitAndCommit("base init", branch = "main").run("tag", "base_jdk27.0.9.0")
 
 		val text = root.dir("text")
-		File(text, ".gitignore").writeText("build/\n.gradle/\n")
+		text.writeStandardGitIgnore()
 		File(text, "settings.gradle.kts").writeText("rootProject.name = \"text\"\n")
 		val benchDep = if (includeBenchmark) "\n\ttestImplementation(project(\":benchmark\"))" else ""
 		File(text, "build.gradle.kts").writeText(
@@ -144,7 +144,7 @@ class ReleaseAutomationIntegrationTest {
 		val result = mutableMapOf("parent" to parent, "base" to base, "text" to text)
 		if (includeBenchmark) {
 			val bench = root.dir("benchmark")
-			File(bench, ".gitignore").writeText("build/\n.gradle/\n")
+			bench.writeStandardGitIgnore()
 			File(bench, "settings.gradle.kts").writeText("rootProject.name = \"benchmark\"\n")
 			File(bench, "build.gradle.kts").writeText(
 				"""
@@ -169,14 +169,10 @@ class ReleaseAutomationIntegrationTest {
 	}
 
 	private fun runGradle(dir: File, vararg args: String): BuildResult =
-		GradleRunner.create().withProjectDir(dir)
-			.withArguments(*args, "--warning-mode=all", "--stacktrace")
-			.withPluginClasspath().build()
+		dir.gradleRunner(*args, "--warning-mode=all").build()
 
 	private fun runGradleFail(dir: File, vararg args: String): BuildResult =
-		GradleRunner.create().withProjectDir(dir)
-			.withArguments(*args, "--warning-mode=all", "--stacktrace")
-			.withPluginClasspath().buildAndFail()
+		dir.gradleRunner(*args, "--warning-mode=all").buildAndFail()
 
 	@Test
 	fun `full automated release train with test cycle, tag reuse, detached build, status, publish, and cleanup`() {
@@ -312,13 +308,12 @@ class ReleaseAutomationIntegrationTest {
 	@Test
 	fun `qualified version and secrets guards fail cleanly before remote publish`() {
 		val proj = root.dir("manifest-gate")
-		File(proj, ".gitignore").writeText("build/\n.gradle/\n")
+		proj.writeStandardGitIgnore()
 		File(proj, "settings.gradle.kts").writeText("rootProject.name = \"text\"\n")
 		File(proj, "build.gradle.kts").writeText(
 			"plugins { id(\"org.jbax.publishing-conventions\") }\ngroup = \"org.jbax\"\nversion = \"1.0.0-rc.1\"\n"
 		)
-		File(proj, "gradle").mkdirs()
-		File(proj, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		proj.writeMinimalLibsToml()
 		File(proj, "gradle/reactor.properties").writeText(
 			"""
 			reactor.group=org.jbax

@@ -100,7 +100,7 @@ class StrictTestEnforcementTestKitTest {
 			}
 			"""
 		)
-		assertEquals(TaskOutcome.SUCCESS, runGradle(root, "test").build().task(":test")?.outcome)
+		runGradle(root, "test").build().assertSucceeded(":test")
 
 		val failureCases = listOf(
 			Triple(
@@ -187,7 +187,7 @@ class StrictTestEnforcementTestKitTest {
 		)
 		val pkgIgnoredRun = runGradle(root, "test").buildAndFail()
 		pkgIgnoredRun.assertFailed(":test")
-		assertTrue(pkgIgnoredRun.output.contains("demo.pkg.package-info"), pkgIgnoredRun.output)
+		pkgIgnoredRun.assertOutputContains("demo.pkg.package-info")
 	}
 
 	@Test
@@ -210,7 +210,7 @@ class StrictTestEnforcementTestKitTest {
 			}
 			"""
 		)
-		assertEquals(TaskOutcome.SUCCESS, runGradle(root, "test").build().task(":test")?.outcome)
+		runGradle(root, "test").build().assertSucceeded(":test")
 
 		val failureCases = listOf(
 			Triple("demo/SampleTest.java", SKIPPED_JUNIT5_TEST, "test(s) were skipped"),
@@ -279,7 +279,7 @@ class StrictTestEnforcementTestKitTest {
 			}
 			"""
 		)
-		assertEquals(TaskOutcome.SUCCESS, runGradle(root, "test").build().task(":test")?.outcome)
+		runGradle(root, "test").build().assertSucceeded(":test")
 
 		clearTestSources(root)
 		writeTestFile(
@@ -295,7 +295,7 @@ class StrictTestEnforcementTestKitTest {
 		)
 		val assumeRun = runGradle(root, "test").buildAndFail()
 		assumeRun.assertFailed(":test")
-		assertTrue(assumeRun.output.contains("test(s) were skipped"), assumeRun.output)
+		assumeRun.assertOutputContains("test(s) were skipped")
 
 		clearTestSources(root)
 		writeTestFile(
@@ -311,7 +311,7 @@ class StrictTestEnforcementTestKitTest {
 		)
 		val ignoreRun = runGradle(root, "test").buildAndFail()
 		ignoreRun.assertFailed(":test")
-		assertTrue(ignoreRun.output.contains("@org.junit.Ignore"), ignoreRun.output)
+		ignoreRun.assertOutputContains("@org.junit.Ignore")
 	}
 
 	@Test
@@ -339,19 +339,19 @@ class StrictTestEnforcementTestKitTest {
 
 		// 1. Default enabled: fails with zero configuration.
 		val defaultFail = runGradle(root, ":defaultStrict:test").buildAndFail()
-		assertTrue(defaultFail.output.contains("@org.junit.jupiter.api.Disabled"), defaultFail.output)
+		defaultFail.assertOutputContains("@org.junit.jupiter.api.Disabled")
 
 		// 2. Per-project ext["enforceStrictTests"] = false allows skipped/disabled test to pass.
-		assertEquals(TaskOutcome.SUCCESS, runGradle(root, ":projectOptOut:test").build().task(":projectOptOut:test")?.outcome)
+		runGradle(root, ":projectOptOut:test").build().assertSucceeded(":projectOptOut:test")
 
 		// 3. CLI -PenforceStrictTests=true and -Preactor.test.strict=true override per-project opt-out and invalidate UP-TO-DATE cache.
 		val cliForceFail = runGradle(root, ":projectOptOut:test", "-PenforceStrictTests=true").buildAndFail()
 		cliForceFail.assertFailed(":projectOptOut:test")
-		assertTrue(cliForceFail.output.contains("test(s) were skipped"), cliForceFail.output)
+		cliForceFail.assertOutputContains("test(s) were skipped")
 
 		val cliReactorKeyFail = runGradle(root, ":projectOptOut:test", "-Preactor.test.strict=true").buildAndFail()
 		cliReactorKeyFail.assertFailed(":projectOptOut:test")
-		assertTrue(cliReactorKeyFail.output.contains("test(s) were skipped"), cliReactorKeyFail.output)
+		cliReactorKeyFail.assertOutputContains("test(s) were skipped")
 
 		// 4. CLI -PenforceStrictTests=false overrides default and per-project ext["enforceStrictTests"] = true.
 		val cliDisablePass = runGradle(root, ":defaultStrict:test", ":projectStrict:test", "-PenforceStrictTests=false").build()
@@ -360,11 +360,11 @@ class StrictTestEnforcementTestKitTest {
 
 		// 5. reactor.test.strict=false in gradle/reactor.properties disables globally while per-project ext=true still enforces.
 		reactorProps.writeText("reactor.modules.dir=modules\nreactor.test.framework=junit\nreactor.test.strict=false\n")
-		assertEquals(TaskOutcome.SUCCESS, runGradle(root, ":defaultStrict:test", "--rerun").build().task(":defaultStrict:test")?.outcome)
+		runGradle(root, ":defaultStrict:test", "--rerun").build().assertSucceeded(":defaultStrict:test")
 		val propOverriddenByProject = runGradle(root, ":projectStrict:test").buildAndFail()
-		assertTrue(propOverriddenByProject.output.contains("@org.junit.jupiter.api.Disabled"), propOverriddenByProject.output)
+		propOverriddenByProject.assertOutputContains("@org.junit.jupiter.api.Disabled")
 		val propOverriddenByCli = runGradle(root, ":defaultStrict:test", "-Preactor.test.strict=true").buildAndFail()
-		assertTrue(propOverriddenByCli.output.contains("@org.junit.jupiter.api.Disabled"), propOverriddenByCli.output)
+		propOverriddenByCli.assertOutputContains("@org.junit.jupiter.api.Disabled")
 
 		// 6. Global settings extra["enforceStrictTests"] = false overrides reactor.test.strict=true, with selective opt-in.
 		reactorProps.writeText("reactor.modules.dir=modules\nreactor.test.framework=junit\nreactor.test.strict=true\n")
@@ -379,14 +379,14 @@ class StrictTestEnforcementTestKitTest {
 			"""
 		)
 
-		assertEquals(TaskOutcome.SUCCESS, runGradle(root, ":defaultStrict:test", "--rerun").build().task(":defaultStrict:test")?.outcome)
+		runGradle(root, ":defaultStrict:test", "--rerun").build().assertSucceeded(":defaultStrict:test")
 		assertTrue(runGradle(root, ":projectStrict:test").buildAndFail().output.contains("@org.junit.jupiter.api.Disabled"))
 		assertTrue(runGradle(root, ":settingsStrict:test").buildAndFail().output.contains("test(s) were skipped"))
 
 		// 7. CLI -PenforceStrictTests=true overrides global settings extra["enforceStrictTests"] = false.
 		val cliOverridesSettingsFail = runGradle(root, ":defaultStrict:test", "-PenforceStrictTests=true").buildAndFail()
 		cliOverridesSettingsFail.assertFailed(":defaultStrict:test")
-		assertTrue(cliOverridesSettingsFail.output.contains("@org.junit.jupiter.api.Disabled"), cliOverridesSettingsFail.output)
+		cliOverridesSettingsFail.assertOutputContains("@org.junit.jupiter.api.Disabled")
 
 		// 8. CLI -PenforceStrictTests=false overrides selective per-project opt-in.
 		val cliOverridesSelectivePass = runGradle(root, ":projectStrict:test", "--rerun", ":settingsStrict:test", "--rerun", "-PenforceStrictTests=false").build()
@@ -403,10 +403,10 @@ class StrictTestEnforcementTestKitTest {
 		writeConventionsBuild(root)
 		writeTestFile(root, "demo/SampleTest.java", DISABLED_JUNIT5_TEST)
 
-		assertEquals(TaskOutcome.SUCCESS, runGradle(root, "test").build().task(":test")?.outcome)
+		runGradle(root, "test").build().assertSucceeded(":test")
 		val forced = runGradle(root, "test", "-PenforceStrictTests=true").buildAndFail()
 		forced.assertFailed(":test")
-		assertTrue(forced.output.contains("@org.junit.jupiter.api.Disabled"), forced.output)
+		forced.assertOutputContains("@org.junit.jupiter.api.Disabled")
 	}
 
 	@Test
@@ -454,7 +454,7 @@ class StrictTestEnforcementTestKitTest {
 		)
 		val testNgZeroFail = runGradle(testNgRoot, "test", "-PsuiteFile=${emptySuite.path}").buildAndFail()
 		testNgZeroFail.assertFailed(":test")
-		assertTrue(testNgZeroFail.output.contains("0 tests executed"), testNgZeroFail.output)
+		testNgZeroFail.assertOutputContains("0 tests executed")
 
 		val testNgDisabledPass = runGradle(testNgRoot, "test", "-PsuiteFile=${emptySuite.path}", "-Preactor.test.require-executed=false").build()
 		testNgDisabledPass.assertSucceeded(":test")
@@ -467,8 +467,8 @@ class StrictTestEnforcementTestKitTest {
 				""".trimIndent() + "\n"
 			)
 		}
-		assertEquals(TaskOutcome.SUCCESS, runGradle(testNgRoot, "test", "-PsuiteFile=${validSuite.path}").build().task(":test")?.outcome)
-		assertEquals(TaskOutcome.UP_TO_DATE, runGradle(testNgRoot, "test", "-PsuiteFile=${validSuite.path}").build().task(":test")?.outcome)
+		runGradle(testNgRoot, "test", "-PsuiteFile=${validSuite.path}").build().assertSucceeded(":test")
+		runGradle(testNgRoot, "test", "-PsuiteFile=${validSuite.path}").build().assertOutcome(":test", TaskOutcome.UP_TO_DATE)
 
 		// 2. JUnit 5: test classes with 0 @Test methods fail when reactor.test.require-executed=true, pass when false, pass on real test & UP-TO-DATE.
 		val junitRoot = tempDir.dir("require-exec-junit")
@@ -480,7 +480,7 @@ class StrictTestEnforcementTestKitTest {
 		writeConventionsBuild(junitRoot, "tasks.withType<Test>().configureEach { failOnNoDiscoveredTests.set(false) }")
 
 		// NO-SOURCE passes cleanly without tripping the guard.
-		assertEquals(TaskOutcome.NO_SOURCE, runGradle(junitRoot, "test").build().task(":test")?.outcome)
+		runGradle(junitRoot, "test").build().assertOutcome(":test", TaskOutcome.NO_SOURCE)
 
 		writeTestFile(
 			junitRoot,
@@ -494,7 +494,7 @@ class StrictTestEnforcementTestKitTest {
 		)
 		val junitZeroFail = runGradle(junitRoot, "test").buildAndFail()
 		junitZeroFail.assertFailed(":test")
-		assertTrue(junitZeroFail.output.contains("0 tests executed"), junitZeroFail.output)
+		junitZeroFail.assertOutputContains("0 tests executed")
 
 		val junitDisabledPass = runGradle(junitRoot, "test", "-Preactor.test.require-executed=false").build()
 		junitDisabledPass.assertSucceeded(":test")
@@ -510,7 +510,7 @@ class StrictTestEnforcementTestKitTest {
 			}
 			"""
 		)
-		assertEquals(TaskOutcome.SUCCESS, runGradle(junitRoot, "test").build().task(":test")?.outcome)
-		assertEquals(TaskOutcome.UP_TO_DATE, runGradle(junitRoot, "test").build().task(":test")?.outcome)
+		runGradle(junitRoot, "test").build().assertSucceeded(":test")
+		runGradle(junitRoot, "test").build().assertOutcome(":test", TaskOutcome.UP_TO_DATE)
 	}
 }

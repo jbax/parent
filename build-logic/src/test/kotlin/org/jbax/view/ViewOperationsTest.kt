@@ -2,11 +2,9 @@ package org.jbax.view
 
 import groovy.json.*
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.Assumptions.*
 import org.junit.jupiter.api.io.*
 import java.io.*
 import java.nio.file.*
@@ -19,7 +17,7 @@ class ViewOperationsTest {
 
 	private fun parentRepo(reactorProps: String? = null, withWrapper: Boolean = false): Pair<File, String> {
 		val parent = root.dir("parent")
-		File(parent, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
+		parent.writeFixtureSettings()
 		File(parent, "build.gradle.kts").writeText("// fixture\n")
 		if (withWrapper) parent.writeFakeWrapper()
 		File(parent, "gradle").mkdirs()
@@ -36,14 +34,14 @@ class ViewOperationsTest {
 	private inline fun <reified T : Task> Project.task(name: String): T =
 		tasks.register(name, T::class.java).get()
 
-	private fun clone(pv: ProjectView, slug: String = "clone"): File {
-		val task = pv.project.task<ViewCloneTask>("viewClone-$slug")
-		task.sourceView.set(File(pv.views, "source").path)
-		task.slug.set(slug)
-		task.viewsRoot.set(pv.views.path)
-		task.cloneView()
-		return File(pv.views, slug)
-	}
+	private fun clone(pv: ProjectView, slug: String = "clone", taskName: String = "viewClone-$slug", block: ViewCloneTask.() -> Unit = {}): File =
+		pv.project.cloneView(pv.views, slug, taskName = taskName, block = block)
+
+	private fun renameView(pv: ProjectView, name: String, clone: File, newSlug: String): ViewRenameTask =
+		pv.project.targetViewTask<ViewRenameTask>(name, clone, pv.views) { this.newSlug.set(newSlug) }
+
+	private fun fromTagTask(project: Project, name: String, tag: String, slug: String, views: File): ViewFromTagTask =
+		project.task<ViewFromTagTask>(name).apply { this.tag.set(tag); this.slug.set(slug); viewsRoot.set(views.path) }
 
 	@Test
 	fun `clone creates worktrees and destroy removes them`() {
@@ -52,9 +50,7 @@ class ViewOperationsTest {
 		assertTrue(File(clone, ".view.json").isFile)
 		assertEquals("worktree", manifest(clone)["kind"])
 		assertTrue(File(clone, "modules/text/build.gradle.kts").isFile)
-		val destroy = pv.project.task<ViewDestroyTask>("viewDestroy")
-		destroy.view.set(clone.path)
-		destroy.viewsRoot.set(pv.views.path)
+		val destroy = pv.project.targetViewTask<ViewDestroyTask>("viewDestroy", clone, pv.views)
 		destroy.destroy()
 		assertFalse(clone.exists())
 		assertFalse(GitRepo(text).run("worktree", "list").contains("view/"))
@@ -63,24 +59,13 @@ class ViewOperationsTest {
 	@Test
 	fun `clone supports explicit plain branch names`() {
 		val (pv, base, text) = fixture()
-		val task = pv.project.task<ViewCloneTask>("viewClone-oss")
-		task.sourceView.set(File(pv.views, "source").path)
-		task.slug.set("wave1-oss")
-		task.branch.set("oss")
-		task.viewsRoot.set(pv.views.path)
-		task.cloneView()
-		val clone = File(pv.views, "wave1-oss")
+		val clone = clone(pv, "wave1-oss", taskName = "viewClone-oss") { branch.set("oss") }
 		assertEquals("oss", manifest(clone)["branch"])
 		assertEquals("oss", GitRepo(File(clone, "modules/base")).branch())
 		assertEquals("oss", GitRepo(File(clone, "modules/text")).branch())
 		assertEquals("oss", readPropertiesFile(clone.viewPropsFile)[ReactorConfig.KEY_VIEW_BRANCH])
 		validateWorktreeTree(clone, ViewManifest.read(clone))
-		val bad = pv.project.task<ViewCloneTask>("viewClone-bad-branch")
-		bad.sourceView.set(File(pv.views, "source").path)
-		bad.slug.set("bad-oss")
-		bad.branch.set("bad..branch")
-		bad.viewsRoot.set(pv.views.path)
-		assertThrows(GradleException::class.java) { bad.cloneView() }
+		assertThrows(GradleException::class.java) { clone(pv, "bad-oss", taskName = "viewClone-bad-branch") { branch.set("bad..branch") } }
 		assertTrue(GitRepo(base).branchExists("oss"))
 		assertTrue(GitRepo(text).branchExists("oss"))
 	}
@@ -95,12 +80,7 @@ class ViewOperationsTest {
 		baseGit.run("checkout", "main")
 		assertFalse(GitRepo(text).branchExists("oss"))
 
-		val task = pv.project.task<ViewCloneTask>("viewClone-reuse-oss")
-		task.sourceView.set(File(pv.views, "source").path)
-		task.slug.set("wave2-oss")
-		task.branch.set("oss")
-		task.viewsRoot.set(pv.views.path)
-		task.cloneView()
+		clone(pv, "wave2-oss", taskName = "viewClone-reuse-oss") { branch.set("oss") }
 
 		val clone = File(pv.views, "wave2-oss")
 		assertEquals("oss", GitRepo(File(clone, "modules/base")).branch())
@@ -135,7 +115,7 @@ class ViewOperationsTest {
 		File(view, "build-logic/settings.gradle.kts").writeText("rootProject.name = \"build-logic\"\n")
 		val reactor = File(root, "reactor")
 		view.writeSharedViewManifest(reactor, listOf(Triple("base", base, "module"), Triple("reports", nested, "nested-build")), planHashChar = 'b')
-		val pv = ProjectView(ProjectBuilder.builder().withProjectDir(root.dir("project")).build(), views)
+		val pv = ProjectView(root.dir("project").testProject(), views)
 
 		val clone = clone(pv, "nested-clone")
 		assertTrue(File(clone, "modules/reports/settings.gradle.kts").isFile)
@@ -150,11 +130,7 @@ class ViewOperationsTest {
 			"the clone must include the scaffold build-logic so nested builds and the root share one included build"
 		)
 
-		val rename = pv.project.task<ViewRenameTask>("viewRename")
-		rename.view.set(clone.path)
-		rename.newSlug.set("renamed-clone")
-		rename.viewsRoot.set(pv.views.path)
-		rename.renameView()
+		renameView(pv, "viewRename", clone, "renamed-clone").renameView()
 		val renamed = File(pv.views, "renamed-clone")
 		assertTrue(
 			Files.isSymbolicLink(File(renamed, "parent-scaffold/build-logic").toPath()),
@@ -198,9 +174,7 @@ class ViewOperationsTest {
 		val (pv, _, text) = fixture()
 		val clone = clone(pv)
 		GitRepo(text).commitFile("base-change.txt", "base\n", "base change")
-		val sync = pv.project.task<ViewSyncTask>("viewSync")
-		sync.view.set(clone.path)
-		sync.viewsRoot.set(pv.views.path)
+		val sync = pv.project.targetViewTask<ViewSyncTask>("viewSync", clone, pv.views)
 		sync.sync()
 		assertTrue(File(clone, "modules/text/base-change.txt").isFile)
 	}
@@ -210,15 +184,11 @@ class ViewOperationsTest {
 		val (pv, _, text) = fixture()
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("clone-change.txt", "clone\n", "clone change")
-		val merge = pv.project.task<ViewMergeTask>("viewMerge")
-		merge.view.set(clone.path)
-		merge.viewsRoot.set(pv.views.path)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMerge", clone, pv.views)
 		merge.dryRun.set(true)
 		merge.mergeView()
 		assertFalse(File(text, "clone-change.txt").exists())
-		val real = pv.project.task<ViewMergeTask>("viewMergeReal")
-		real.view.set(clone.path)
-		real.viewsRoot.set(pv.views.path)
+		val real = pv.project.targetViewTask<ViewMergeTask>("viewMergeReal", clone, pv.views)
 		real.keep.set(true)
 		real.mergeView()
 		assertTrue(File(text, "clone-change.txt").isFile)
@@ -229,11 +199,7 @@ class ViewOperationsTest {
 		val (pv, _, _) = fixture()
 		val clone = clone(pv)
 		val stamp = manifest(clone)["timestamp"]
-		val rename = pv.project.task<ViewRenameTask>("viewRename")
-		rename.view.set(clone.path)
-		rename.newSlug.set("renamed")
-		rename.viewsRoot.set(pv.views.path)
-		rename.renameView()
+		renameView(pv, "viewRename", clone, "renamed").renameView()
 		val target = File(pv.views, "renamed")
 		assertTrue(File(target, ".view.json").isFile)
 		assertEquals("view/$stamp-renamed", manifest(target)["branch"])
@@ -292,12 +258,8 @@ class ViewOperationsTest {
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
 		GitRepo(base).run("tag", "base_jdk27.1.0.0")
 		val views = root.dir("views")
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
-		val task = project.task<ViewFromTagTask>("viewFromTag")
-		task.tag.set("text_jdk27.1.0.0")
-		task.slug.set("release")
-		task.viewsRoot.set(views.path)
-		task.createFromTag()
+		val project = parent.testProject()
+		fromTagTask(project, "viewFromTag", "text_jdk27.1.0.0", "release", views).createFromTag()
 		val view = File(views, "release")
 		assertTrue(File(view, "modules/text/release-dependencies.toml").isFile)
 		assertTrue(File(view, "modules/base/build.gradle.kts").isFile)
@@ -306,9 +268,7 @@ class ViewOperationsTest {
 		assertTrue(props.contains("reactor.target.jdk=27"))
 		assertTrue(props.contains("reactor.version.tag-based=true"))
 		assertEquals("release-tag", manifest(view)["kind"])
-		val destroy = project.task<ViewDestroyTask>("viewDestroyTag")
-		destroy.view.set(view.path)
-		destroy.viewsRoot.set(views.path)
+		val destroy = project.targetViewTask<ViewDestroyTask>("viewDestroyTag", view, views)
 		destroy.destroy()
 		assertFalse(view.exists())
 		val parentWorktrees = GitRepo(parent).worktreeList()
@@ -321,9 +281,7 @@ class ViewOperationsTest {
 		val (pv, _, text) = fixture()
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("dump.txt", "dump\n", "dump change")
-		val merge = pv.project.task<ViewMergeTask>("viewDump")
-		merge.view.set(clone.path)
-		merge.viewsRoot.set(pv.views.path)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewDump", clone, pv.views)
 		merge.dumpOver.set(true)
 		merge.mergeView()
 		assertTrue(File(text, "dump.txt").isFile)
@@ -335,9 +293,7 @@ class ViewOperationsTest {
 		val (pv, _, _) = fixture()
 		val clone = clone(pv)
 		File(clone, "modules/text/dirty.txt").writeText("dirty\n")
-		val destroy = pv.project.task<ViewDestroyTask>("viewDestroyDirty")
-		destroy.view.set(clone.path)
-		destroy.viewsRoot.set(pv.views.path)
+		val destroy = pv.project.targetViewTask<ViewDestroyTask>("viewDestroyDirty", clone, pv.views)
 		assertThrows(GradleException::class.java) { destroy.destroy() }
 		assertTrue(File(clone, "modules/text/dirty.txt").isFile)
 		assertTrue(File(clone, "modules/base").isDirectory, "clean participant was partially destroyed: ${File(clone, "modules").list()?.joinToString()}")
@@ -351,9 +307,7 @@ class ViewOperationsTest {
 		val (pv, _, _) = fixture()
 		val clone = clone(pv)
 		File(clone, "modules/text/dirty-merge.txt").writeText("dirty\n")
-		val merge = pv.project.task<ViewMergeTask>("viewMergeDirty")
-		merge.view.set(clone.path)
-		merge.viewsRoot.set(pv.views.path)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeDirty", clone, pv.views)
 		merge.keep.set(true)
 		assertThrows(GradleException::class.java) { merge.mergeView() }
 		assertTrue(File(clone, "modules/text/dirty-merge.txt").isFile)
@@ -364,9 +318,7 @@ class ViewOperationsTest {
 		val (pv, _, text) = fixture()
 		val clone = clone(pv)
 		File(clone, "modules/text/uncommitted.txt").writeText("uncommitted\n")
-		val dump = pv.project.task<ViewMergeTask>("viewDumpUncommitted")
-		dump.view.set(clone.path)
-		dump.viewsRoot.set(pv.views.path)
+		val dump = pv.project.targetViewTask<ViewMergeTask>("viewDumpUncommitted", clone, pv.views)
 		dump.dumpOver.set(true)
 		dump.mergeView()
 		assertTrue(File(text, "uncommitted.txt").isFile)
@@ -375,9 +327,8 @@ class ViewOperationsTest {
 	@Test
 	fun `from tag rejects path traversal slug`() {
 		val (parent, _) = parentRepo()
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
-		val task = project.task<ViewFromTagTask>("viewFromTagBad")
-		task.tag.set("text_jdk27.1.0.0-acme.1"); task.slug.set("../escape"); task.viewsRoot.set(File(root, "views").path)
+		val project = parent.testProject()
+		val task = fromTagTask(project, "viewFromTagBad", "text_jdk27.1.0.0-acme.1", "../escape", File(root, "views"))
 		assertThrows(GradleException::class.java) { task.createFromTag() }
 	}
 
@@ -386,9 +337,7 @@ class ViewOperationsTest {
 		val (pv, _, _) = fixture()
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("unmerged.txt", "unmerged\n", "unmerged")
-		val destroy = pv.project.task<ViewDestroyTask>("viewDestroyUnmerged")
-		destroy.view.set(clone.path)
-		destroy.viewsRoot.set(pv.views.path)
+		val destroy = pv.project.targetViewTask<ViewDestroyTask>("viewDestroyUnmerged", clone, pv.views)
 		assertThrows(GradleException::class.java) { destroy.destroy() }
 		assertTrue(File(clone, "modules/text/unmerged.txt").isFile)
 	}
@@ -417,9 +366,7 @@ class ViewOperationsTest {
 			true
 		}
 		try {
-			val merge = pv.project.task<ViewMergeTask>("viewMergeConflict")
-			merge.view.set(clone.path)
-			merge.viewsRoot.set(pv.views.path)
+			val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeConflict", clone, pv.views)
 			merge.keep.set(true)
 			merge.diffTool.set(true)
 			assertThrows(GradleException::class.java) { merge.mergeView() }
@@ -435,11 +382,7 @@ class ViewOperationsTest {
 	fun `clone failure rolls back earlier worktrees and branch`() {
 		val (pv, base, text) = fixture()
 		assertTrue(File(text, ".git").renameTo(File(text, ".git-hidden")))
-		val task = pv.project.task<ViewCloneTask>("viewCloneFail")
-		task.sourceView.set(File(pv.views, "source").path)
-		task.slug.set("failed")
-		task.viewsRoot.set(pv.views.path)
-		assertThrows(GradleException::class.java) { task.cloneView() }
+		assertThrows(GradleException::class.java) { clone(pv, "failed", taskName = "viewCloneFail") }
 		assertFalse(GitRepo(base).run("worktree", "list").contains("view/"))
 		assertFalse(File(pv.views, "failed").exists())
 	}
@@ -450,10 +393,7 @@ class ViewOperationsTest {
 		val clone = clone(pv)
 		val stamp = manifest(clone)["timestamp"]
 		GitRepo(text).run("branch", "view/$stamp-conflict")
-		val rename = pv.project.task<ViewRenameTask>("viewRenameConflict")
-		rename.view.set(clone.path)
-		rename.newSlug.set("conflict")
-		rename.viewsRoot.set(pv.views.path)
+		val rename = renameView(pv, "viewRenameConflict", clone, "conflict")
 		assertThrows(GradleException::class.java) { rename.renameView() }
 		assertTrue(File(clone, "modules/text").isDirectory)
 		assertFalse(File(pv.views, "conflict").exists())
@@ -569,9 +509,7 @@ class ViewOperationsTest {
 		val clone = clone(pv)
 		assertTrue(File(clone, "tests/text-tests/src/test/java/PrivateTest.java").isFile)
 		assertTrue(File(clone, "gradle.view.properties").readText().contains("reactor.test.private.root=tests"))
-		val rename = pv.project.task<ViewRenameTask>("viewRenamePrivate")
-		rename.view.set(clone.path); rename.newSlug.set("private-renamed"); rename.viewsRoot.set(pv.views.path)
-		rename.renameView()
+		renameView(pv, "viewRenamePrivate", clone, "private-renamed").renameView()
 		val renamed = File(pv.views, "private-renamed")
 		assertTrue(File(renamed, "tests/text-tests/src/test/java/PrivateTest.java").isFile)
 		assertTrue(File(renamed, "gradle.view.properties").readText().contains("reactor.test.private.root=tests"))
@@ -603,10 +541,8 @@ class ViewOperationsTest {
 		)
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
 		val views = root.dir("views")
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
-		val task = project.task<ViewFromTagTask>("viewFromTagRemote")
-		task.tag.set("text_jdk27.1.0.0"); task.slug.set("remote"); task.viewsRoot.set(views.path)
-		task.createFromTag()
+		val project = parent.testProject()
+		fromTagTask(project, "viewFromTagRemote", "text_jdk27.1.0.0", "remote", views).createFromTag()
 		assertTrue(File(views, "remote/modules/base/build.gradle.kts").isFile)
 	}
 
@@ -632,9 +568,8 @@ class ViewOperationsTest {
 		)
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
 		val views = root.dir("views")
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
-		val task = project.task<ViewFromTagTask>("viewFromTagMissing")
-		task.tag.set("text_jdk27.1.0.0"); task.slug.set("missing"); task.viewsRoot.set(views.path)
+		val project = parent.testProject()
+		val task = fromTagTask(project, "viewFromTagMissing", "text_jdk27.1.0.0", "missing", views)
 		assertThrows(GradleException::class.java) { task.createFromTag() }
 		assertFalse(File(views, "missing").exists())
 		assertFalse(GitRepo(parent).worktreeList().contains("parent-scaffold"))
@@ -674,16 +609,13 @@ class ViewOperationsTest {
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("conflict.txt", "clone\n", "clone side")
 		GitRepo(text).commitFile("conflict.txt", "base\n", "base side")
-		val sync = pv.project.task<ViewSyncTask>("viewSyncConflict")
-		sync.view.set(clone.path); sync.viewsRoot.set(pv.views.path)
+		val sync = pv.project.targetViewTask<ViewSyncTask>("viewSyncConflict", clone, pv.views)
 		val first = assertThrows(GradleException::class.java) { sync.sync() }
 		assertTrue(first.message!!.contains("Conflict in text"))
-		val again = pv.project.task<ViewSyncTask>("viewSyncAgain")
-		again.view.set(clone.path); again.viewsRoot.set(pv.views.path)
+		val again = pv.project.targetViewTask<ViewSyncTask>("viewSyncAgain", clone, pv.views)
 		val second = assertThrows(GradleException::class.java) { again.sync() }
 		assertTrue(second.message!!.contains("in-progress Git operation"))
-		val merge = pv.project.task<ViewMergeTask>("viewMergeInProgress")
-		merge.view.set(clone.path); merge.viewsRoot.set(pv.views.path); merge.keep.set(true)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeInProgress", clone, pv.views); merge.keep.set(true)
 		val third = assertThrows(GradleException::class.java) { merge.mergeView() }
 		assertTrue(third.message!!.contains("in-progress Git operation"))
 	}
@@ -696,8 +628,7 @@ class ViewOperationsTest {
 		File(clone, "modules/text/dirty-sync.txt").writeText("dirty\n")
 		val baseWorktree = File(clone, "modules/base")
 		val before = GitRepo(baseWorktree).requireHeadSha()
-		val sync = pv.project.task<ViewSyncTask>("viewSyncDirty")
-		sync.view.set(clone.path); sync.viewsRoot.set(pv.views.path)
+		val sync = pv.project.targetViewTask<ViewSyncTask>("viewSyncDirty", clone, pv.views)
 		val error = assertThrows(GradleException::class.java) { sync.sync() }
 		assertTrue(error.message!!.contains("Dirty worktree"))
 		assertEquals(before, GitRepo(baseWorktree).requireHeadSha())
@@ -710,8 +641,7 @@ class ViewOperationsTest {
 		GitRepo(text).run("checkout", "--detach", "HEAD")
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("detached-change.txt", "change\n", "detached change")
-		val destroy = pv.project.task<ViewDestroyTask>("viewDestroyDetached")
-		destroy.view.set(clone.path); destroy.viewsRoot.set(pv.views.path)
+		val destroy = pv.project.targetViewTask<ViewDestroyTask>("viewDestroyDetached", clone, pv.views)
 		val error = assertThrows(GradleException::class.java) { destroy.destroy() }
 		assertTrue(error.message!!.contains("unmerged=true"))
 	}
@@ -724,8 +654,7 @@ class ViewOperationsTest {
 		cloneRepo.run("rm", "settings.gradle.kts")
 		cloneRepo.run("mv", "build.gradle.kts", "renamed.gradle.kts")
 		cloneRepo.run("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "delete/rename")
-		val dump = pv.project.task<ViewMergeTask>("viewDumpRename")
-		dump.view.set(clone.path); dump.viewsRoot.set(pv.views.path); dump.dumpOver.set(true)
+		val dump = pv.project.targetViewTask<ViewMergeTask>("viewDumpRename", clone, pv.views); dump.dumpOver.set(true)
 		dump.mergeView()
 		assertFalse(File(text, "settings.gradle.kts").exists())
 		assertTrue(File(text, "renamed.gradle.kts").isFile)
@@ -738,8 +667,7 @@ class ViewOperationsTest {
 		GitRepo(File(clone, "modules/base")).commitFile("base-merged.txt", "base\n", "base change")
 		GitRepo(File(clone, "modules/text")).commitFile("conflict.txt", "clone\n", "text change")
 		GitRepo(text).commitFile("conflict.txt", "base\n", "text base")
-		val merge = pv.project.task<ViewMergeTask>("viewMergePartial")
-		merge.view.set(clone.path); merge.viewsRoot.set(pv.views.path); merge.keep.set(true)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergePartial", clone, pv.views); merge.keep.set(true)
 		val first = assertThrows(GradleException::class.java) { merge.mergeView() }
 		assertTrue(first.message!!.contains("Conflict in text"))
 		assertFalse(File(base, "base-merged.txt").exists(), "Atomic merge must not leave base half-merged when text conflicts")
@@ -748,8 +676,7 @@ class ViewOperationsTest {
 		val syncRepo = GitRepo(syncWorktree)
 		syncRepo.runOrNull("merge", "main")
 		syncRepo.commitFile("conflict.txt", "resolved\n", "resolve")
-		val rerun = pv.project.task<ViewMergeTask>("viewMergeRerun")
-		rerun.view.set(clone.path); rerun.viewsRoot.set(pv.views.path); rerun.keep.set(true)
+		val rerun = pv.project.targetViewTask<ViewMergeTask>("viewMergeRerun", clone, pv.views); rerun.keep.set(true)
 		rerun.mergeView()
 		assertTrue(File(base, "base-merged.txt").isFile)
 		assertTrue(File(text, "conflict.txt").readText().contains("resolved"))
@@ -761,8 +688,7 @@ class ViewOperationsTest {
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("behind.txt", "clone\n", "clone")
 		GitRepo(text).commitFile("newer-base.txt", "base\n", "base newer")
-		val merge = pv.project.task<ViewMergeTask>("viewMergeBehind")
-		merge.view.set(clone.path); merge.viewsRoot.set(pv.views.path); merge.keep.set(true); merge.verify.set(true)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeBehind", clone, pv.views); merge.keep.set(true); merge.verify.set(true)
 		val error = assertThrows(GradleException::class.java) { merge.mergeView() }
 		assertTrue(error.message!!.contains("behind"))
 		assertFalse(File(text, "behind.txt").exists())
@@ -775,8 +701,7 @@ class ViewOperationsTest {
 		GitRepo(text).setupBareOrigin(bare)
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("pushed.txt", "pushed\n", "push me")
-		val merge = pv.project.task<ViewMergeTask>("viewMergePush")
-		merge.view.set(clone.path); merge.viewsRoot.set(pv.views.path); merge.keep.set(true); merge.push.set(true)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergePush", clone, pv.views); merge.keep.set(true); merge.push.set(true)
 		merge.mergeView()
 		assertTrue(GitRepo(bare).run("log", "--oneline", "main").contains("merge view"))
 	}
@@ -786,8 +711,7 @@ class ViewOperationsTest {
 		val (pv, _, text) = fixture()
 		val clone = clone(pv)
 		GitRepo(text).commitFile("merge-mode.txt", "base\n", "base merge")
-		val sync = pv.project.task<ViewSyncTask>("viewSyncMergeMode")
-		sync.view.set(clone.path); sync.viewsRoot.set(pv.views.path); sync.merge.set(true)
+		val sync = pv.project.targetViewTask<ViewSyncTask>("viewSyncMergeMode", clone, pv.views); sync.merge.set(true)
 		sync.sync()
 		assertTrue(File(clone, "modules/text/merge-mode.txt").isFile)
 	}
@@ -799,8 +723,7 @@ class ViewOperationsTest {
 		GitRepo(File(clone, "modules/base")).commitFile("dumped.txt", "base\n", "base dump")
 		GitRepo(File(clone, "modules/text")).commitFile("dumped.txt", "text\n", "text dump")
 		File(text, "dirty-reactor.txt").writeText("dirty\n")
-		val dump = pv.project.task<ViewMergeTask>("viewDumpAtomic")
-		dump.view.set(clone.path); dump.viewsRoot.set(pv.views.path); dump.dumpOver.set(true)
+		val dump = pv.project.targetViewTask<ViewMergeTask>("viewDumpAtomic", clone, pv.views); dump.dumpOver.set(true)
 		assertThrows(GradleException::class.java) { dump.mergeView() }
 		assertFalse(File(base, "dumped.txt").exists())
 	}
@@ -808,9 +731,7 @@ class ViewOperationsTest {
 	@Test
 	fun `clone rejects dot-dot slug`() {
 		val (pv, _, _) = fixture()
-		val task = pv.project.task<ViewCloneTask>("viewCloneBadSlug")
-		task.sourceView.set(File(pv.views, "source").path); task.slug.set(".."); task.viewsRoot.set(pv.views.path)
-		assertThrows(GradleException::class.java) { task.cloneView() }
+		assertThrows(GradleException::class.java) { clone(pv, "..", taskName = "viewCloneBadSlug") }
 	}
 
 	@Test
@@ -820,8 +741,7 @@ class ViewOperationsTest {
 		val branch = manifest(clone)["branch"].toString()
 		GitRepo(text).run("worktree", "remove", "--force", File(clone, "modules/text").path)
 		GitRepo(text).run("branch", "-D", branch)
-		val destroy = pv.project.task<ViewDestroyTask>("viewDestroyMissingBranch")
-		destroy.view.set(clone.path); destroy.viewsRoot.set(pv.views.path)
+		val destroy = pv.project.targetViewTask<ViewDestroyTask>("viewDestroyMissingBranch", clone, pv.views)
 		destroy.destroy()
 		assertFalse(clone.exists())
 	}
@@ -832,8 +752,7 @@ class ViewOperationsTest {
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("verify-change.txt", "change\n", "verify change")
 		clone.writeFakeWrapper("#!/bin/sh\nexit 1\n")
-		val merge = pv.project.task<ViewMergeTask>("viewMergeVerifyFail")
-		merge.view.set(clone.path); merge.viewsRoot.set(pv.views.path); merge.keep.set(true); merge.verify.set(true)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeVerifyFail", clone, pv.views); merge.keep.set(true); merge.verify.set(true)
 		assertThrows(GradleException::class.java) { merge.mergeView() }
 		assertTrue(clone.isDirectory)
 		assertFalse(File(text, "verify-change.txt").exists())
@@ -850,8 +769,7 @@ class ViewOperationsTest {
 		GitRepo(root).run("clone", bare.path, writer.path)
 		GitRepo(writer).commitFile("remote-ahead.txt", "remote\n", "remote ahead")
 		GitRepo(writer).pushOrigin()
-		val merge = pv.project.task<ViewMergeTask>("viewMergeNff")
-		merge.view.set(clone.path); merge.viewsRoot.set(pv.views.path); merge.keep.set(false); merge.push.set(true)
+		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeNff", clone, pv.views); merge.keep.set(false); merge.push.set(true)
 		assertThrows(GradleException::class.java) { merge.mergeView() }
 		assertTrue(clone.isDirectory)
 	}
@@ -868,8 +786,7 @@ class ViewOperationsTest {
 		GitRepo(root).run("clone", bare.path, writer.path)
 		GitRepo(writer).commitFile("fetched.txt", "fetched\n", "fetched")
 		GitRepo(writer).pushOrigin()
-		val sync = pv.project.task<ViewSyncTask>("viewSyncFetch")
-		sync.view.set(clone.path); sync.viewsRoot.set(pv.views.path); sync.fetch.set(true)
+		val sync = pv.project.targetViewTask<ViewSyncTask>("viewSyncFetch", clone, pv.views); sync.fetch.set(true)
 		sync.sync()
 		assertTrue(File(clone, "modules/text/fetched.txt").isFile)
 	}
@@ -880,8 +797,7 @@ class ViewOperationsTest {
 		val clone = clone(pv)
 		GitRepo(File(clone, "modules/text")).commitFile("untouched-dump.txt", "text\n", "text dump")
 		File(base, "dirty-untouched.txt").writeText("dirty\n")
-		val dump = pv.project.task<ViewMergeTask>("viewDumpUntouchedDirty")
-		dump.view.set(clone.path); dump.viewsRoot.set(pv.views.path); dump.dumpOver.set(true)
+		val dump = pv.project.targetViewTask<ViewMergeTask>("viewDumpUntouchedDirty", clone, pv.views); dump.dumpOver.set(true)
 		dump.mergeView()
 		assertTrue(File(File(root, "reactor/text"), "untouched-dump.txt").isFile)
 	}
@@ -924,10 +840,8 @@ class ViewOperationsTest {
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
 
 		val views = root.dir("views")
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
-		val task = project.task<ViewFromTagTask>("viewFromTagWithTests")
-		task.tag.set("text_jdk27.1.0.0"); task.slug.set("with-tests"); task.viewsRoot.set(views.path)
-		task.createFromTag()
+		val project = parent.testProject()
+		fromTagTask(project, "viewFromTagWithTests", "text_jdk27.1.0.0", "with-tests", views).createFromTag()
 
 		val viewDir = File(views, "with-tests")
 		assertTrue(File(viewDir, "modules/base/build.gradle.kts").isFile)
@@ -947,8 +861,7 @@ class ViewOperationsTest {
 		assertEquals("test-dependency", participants.getValue("helper")["role"])
 		assertEquals(helperSha, participants.getValue("helper")["tag"])
 
-		val destroy = project.task<ViewDestroyTask>("viewDestroyWithTests")
-		destroy.view.set(viewDir.path); destroy.viewsRoot.set(views.path)
+		val destroy = project.targetViewTask<ViewDestroyTask>("viewDestroyWithTests", viewDir, views)
 		destroy.destroy()
 		assertFalse(viewDir.exists())
 	}

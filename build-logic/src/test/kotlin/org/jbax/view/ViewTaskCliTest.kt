@@ -1,6 +1,5 @@
 package org.jbax.view
 
-import org.gradle.testkit.runner.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -13,8 +12,8 @@ class ViewTaskCliTest {
 	lateinit var projectDir: File
 
 	private fun fixture() {
-		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
-		File(projectDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		projectDir.writeFixtureSettings()
+		projectDir.writeReactorBuildScript()
 	}
 
 	private fun run(vararg args: String) = projectDir.gradleRunner(*args).buildAndFail()

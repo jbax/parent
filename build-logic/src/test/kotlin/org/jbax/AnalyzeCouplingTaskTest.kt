@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testfixtures.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -21,7 +20,7 @@ class CouplingReportTaskTest {
 		File(text, "src/main/java/module-info.java").writeText("open module com.example.text { requires com.example.base; }\n")
 		File(text, "src/main/java/Text.java").writeText("package com.example.text;\nimport com.example.base.Base;\npublic class Text { Base b; }\n")
 		File(text, "build.gradle.kts").writeText("dependencies { implementation(project(\":base\")) }\n")
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
+		val project = parent.testProject()
 		val task = project.tasks.register("analyzeCoupling", CouplingReportTask::class.java).get()
 		task.rootDir = parent; task.basePackage = "com.example"
 		val report = File(root, "report")
@@ -70,7 +69,7 @@ class CouplingReportTaskTest {
 			"""
 		)
 
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
+		val project = parent.testProject()
 		val task = project.tasks.register("analyzeCouplingParity", CouplingReportTask::class.java).get()
 		task.rootDir = parent
 		task.modulesDir = root

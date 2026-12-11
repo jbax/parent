@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testfixtures.*
 import org.jbax.view.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -130,7 +129,7 @@ class BuildHygieneTest {
 
 	@Test
 	fun `viewsRoot defaults to build views and expands tilde`() {
-		val project = ProjectBuilder.builder().withProjectDir(tempDir).build()
+		val project = tempDir.testProject()
 		assertEquals(File(tempDir, "build/views").canonicalFile, viewsRoot(project, null).canonicalFile)
 
 		File(tempDir, "gradle").mkdirs()
@@ -164,7 +163,7 @@ class BuildHygieneTest {
 			reactor.name=override-reactor
 			"""
 		)
-		val project = ProjectBuilder.builder().withProjectDir(tempDir).build()
+		val project = tempDir.testProject()
 		assertEquals("com.common", project.reactorValue("reactor.base.package", ""))
 		assertEquals("junit", project.reactorValue("reactor.test.framework", ""))
 		assertEquals("27", project.reactorValue("reactor.target.jdk", ""))
@@ -186,7 +185,7 @@ class BuildHygieneTest {
 			reactor.extensions.dir=${extDir.path},${secondExtDir.path}
 			"""
 		)
-		val project = ProjectBuilder.builder().withProjectDir(buildRoot).build()
+		val project = buildRoot.testProject()
 		val roots = project.reactorWorkspaceRoots()
 		assertEquals(
 			listOf(buildRoot.parentFile.canonicalFile, realRepo.canonicalFile),

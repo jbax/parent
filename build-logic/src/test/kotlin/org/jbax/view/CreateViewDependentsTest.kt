@@ -2,7 +2,6 @@ package org.jbax.view
 
 import groovy.json.*
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -15,7 +14,7 @@ class CreateViewDependentsTest {
 
 	private fun fixture(): File {
 		val parent = root.dir("parent")
-		File(parent, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
+		parent.writeFixtureSettings()
 		File(parent, "build.gradle.kts").writeText("// fixture\n")
 		parent.writeFakeWrapper()
 		File(parent, "gradle").mkdirs()
@@ -35,7 +34,7 @@ class CreateViewDependentsTest {
 	}
 
 	private fun task(parent: File): CreateViewTask {
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
+		val project = parent.testProject()
 		return project.tasks.register("createView", CreateViewTask::class.java).get()
 	}
 

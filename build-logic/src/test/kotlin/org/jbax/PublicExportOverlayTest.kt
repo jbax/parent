@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testfixtures.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -26,7 +25,7 @@ class PublicExportOverlayTest {
 		module.writeFile("gradle/reactor.local.properties", "secret=1\n")
 		File(reactor, "gradle").mkdirs()
 		File(reactor, "gradle/reactor.properties").writeText("reactor.modules.dir=modules\n")
-		val project = ProjectBuilder.builder().withProjectDir(reactor).build()
+		val project = reactor.testProject()
 		val exported = File(root, "export")
 		val task = project.tasks.register("publicExport", PublicExportTask::class.java).get()
 		task.module.set("sample"); task.output.set(exported.path)

@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testkit.runner.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -10,11 +9,12 @@ class BuildLogicTestKitTest {
 	@TempDir
 	lateinit var projectDir: File
 
+	private fun writeJavaConventionsBuild() = projectDir.writeFile("build.gradle.kts", "plugins { id(\"org.jbax.java-conventions\") }\n")
+
 	@Test
 	fun `java conventions plugin configures a standalone fixture`() {
-		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
-		File(projectDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.java-conventions\") }\n")
-		File(projectDir, "gradle").mkdirs()
+		projectDir.writeFixtureSettings()
+		writeJavaConventionsBuild()
 		projectDir.writeLines(
 			"gradle/libs.versions.toml",
 			"""
@@ -26,12 +26,8 @@ class BuildLogicTestKitTest {
 			testng = { module = "org.testng:testng", version.ref = "testng" }
 			""".trimIndent()
 		)
-		val result = GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withArguments("help", "--stacktrace")
-			.withPluginClasspath()
-			.build()
-		result.assertBuildSuccessful()
+		val result = projectDir.gradleRunner("help")
+			.buildOk()
 	}
 
 	@Test
@@ -46,7 +42,6 @@ class BuildLogicTestKitTest {
 			repositories { mavenCentral() }
 			"""
 		)
-		File(projectDir, "gradle").mkdirs()
 		projectDir.writeLines(
 			"gradle/reactor.properties",
 			"""
@@ -87,12 +82,8 @@ class BuildLogicTestKitTest {
 			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
 			""".trimIndent()
 		)
-		val result = GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withArguments("test", "-Ddemo.mode=fast", "--stacktrace")
-			.withPluginClasspath()
-			.build()
-		result.assertBuildSuccessful()
+		val result = projectDir.gradleRunner("test", "-Ddemo.mode=fast")
+			.buildOk()
 	}
 
 	@Test
@@ -106,7 +97,6 @@ class BuildLogicTestKitTest {
 			}
 			"""
 		)
-		File(projectDir, "gradle").mkdirs()
 		projectDir.writeLines(
 			"gradle/reactor.properties",
 			"""
@@ -122,25 +112,17 @@ class BuildLogicTestKitTest {
 			jacoco = "0.8.16"
 			""".trimIndent()
 		)
-		val result = GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withArguments("test", "--stacktrace")
-			.withPluginClasspath()
-			.build()
-		result.assertBuildSuccessful()
+		val result = projectDir.gradleRunner("test")
+			.buildOk()
 	}
 
 	@Test
 	fun `invalid test framework fails fast`() {
 		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"bad-fw\"\n")
-		File(projectDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.java-conventions\") }\n")
-		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/reactor.properties").writeText("reactor.test.framework=bogus\n")
-		File(projectDir, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
-		val result = GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withArguments("help")
-			.withPluginClasspath()
+		writeJavaConventionsBuild()
+		projectDir.writeFile("gradle/reactor.properties", "reactor.test.framework=bogus\n")
+		projectDir.writeMinimalLibsToml()
+		val result = projectDir.gradleRunner("help")
 			.buildAndFail()
 		assertTrue(result.output.contains("Invalid reactor.test.framework 'bogus'"))
 	}
@@ -174,16 +156,11 @@ class BuildLogicTestKitTest {
 	@Test
 	fun `targetJdk accepts older releases below 17`() {
 		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"jdk8-fixture\"\n")
-		File(projectDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.java-conventions\") }\n")
-		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/reactor.properties").writeText("reactor.test.framework=none\n")
-		File(projectDir, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
-		val result = GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withArguments("help", "-PtargetJdk=8", "--stacktrace")
-			.withPluginClasspath()
-			.build()
-		result.assertBuildSuccessful()
+		writeJavaConventionsBuild()
+		projectDir.writeFile("gradle/reactor.properties", "reactor.test.framework=none\n")
+		projectDir.writeMinimalLibsToml()
+		val result = projectDir.gradleRunner("help", "-PtargetJdk=8")
+			.buildOk()
 	}
 
 	@Test
@@ -248,10 +225,7 @@ class BuildLogicTestKitTest {
 		File(api, "src/main/java/demo/reports/Api.java").apply { parentFile.mkdirs() }
 			.writeText("package demo.reports;\n\npublic final class Api {\n\tprivate Api() {\n\t}\n}\n")
 
-		val result = GradleRunner.create()
-			.withProjectDir(reports)
-			.withArguments("printInherited", ":reports-api:compileJava", "--stacktrace")
-			.withPluginClasspath()
+		val result = reports.gradleRunner("printInherited", ":reports-api:compileJava")
 			.build()
 		assertTrue(result.output.contains("INHERITED group=com.acme framework=junit viewsRoot=none"), result.output)
 		result.assertBuildSuccessful()
@@ -278,19 +252,13 @@ class BuildLogicTestKitTest {
 			tasks.register("printCatalogs") { doLast { println("CATALOGS java=" + javaVer + " revision=" + rev) } }
 			"""
 		)
-		val ok = GradleRunner.create()
-			.withProjectDir(module)
-			.withArguments("printCatalogs", "-Preactor.build.dir=build-parent", "--stacktrace")
-			.withPluginClasspath()
+		val ok = module.gradleRunner("printCatalogs", "-Preactor.build.dir=build-parent")
 			.build()
 		assertTrue(ok.output.contains("CATALOGS java=27 revision=7.1"), ok.output)
 
 		val lonely = projectDir.dir("lonely")
 		File(lonely, "settings.gradle.kts").writeText("plugins { id(\"org.jbax.shared-catalogs\") }\nrootProject.name = \"lonely\"\n")
-		val missing = GradleRunner.create()
-			.withProjectDir(lonely)
-			.withArguments("help")
-			.withPluginClasspath()
+		val missing = lonely.gradleRunner("help")
 			.buildAndFail()
 		assertTrue(missing.output.contains("org.jbax.shared-catalogs could not find libs.versions.toml"), missing.output)
 		assertTrue(missing.output.contains("reactor.build.dir"), missing.output)
