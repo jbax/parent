@@ -11,9 +11,7 @@ val latestJdk = project.latestJdk()
 val targetJdk = project.targetJdk()
 
 java {
-	toolchain {
-		languageVersion = JavaLanguageVersion.of(latestJdk)
-	}
+	toolchain { languageVersion = JavaLanguageVersion.of(latestJdk) }
 	withSourcesJar()
 	withJavadocJar()
 	modularity.inferModulePath = true
@@ -22,15 +20,12 @@ java {
 dependencies {
 	when (project.testFrameworkKind()) {
 		TestFramework.TESTNG -> testImplementation(library("testng"))
-		TestFramework.JUNIT -> {
-			testImplementation(library("junit-jupiter"))
-			testRuntimeOnly(library("junit-platform-launcher"))
-		}
+		TestFramework.JUNIT -> { testImplementation(library("junit-jupiter")); testRuntimeOnly(library("junit-platform-launcher")) }
 		TestFramework.NONE -> {}
 	}
 }
 
-val configuredCompilerArgs = parseWhitespaceArgs(getReactorConfig().rawValue(ReactorConfig.KEY_JAVA_COMPILER_ARGS).orEmpty())
+val configuredCompilerArgs = parseWhitespaceArgs(getReactorConfig().value(ReactorConfig.KEY_JAVA_COMPILER_ARGS))
 
 /// Apply configured `reactor.java.compiler.args` and target older bytecode/API levels for backports.
 tasks.withType<JavaCompile>().configureEach {
@@ -45,14 +40,11 @@ tasks.withType<Javadoc>().configureEach {
 	val doc = options as StandardJavadocDocletOptions
 	doc.addStringOption("Xdoclint:none", "-quiet")
 	if (snippetDir.isDirectory) doc.addStringOption("-snippet-path", snippetDir.absolutePath)
-	listOf("apiNote:a:API Note:", "implSpec:a:Implementation Requirements:", "implNote:a:Implementation Note:")
-		.forEach { doc.addStringOption("tag", it) }
+	listOf("apiNote:a:API Note:", "implSpec:a:Implementation Requirements:", "implNote:a:Implementation Note:").forEach { doc.addStringOption("tag", it) }
 }
 
 tasks.withType<Jar>().configureEach {
-	manifest {
-		attributes("Implementation-Title" to project.name, "Implementation-Version" to project.version)
-	}
+	manifest { attributes("Implementation-Title" to project.name, "Implementation-Version" to project.version) }
 }
 
 /// Forces all dependencies from the classpath to the module path when `ext["forceModulePath"] = true`.
@@ -61,25 +53,10 @@ val forceModulePathEnabled = project.provider { project.extraBoolean("forceModul
 registerRenderDocsTask()
 registerPrepareReleaseTask(isRoot = false)
 
-fun Task.moveClasspathToModulePath(
-	enabled: Boolean,
-	getClasspath: () -> Set<File>,
-	clearClasspath: () -> Unit,
-	applyJars: (Set<File>) -> Unit
-) {
-	doFirst {
-		if (!enabled) return@doFirst
-		val allJars = getClasspath()
-		if (allJars.isEmpty()) return@doFirst
-		applyJars(allJars)
-		clearClasspath()
-	}
-}
-
 tasks.named<JavaCompile>("compileJava").configure {
 	val moduleName = project.name
 	val emptyFiles = objects.fileCollection()
-	moveClasspathToModulePath(forceModulePathEnabled.get(), { classpath.files }, { classpath = emptyFiles }) { jars ->
+	moveClasspathToModulePath(forceModulePathEnabled, { classpath.files }, { classpath = emptyFiles }) { jars ->
 		logger.lifecycle("  [$moduleName] forcing ${jars.size} JARs onto Module Path...")
 		options.compilerArgs.addAll(listOf("--module-path", jars.joinToString(File.pathSeparator)))
 	}
@@ -87,7 +64,7 @@ tasks.named<JavaCompile>("compileJava").configure {
 
 tasks.named<Javadoc>("javadoc").configure {
 	val emptyFiles = objects.fileCollection()
-	moveClasspathToModulePath(forceModulePathEnabled.get(), { classpath.files }, { classpath = emptyFiles }) { jars ->
+	moveClasspathToModulePath(forceModulePathEnabled, { classpath.files }, { classpath = emptyFiles }) { jars ->
 		(options as? StandardJavadocDocletOptions)?.modulePath = jars.toList()
 	}
 }

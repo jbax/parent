@@ -2,7 +2,6 @@ package org.jbax.view
 
 import groovy.json.*
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -14,35 +13,35 @@ class CreateViewDependentsTest {
 	@TempDir lateinit var root: File
 
 	private fun fixture(): File {
-		val parent = File(root, "parent").apply { mkdirs() }
-		File(parent, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
+		val parent = root.dir("parent")
+		parent.writeFixtureSettings()
 		File(parent, "build.gradle.kts").writeText("// fixture\n")
-		File(parent, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		parent.writeFakeWrapper()
 		File(parent, "gradle").mkdirs()
 		File(parent, "build-logic").mkdirs()
 		File(parent, "gradle.properties").writeText("")
 		File(parent, "gradle/reactor.properties").writeText(
 			"reactor.modules.dir=modules\nreactor.ignored.dirs=parent,gradle,build,.gradle,.git\n"
 		)
-		val modules = File(parent, "modules").apply { mkdirs() }
-		val base = File(modules, "base").apply { mkdirs() }
+		val modules = parent.dir("modules")
+		val base = modules.dir("base")
 		File(base, "build.gradle.kts").writeText("plugins { id(\"java\") }\n")
 		File(base, ".git").mkdirs()
-		val text = File(modules, "text").apply { mkdirs() }
+		val text = modules.dir("text")
 		File(text, "build.gradle.kts").writeText("dependencies { implementation(project(\":base\")) }\n")
 		File(text, ".git").mkdirs()
 		return parent
 	}
 
 	private fun task(parent: File): CreateViewTask {
-		val project = ProjectBuilder.builder().withProjectDir(parent).build()
+		val project = parent.testProject()
 		return project.tasks.register("createView", CreateViewTask::class.java).get()
 	}
 
 	@Test
 	fun `dependents plan includes target and dependent`() {
 		val parent = fixture()
-		val views = File(root, "views").apply { mkdirs() }
+		val views = root.dir("views")
 		val task = task(parent)
 		task.module.set("base"); task.viewName.set("deps"); task.viewsRoot.set(views.path); task.dependents.set(true)
 		task.createView()
@@ -67,7 +66,7 @@ class CreateViewDependentsTest {
 			}
 		""".trimIndent() + "\n"
 		File(parent, "settings.gradle.kts").writeText(parentSettings)
-		val views = File(root, "views").apply { mkdirs() }
+		val views = root.dir("views")
 		val expected = parentSettings.trimEnd() + "\napply(from = \"../.view-refresh/hooked.settings.gradle.kts\")\n"
 
 		repeat(2) {
@@ -82,8 +81,8 @@ class CreateViewDependentsTest {
 	@Test
 	fun `overwrite guard rejects release-tag and invalid names mutate nothing`() {
 		val parent = fixture()
-		val views = File(root, "views").apply { mkdirs() }
-		val existing = File(views, "existing").apply { mkdirs() }
+		val views = root.dir("views")
+		val existing = views.dir("existing")
 		File(existing, "gradle.view.properties").writeText("reactor.view.kind=release-tag\n")
 		val overwrite = task(parent)
 		overwrite.module.set("base"); overwrite.viewName.set("existing"); overwrite.viewsRoot.set(views.path)

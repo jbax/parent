@@ -7,7 +7,7 @@ This parent gives you three ways to keep things small and manageable:
 1. **Filter a single command**
    - `-Preactor.view=<module>`: load only one project and the projects it needs for a single terminal run
 2. **Save a smaller workspace folder**
-   - [createView](../build-logic/src/main/kotlin/org/jbax/CreateViewTask.kt): generate a dedicated gradle folder you can open in intellij, VS Code, or eclipse that loads just one project and its dependencies while still editing your real source files
+   - [createView](../build-logic/src/main/kotlin/org/jbax/view/CreateViewTask.kt): generate a dedicated gradle folder you can open in intellij, VS Code, or eclipse that loads just one project and its dependencies while still editing your real source files
 3. **Create isolated git copies on a temporary branch**
    - [viewClone](../build-logic/src/main/kotlin/org/jbax/view/ViewCloneTask.kt): check out a separate working copy of those projects on a brand-new branch so you can edit, test, update, and merge changes across several git repositories without touching your main folders
 
@@ -62,7 +62,7 @@ If you want the dependency list and build order saved to a json file for scripts
 
 ## Part 2: Creating a smaller workspace folder
 
-Passing `-Preactor.view=text` is fine for quick terminal runs, but if you're going to spend hours working on `:text` in intellij, VS Code, or eclipse, create a **shared view** with [createView](../build-logic/src/main/kotlin/org/jbax/CreateViewTask.kt):
+Passing `-Preactor.view=text` is fine for quick terminal runs, but if you're going to spend hours working on `:text` in intellij, VS Code, or eclipse, create a **shared view** with [createView](../build-logic/src/main/kotlin/org/jbax/view/CreateViewTask.kt):
 
 ```bash
 cd parent
@@ -271,7 +271,7 @@ The `STATE` column reports every static condition detected on disk:
 | `structural-refactor` | The clone has modules added via `viewAddModule` or retired via `viewRetireModule` |
 | `corrupt-manifest` | `.view.json` exists in the view folder but cannot be parsed |
 
-To check which branch each project is on, whether it has uncommitted files, and how many commits ahead or behind `main` it is, run [viewStatus](../build-logic/src/main/kotlin/org/jbax/ViewStatusTask.kt):
+To check which branch each project is on, whether it has uncommitted files, and how many commits ahead or behind `main` it is, run [viewStatus](../build-logic/src/main/kotlin/org/jbax/view/ViewListTask.kt):
 
 ```bash
 ./gradlew viewStatus --view=parser-rewrite
@@ -417,7 +417,7 @@ If you don't want merge commits and just want to copy your edited, added, and de
 
 ### Step 7: Rename or delete a clone
 
-To rename a clone folder and every project's branch with [viewRename](../build-logic/src/main/kotlin/org/jbax/view/ViewRenameTask.kt) while keeping the original timestamp:
+To rename a clone folder and every project's branch with [viewRename](../build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt) while keeping the original timestamp:
 
 ```bash
 ./gradlew viewRename --view=parser-rewrite --new-slug=scanner-v2
@@ -425,7 +425,7 @@ To rename a clone folder and every project's branch with [viewRename](../build-l
 # renames branch -> view/2611251430-scanner-v2
 ```
 
-When you're done with a clone or want to throw away an experiment, remove it with [viewDestroy](../build-logic/src/main/kotlin/org/jbax/view/ViewDestroyTask.kt):
+When you're done with a clone or want to throw away an experiment, remove it with [viewDestroy](../build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt):
 
 ```bash
 ./gradlew viewDestroy --view=scanner-v2
@@ -453,7 +453,7 @@ Suppose you're working inside clone `parser-rewrite` and want to split part of `
 
 #### 1. Add or adopt a new module inside the clone (`viewAddModule`)
 
-Run [viewAddModule](../build-logic/src/main/kotlin/org/jbax/view/ViewAddModuleTask.kt) from `parent/` or inside the clone:
+Run [viewAddModule](../build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt) from `parent/` or inside the clone:
 
 ```bash
 ./gradlew viewAddModule --view=parser-rewrite --module=text-format
@@ -481,7 +481,7 @@ git -C build/views/parser-rewrite/modules/text-format commit -m "Extract text-fo
 
 #### 2. Retire an obsolete module inside the clone (`viewRetireModule`)
 
-First remove every `project(":legacy-text")` reference from remaining modules (both inside the clone and anywhere else in the workspace) and commit those edits. Then retire `:legacy-text` with [viewRetireModule](../build-logic/src/main/kotlin/org/jbax/view/ViewRetireModuleTask.kt):
+First remove every `project(":legacy-text")` reference from remaining modules (both inside the clone and anywhere else in the workspace) and commit those edits. Then retire `:legacy-text` with [viewRetireModule](../build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt):
 
 ```bash
 ./gradlew viewRetireModule --view=parser-rewrite --module=legacy-text
@@ -538,7 +538,7 @@ Suppose another branch merged a split or retirement into the main workspace (or 
 
 #### Inspecting topology drift with `viewStatus`
 
-Run [viewStatus](../build-logic/src/main/kotlin/org/jbax/ViewStatusTask.kt) to see how your clone differs from the live workspace:
+Run [viewStatus](../build-logic/src/main/kotlin/org/jbax/view/ViewListTask.kt) to see how your clone differs from the live workspace:
 
 ```bash
 ./gradlew viewStatus --view=feature-x

@@ -1,26 +1,25 @@
-# Private multi-repo reactor profile overrides (copy to gradle/reactor.properties alongside
-# templates/reactor.properties.common copied to gradle/reactor.common.properties).
+# Private multi-repo overrides (copy to gradle/reactor.properties alongside reactor.common.properties).
 
-# Root Gradle project name shown in IDEs and build logs (e.g. acme-reactor).
+# Root project name shown in IDEs and logs.
 reactor.name=example-reactor
 
-# Output directory for generated mini-reactor views and Git worktree clones; blank defaults to build/views inside this build root (e.g. ~/workspace/views).
+# Folder where generated views and worktrees are created (blank uses build/views).
 reactor.views.root=
 
-# Record published OSS releases in version index and changelog files when publishing from the main reactor (boolean).
+# Record published OSS versions in local manifest and changelog files.
 reactor.publish.record-manifest=true
 
-# Output directory (relative to this build root or absolute) for generateManifest snapshots and release changelogs (e.g. parent/manifests/versions/text.properties).
+# Folder for saved manifests, version indices, and changelogs.
 reactor.publish.manifest.dir=manifests
 
-# Fail the test task if a module provides no TestNG suite XML (boolean; used when reactor.test.framework=testng).
+# Fail test runs when a module has no TestNG suite XML.
 reactor.test.require-suite=true
 
-# Parent directory searched for per-module private test repositories; blank searches alongside each module (e.g. workspace/text-tests).
+# Folder holding private test repos; blank searches beside each module.
 reactor.test.private.root=
 
-# Directory suffix appended to a module name when auto-discovering private test repositories (module "text" merges "text-tests/src/test").
+# Folder suffix used to find private test repos.
 reactor.test.private.suffix=-tests
 
-# Auto-include sibling multi-project Gradle builds via composite includeBuild (boolean).
+# Include sibling multi-project Gradle builds automatically.
 reactor.nested.builds=true

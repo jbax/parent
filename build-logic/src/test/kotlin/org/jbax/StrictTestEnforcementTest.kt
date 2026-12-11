@@ -2,9 +2,7 @@ package org.jbax
 
 import org.gradle.api.*
 import org.gradle.api.plugins.*
-import org.gradle.testfixtures.*
 import org.jbax.testguards.*
-import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
 import org.testng.*
@@ -18,7 +16,7 @@ class StrictTestEnforcementTest {
 	@TempDir lateinit var tempDir: File
 
 	private fun compileSources(outDir: File, sources: Map<String, String>): File {
-		val srcRoot = File(tempDir, "src-${System.nanoTime()}").apply { mkdirs() }
+		val srcRoot = tempDir.dir("src-${System.nanoTime()}")
 		val junit4Stubs = mapOf(
 			"org/junit/Ignore.java" to "package org.junit;\nimport java.lang.annotation.*;\n@Retention(RetentionPolicy.RUNTIME)\npublic @interface Ignore { String value() default \"\"; }\n",
 			"org/junit/Test.java" to "package org.junit;\nimport java.lang.annotation.*;\n@Retention(RetentionPolicy.RUNTIME)\npublic @interface Test {}\n"
@@ -239,7 +237,7 @@ class StrictTestEnforcementTest {
 
 	@org.junit.jupiter.api.Test
 	fun `enforceStrictTests precedence follows CLI over project ext over gradle ext over reactor properties over default true`() {
-		val project = ProjectBuilder.builder().withProjectDir(tempDir).build()
+		val project = tempDir.testProject()
 		val gradleExtra = (project.gradle as ExtensionAware).extensions.extraProperties
 		val reactorProps = File(tempDir, "gradle/reactor.properties").apply { parentFile.mkdirs() }
 
@@ -296,7 +294,7 @@ class StrictTestEnforcementTest {
 
 	@org.junit.jupiter.api.Test
 	fun `require-executed precedence follows CLI over reactor properties over default false`() {
-		val project = ProjectBuilder.builder().withProjectDir(tempDir).build()
+		val project = tempDir.testProject()
 		val reactorProps = File(tempDir, "gradle/reactor.properties").apply { parentFile.mkdirs() }
 
 		assertFalse(project.isRequireExecutedTestsEnabled())

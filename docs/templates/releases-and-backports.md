@@ -387,7 +387,7 @@ reactor.publish.backport.url=https://repo.acme.com/releases
 
 ### Keeping passwords outside git
 
-Never commit passwords or keys into a git repository. Put them in one `.properties` file located **outside every git folder** and point `reactor.secrets.file` to it via @@LINK(ReactorSecrets.kt):
+Never commit passwords or keys into a git repository. Put them in one `.properties` file located **outside every git folder** and point `reactor.secrets.file` to it via @@LINK(PublishingSupport.kt, ReactorSecrets):
 
 ```properties
 # in gradle/reactor.local.properties (gitignored):
@@ -428,7 +428,7 @@ my-workspace/
 
 ### Exporting a clean public folder
 
-To copy an `ext["isOss"] = true` module into a clean folder stripped of `src/test`, `.git`, `build/`, `.gradle/`, `.idea/`, `.env`, and `*.secrets.properties`, run @@LINK(PublicExportTask.kt, publicExport):
+To copy an `ext["isOss"] = true` module into a clean folder stripped of `src/test`, `.git`, `build/`, `.gradle/`, `.idea/`, `.env`, and `*.secrets.properties`, run @@LINK(ReactorRootTasks.kt, publicExport):
 
 ```bash
 ./gradlew publicExport --module=text --output=/tmp/export/text

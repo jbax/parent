@@ -1,7 +1,6 @@
 package org.jbax
 
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -11,7 +10,7 @@ class ExtensionDirConfigTest {
 	@TempDir lateinit var root: File
 
 	private fun workspace(name: String = "workspace"): File {
-		val parent = File(root, "$name/parent").apply { mkdirs() }
+		val parent = root.dir("$name/parent")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/reactor.properties").writeText("reactor.name=tracked-reactor\nreactor.group=com.tracked\n")
 		File(parent, "gradle/profiles.properties").writeText("tracked.run=help\n")
@@ -19,7 +18,7 @@ class ExtensionDirConfigTest {
 	}
 
 	private fun extensionDir(parent: File, name: String): File =
-		File(parent.parentFile, "scripts/$name").apply { mkdirs() }
+		parent.parentFile.dir("scripts/$name")
 
 	private fun pointAt(parent: File, vararg dirs: String) {
 		File(parent, "gradle/reactor.local.properties").writeText(
@@ -28,7 +27,7 @@ class ExtensionDirConfigTest {
 	}
 
 	private fun configOf(parent: File): ReactorConfig =
-		ProjectBuilder.builder().withProjectDir(parent).build().getReactorConfig()
+		parent.testProject().getReactorConfig()
 
 	@Test
 	fun `extension directory supplies machine settings and profiles outside the repository`() {

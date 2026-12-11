@@ -1,8 +1,6 @@
 package org.jbax.publishing
 
-import com.github.tomakehurst.wiremock.*
 import com.github.tomakehurst.wiremock.client.WireMock.*
-import com.github.tomakehurst.wiremock.core.*
 import org.gradle.testkit.runner.*
 import org.jbax.*
 import org.junit.jupiter.api.*
@@ -11,28 +9,17 @@ import org.junit.jupiter.api.io.*
 import java.io.*
 import java.util.*
 
-class BackportRepositoryWireMockTest {
+class BackportRepositoryWireMockTest : WireMockPublishingTest() {
 	@TempDir
 	lateinit var projectDir: File
-	private lateinit var server: WireMockServer
-
-	@BeforeEach
-	fun start() {
-		server = WireMockServer(WireMockConfiguration.options().dynamicPort())
-		server.start()
-		server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
-	}
-
-	@AfterEach
-	fun stop() = server.stop()
 
 	private fun fixture(): File {
 		val secrets = File.createTempFile("jbax-wiremock-secrets", ".properties").apply {
 			writeText("reactor.publish.backport.username=user\nreactor.publish.backport.password=pass\n")
 			deleteOnExit()
 		}
-		File(projectDir, ".gitignore").writeText("build/\n.gradle/\n")
-		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"fixture\"\n")
+		projectDir.writeStandardGitIgnore()
+		projectDir.writeFixtureSettings()
 		File(projectDir, "build.gradle.kts").writeText(
 			"""
 			plugins { id("org.jbax.publishing-conventions") }
@@ -40,8 +27,7 @@ class BackportRepositoryWireMockTest {
 			version = "1.0.0"
 			""".trimIndent()
 		)
-		File(projectDir, "gradle").mkdirs()
-		File(projectDir, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		projectDir.writeMinimalLibsToml()
 		File(projectDir, "gradle/reactor.properties").writeText(
 			"""
 			reactor.group=org.jbax
@@ -55,16 +41,12 @@ class BackportRepositoryWireMockTest {
 		return secrets
 	}
 
-	private fun publish(): BuildResult =
-		GradleRunner.create().withProjectDir(projectDir)
-			.withArguments("publishMavenPublicationToBackportRepository", "--stacktrace", "-PtargetJdk=21")
-			.withPluginClasspath().build()
+	private fun publish(): BuildResult = projectDir.gradleRunner("publishMavenPublicationToBackportRepository", "-PtargetJdk=21").buildOk()
 
 	@Test
 	fun `backport publish uses secrets, POM, and no module metadata`() {
 		fixture()
-		val result = publish()
-		assertTrue(result.output.contains("BUILD SUCCESSFUL"))
+		publish()
 		val auth = "Basic " + Base64.getEncoder().encodeToString("user:pass".toByteArray())
 		server.verify(putRequestedFor(urlMatching("/repo/.*")).withHeader("Authorization", equalTo(auth)))
 		val requests = server.allServeEvents.map { it.request }

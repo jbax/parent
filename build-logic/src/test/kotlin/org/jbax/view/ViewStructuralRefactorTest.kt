@@ -1,8 +1,6 @@
 package org.jbax.view
 
-import groovy.json.*
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -31,7 +29,7 @@ class ViewStructuralRefactorTest {
 	)
 
 	private fun createModuleRepo(reactor: File, name: String, deps: List<String> = emptyList(), classBody: String = "public class ${name.replace("-", "_")} {}\n"): File {
-		val dir = File(reactor, name).apply { mkdirs() }
+		val dir = reactor.dir(name)
 		File(dir, "settings.gradle.kts").writeText("rootProject.name = \"$name\"\n")
 		val depBlock = if (deps.isEmpty()) "" else "dependencies {\n" + deps.joinToString("\n") { "\timplementation(project(\":$it\"))" } + "\n}\n"
 		File(dir, "build.gradle.kts").writeText("plugins { id(\"java\") }\n$depBlock")
@@ -42,70 +40,52 @@ class ViewStructuralRefactorTest {
 	}
 
 	private fun setupLab(extraModules: List<Pair<String, List<String>>> = emptyList()): Lab {
-		val reactor = File(root, "reactor").apply { mkdirs() }
+		val reactor = root.dir("reactor")
 		val base = createModuleRepo(reactor, "base")
 		val utilCore = createModuleRepo(reactor, "util-core")
 		val app = createModuleRepo(reactor, "app", listOf("base", "util-core"))
 		extraModules.forEach { (name, deps) -> createModuleRepo(reactor, name, deps) }
 
-		val views = File(root, "views").apply { mkdirs() }
-		val source = File(views, "source").apply { mkdirs() }
-		File(source, "gradlew").apply { writeText("#!/bin/sh\nexit 0\n"); setExecutable(true) }
-		File(source, "gradle").mkdirs()
-		File(source, "gradle/libs.versions.toml").writeText("[versions]\njava = \"27\"\n")
+		val views = root.dir("views")
+		val source = views.dir("source")
+		source.writeFakeWrapper("#!/bin/sh\nexit 0\n")
+		source.writeMinimalLibsToml()
 		File(source, "gradle/reactor.properties").writeText("reactor.modules.dir=modules\n")
 		File(source, "build-logic").mkdirs()
 		File(source, "settings.gradle.kts").writeText("rootProject.name = \"source\"\n")
-		File(source, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
-		val manifest = linkedMapOf<String, Any?>(
-			"schema" to 1, "kind" to "shared", "view" to "source", "targets" to listOf("app"),
-			"mode" to "dependencies", "modulesDir" to reactor.path,
-			"modules" to listOf("app", "base", "util-core"), "order" to listOf("base", "util-core", "app"),
-			"cycles" to emptyList<Any>(),
-			"planHash" to "sha256:" + "a".repeat(64),
-			"createdAt" to "2026-01-01T00:00:00Z",
-			"participants" to listOf(
-				mapOf("name" to "base", "kind" to "module", "repo" to base.path, "git" to true),
-				mapOf("name" to "util-core", "kind" to "module", "repo" to utilCore.path, "git" to true),
-				mapOf("name" to "app", "kind" to "module", "repo" to app.path, "git" to true)
-			)
+		source.writeReactorBuildScript()
+		source.writeSharedViewManifest(
+			reactor,
+			listOf(Triple("base", base, "module"), Triple("util-core", utilCore, "module"), Triple("app", app, "module")),
+			targets = listOf("app"),
+			modules = listOf("app", "base", "util-core"),
+			order = listOf("base", "util-core", "app")
 		)
-		File(source, ".view.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
 
-		val parent = File(root, "parent").apply { mkdirs() }
+		val parent = root.dir("parent")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/reactor.properties").writeText("reactor.views.root=${views.absolutePath}\n")
 		return Lab(reactor, parent, views, source, base, app, utilCore)
 	}
 
-	private fun clone(lab: Lab, slug: String): File {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewCloneTask>("viewClone_$slug")
-		task.sourceView.set(lab.sourceView.path)
-		task.slug.set(slug)
-		task.viewsRoot.set(lab.views.path)
-		task.cloneView()
-		return File(lab.views, slug)
+	private fun clone(lab: Lab, slug: String): File = lab.parent.testProject().cloneView(lab.views, slug, sourceView = lab.sourceView)
+
+	private inline fun <reified T : TargetViewTask> runTargetTask(lab: Lab, name: String, cloneDir: File, block: T.() -> Unit) {
+		lab.parent.testProject().targetViewTask<T>(name, cloneDir, lab.views, block)
 	}
 
-	private fun addModule(lab: Lab, cloneDir: File, moduleName: String) {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewAddModuleTask>("viewAdd_$moduleName")
-		task.view.set(cloneDir.path)
-		task.module.set(moduleName)
-		task.viewsRoot.set(lab.views.path)
-		task.addModule()
-	}
+	private fun addModule(lab: Lab, cloneDir: File, moduleName: String) =
+		runTargetTask<ViewAddModuleTask>(lab, "viewAdd_$moduleName", cloneDir) {
+			module.set(moduleName)
+			addModule()
+		}
 
-	private fun retireModule(lab: Lab, cloneDir: File, moduleName: String, force: Boolean = false) {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewRetireModuleTask>("viewRetire_$moduleName")
-		task.view.set(cloneDir.path)
-		task.module.set(moduleName)
-		task.force.set(force)
-		task.viewsRoot.set(lab.views.path)
-		task.retireModule()
-	}
+	private fun retireModule(lab: Lab, cloneDir: File, moduleName: String, force: Boolean = false) =
+		runTargetTask<ViewRetireModuleTask>(lab, "viewRetire_$moduleName", cloneDir) {
+			module.set(moduleName)
+			this.force.set(force)
+			retireModule()
+		}
 
 	private fun mergeView(
 		lab: Lab,
@@ -113,15 +93,11 @@ class ViewStructuralRefactorTest {
 		allowRetire: Boolean = false,
 		purgeRetired: Boolean = false,
 		autoSync: Boolean = false
-	) {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewMergeTask>("viewMerge_${cloneDir.name}")
-		task.view.set(cloneDir.path)
-		task.viewsRoot.set(lab.views.path)
-		task.allowRetire.set(allowRetire)
-		task.purgeRetired.set(purgeRetired)
-		task.autoSync.set(autoSync)
-		task.mergeView()
+	) = runTargetTask<ViewMergeTask>(lab, "viewMerge_${cloneDir.name}", cloneDir) {
+		this.allowRetire.set(allowRetire)
+		this.purgeRetired.set(purgeRetired)
+		this.autoSync.set(autoSync)
+		mergeView()
 	}
 
 	private fun syncView(
@@ -130,15 +106,11 @@ class ViewStructuralRefactorTest {
 		pruneRemoved: Boolean = false,
 		attachNew: Boolean = false,
 		force: Boolean = false
-	) {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewSyncTask>("viewSync_${cloneDir.name}")
-		task.view.set(cloneDir.path)
-		task.viewsRoot.set(lab.views.path)
-		task.pruneRemoved.set(pruneRemoved)
-		task.attachNew.set(attachNew)
-		task.force.set(force)
-		task.sync()
+	) = runTargetTask<ViewSyncTask>(lab, "viewSync_${cloneDir.name}", cloneDir) {
+		this.pruneRemoved.set(pruneRemoved)
+		this.attachNew.set(attachNew)
+		this.force.set(force)
+		sync()
 	}
 
 	@Test
@@ -148,7 +120,7 @@ class ViewStructuralRefactorTest {
 		val branch = ViewManifest.read(cloneDir).branch
 
 		/// Add 3 split modules inside the clone (one pre-created dir adopted, two fresh).
-		val preCreated = File(cloneDir, "modules/base-core").apply { mkdirs() }
+		val preCreated = cloneDir.dir("modules/base-core")
 		File(preCreated, "settings.gradle.kts").writeText("rootProject.name = \"base-core\"\n")
 		File(preCreated, "build.gradle.kts").writeText("plugins { id(\"java\") }\n")
 		File(preCreated, "src/main/java").mkdirs()
@@ -236,7 +208,7 @@ class ViewStructuralRefactorTest {
 		assertFalse(lab.base.exists())
 
 		/// Topology inspection detects removedInReactor=[base] and addedInReactor=[base-core, base-io, base-text].
-		val topo = ViewSupport.inspectTopology(cleanClone, ViewManifest.read(cleanClone))
+		val topo = inspectTopology(cleanClone, ViewManifest.read(cleanClone))
 		assertEquals(listOf("base"), topo.removedInReactor.map { it.name })
 		assertEquals(listOf("base-core", "base-io", "base-text"), topo.addedInReactor.map { it.name })
 
@@ -328,7 +300,7 @@ class ViewStructuralRefactorTest {
 		assertFalse(File(lab.reactor, ".retired").exists(), "--purge-retired should not archive under .retired")
 
 		/// Now destroy orphan-clone even though its backing reactor/util-core repo is already gone!
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
+		val project = lab.parent.testProject()
 		val destroy = project.task<ViewDestroyTask>("viewDestroy_orphan")
 		destroy.view.set(cloneOrphan.path)
 		destroy.viewsRoot.set(lab.views.path)
@@ -391,7 +363,7 @@ class ViewStructuralRefactorTest {
 		assertFalse("app" in seedsAfterRetire, propsAfterRetire.toString())
 		assertTrue("split-committed" in seedsAfterRetire, propsAfterRetire.toString())
 
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
+		val project = lab.parent.testProject()
 		val rename = project.task<ViewRenameTask>("viewRename_clone_added")
 		rename.view.set(cloneDir.path)
 		rename.newSlug.set("renamed-split")

@@ -1,7 +1,6 @@
 package org.jbax
 
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -13,7 +12,7 @@ class ReactorSecretsTest {
 	private fun project(config: String): Project {
 		File(dir, "gradle").mkdirs()
 		File(dir, "gradle/reactor.properties").writeText(config)
-		return ProjectBuilder.builder().withProjectDir(dir).build()
+		return dir.testProject()
 	}
 
 	@Test
@@ -25,7 +24,7 @@ class ReactorSecretsTest {
 		File(dir, "gradle/reactor.properties").writeText(
 			"reactor.secrets.file=${secrets.path}\nreactor.secrets.allow.in.repo=true\n"
 		)
-		val allowed = ProjectBuilder.builder().withProjectDir(dir).build()
+		val allowed = dir.testProject()
 		assertEquals(secrets.canonicalFile, allowed.getReactorSecrets().file)
 	}
 

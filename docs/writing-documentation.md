@@ -2,7 +2,7 @@
 
 Documentation drifts quickly: classes get renamed, configuration keys move, code examples stop compiling, and links break.
 
-Every module in this reactor - and `parent` itself - automatically receives the `render-docs` gradle task implemented in [RenderDocsTask.kt](../build-logic/src/main/kotlin/org/jbax/RenderDocsTask.kt). Instead of writing final markdown by hand, you write markdown **templates** with directives that resolve real files, verify section headings, inject live code snippets directly from compiling source files, and embed images from the same module or any other module in the reactor. Any broken link, missing heading, missing code marker, or missing property **fails the gradle build**.
+Every module in this reactor - and `parent` itself - automatically receives the `render-docs` gradle task implemented in [RenderDocsTask](../build-logic/src/main/kotlin/org/jbax/DocsTemplateRenderer.kt). Instead of writing final markdown by hand, you write markdown **templates** with directives that resolve real files, verify section headings, inject live code snippets directly from compiling source files, and embed images from the same module or any other module in the reactor. Any broken link, missing heading, missing code marker, or missing property **fails the gradle build**.
 
 Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
@@ -56,13 +56,13 @@ You can reference a file by relative path, simple filename, or class name (`.jav
 
 ```markdown
 Edit @@LINK(gradle/reactor.properties) before running your first build.
-See @@LINK(RenderDocsTask, the docs renderer) for implementation details.
+See @@LINK(DocsTemplateRenderer, the docs renderer) for implementation details.
 ```
 
 Rendered output:
 
 - Edit [gradle/reactor.properties](../gradle/reactor.properties) before running your first build
-- See [the docs renderer](../build-logic/src/main/kotlin/org/jbax/RenderDocsTask.kt) for implementation details
+- See [the docs renderer](../build-logic/src/main/kotlin/org/jbax/DocsTemplateRenderer.kt) for implementation details
 
 ### Linking across modules in the reactor
 
@@ -162,19 +162,18 @@ Works with java, Kotlin, `.properties`, `.toml`, `.yml`, `.xml`, or any text fil
 For example, the snippet below is injected live from [templates/reactor.properties.public](../templates/reactor.properties.public) right now during `./gradlew :render-docs`:
 
 ```public
-# Public single-repo profile overrides (copy to gradle/reactor.properties alongside
-# templates/reactor.properties.common copied to gradle/reactor.common.properties).
+# Public single-repo overrides (copy to gradle/reactor.properties alongside reactor.common.properties).
 
-# Root Gradle project name shown in IDEs and build logs (e.g. acme-csv).
+# Root project name shown in IDEs and logs.
 reactor.name=example-module
 
-# Disable local manifest/changelog recording in standalone public builds (boolean).
+# Skip local manifest and changelog updates in standalone public builds.
 reactor.publish.record-manifest=false
 
-# Allow modules without a TestNG suite XML to pass test configuration in public builds (boolean; used when reactor.test.framework=testng).
+# Allow standalone public builds without a TestNG suite XML.
 reactor.test.require-suite=false
 
-# Keep sibling multi-project composite discovery disabled in standalone public builds (boolean).
+# Disable sibling multi-project build discovery in standalone public builds.
 reactor.nested.builds=false
 ```
 
@@ -233,7 +232,7 @@ Every execution of `render-docs` enforces the following checks and reports **all
 
 Because `README.md` and `docs/*.md` are generated from `docs/templates/*.md`, editing a rendered file directly would normally get wiped out the next time someone runs `render-docs`.
 
-[render-docs](../build-logic/src/main/kotlin/org/jbax/RenderDocsTask.kt) prevents that data loss automatically:
+[render-docs](../build-logic/src/main/kotlin/org/jbax/DocsTemplateRenderer.kt) prevents that data loss automatically:
 
 1. Each successful run saves SHA-256 hashes of every template and rendered file in `build/render-docs/state.properties`. On the next run, if a rendered file no longer matches what its template produces, `render-docs` checks both `git status` and `state.properties`: clean committed rendered files never overwrite newer template edits (even if `state.properties` is stale), and if both the template and the rendered file were edited locally, `render-docs` stops with a conflict error instead of overwriting your template.
 2. When a direct edit is found, `render-docs` keeps every unchanged `@@...` directive output as an anchor, copies your non-injected prose edits back into `docs/templates/*.md`, and leaves every `@@LINK`, `@@SECTION_LINK`, `@@INCLUDE_*`, `@@PROPERTY`, and `@@EMBED` directive intact.
@@ -263,7 +262,7 @@ Nothing in the build plugins forces `render-docs` to run during publishing, expo
 | Property | Default in `reactor.properties` | What it controls |
 |---|---|---|
 | `reactor.publish.tasks` | `render-docs` | Comma-separated module tasks run before remote `publish` / `PublishToMavenRepository`. Whenever `render-docs` is listed, gradle runs it in `--check` mode automatically. Remove `render-docs` or set `reactor.publish.tasks=` to skip. |
-| `reactor.export.check-docs` | `true` | Runs `render-docs` in `--check` mode before [publicExport](../build-logic/src/main/kotlin/org/jbax/PublicExportTask.kt) copies files into the export directory. Set `false` to disable. |
+| `reactor.export.check-docs` | `true` | Runs `render-docs` in `--check` mode before [publicExport](../build-logic/src/main/kotlin/org/jbax/ReactorRootTasks.kt) copies files into the export directory. Set `false` to disable. |
 | `reactor.release.prepare.tasks` | `render-docs,test,javadoc` | Comma-separated module tasks run by [prepareRelease](../build-logic/src/main/kotlin/org/jbax/PrepareReleaseTask.kt) before creating a release git tag (`render-docs` runs in `--check` mode when listed). Remove `render-docs` or set blank to skip. |
 | `reactor.release.prepare.tasks.root` | `render-docs` | Comma-separated root tasks run by root `:prepareRelease` before tagging (`render-docs` runs in `--check` mode when listed). Set blank to run no tasks. |
 

@@ -3,22 +3,16 @@ package org.jbax.plan
 import org.jbax.*
 import org.jbax.view.*
 import java.io.*
-import java.security.*
+import java.time.*
 
 /// One repository that must be checked out to build a plan.
-data class PlanParticipant(
-	val name: String,
-	val kind: String,
-	val repo: String,
-	val git: Boolean,
-	val module: String? = null
-) {
+data class PlanParticipant(val name: String, val kind: String, val repo: String, val git: Boolean, val module: String? = null) {
 	internal fun toJsonDocument(includeModule: Boolean = false): JsonDocument = JsonDocument.create()
-		.set(ViewParticipant.FIELD_NAME, name)
-		.set(ViewParticipant.FIELD_KIND, kind)
-		.set(ViewParticipant.FIELD_REPO, repo)
+		.set(FIELD_NAME, name)
+		.set(FIELD_KIND, kind)
+		.set(FIELD_REPO, repo)
 		.set("git", git)
-		.apply { if (includeModule) setIfNotNull(ViewParticipant.FIELD_MODULE, module) }
+		.apply { if (includeModule) setIfNotNull(FIELD_MODULE, module) }
 }
 
 /// Deterministic, serializable result of a reactor view plan.
@@ -36,19 +30,17 @@ data class ReactorViewPlan(
 	val schema: Int = SCHEMA
 ) {
 	fun toJson(): String = JsonDocument.create()
-		.set(ViewManifest.FIELD_SCHEMA, schema)
-		.set(ViewManifest.FIELD_VIEW, view)
-		.set(ViewManifest.FIELD_TARGETS, targets)
-		.set(ViewManifest.FIELD_MODE, mode)
-		.set(ViewManifest.FIELD_MODULES, modules)
-		.setObject("edges") {
-			edges.toSortedMap().forEach { (key, values) -> set(key, values.sorted()) }
-		}
-		.set(ViewManifest.FIELD_ORDER, order)
-		.set(ViewManifest.FIELD_CYCLES, cycles)
-		.set(ViewManifest.FIELD_PARTICIPANTS, participants.map { it.toJsonDocument() })
+		.set(FIELD_SCHEMA, schema)
+		.set(FIELD_VIEW, view)
+		.set(FIELD_TARGETS, targets)
+		.set(FIELD_MODE, mode)
+		.set(FIELD_MODULES, modules)
+		.setObject("edges") { edges.toSortedMap().forEach { (key, values) -> set(key, values.sorted()) } }
+		.set(FIELD_ORDER, order)
+		.set(FIELD_CYCLES, cycles)
+		.set(FIELD_PARTICIPANTS, participants.map { it.toJsonDocument() })
 		.set("unversioned", unversioned)
-		.set(ViewManifest.FIELD_PLAN_HASH, planHash)
+		.set(FIELD_PLAN_HASH, planHash)
 		.render()
 
 	companion object {
@@ -56,37 +48,88 @@ data class ReactorViewPlan(
 	}
 }
 
+/// Manifest written by `createView` for a shared plain view.
+data class PlainViewManifest(
+	val view: String,
+	val targets: List<String>,
+	val mode: String,
+	val modulesDir: String,
+	val modules: List<String>,
+	val participants: List<PlanParticipant> = emptyList(),
+	val order: List<String>,
+	val cycles: List<List<String>>,
+	val planHash: String,
+	val createdAt: String = OffsetDateTime.now().toString(),
+	val kind: String = ReactorViewKind.SHARED.id,
+	val schema: Int = ReactorViewPlan.SCHEMA
+) {
+	fun toJson(): String = JsonDocument.create()
+		.set(FIELD_SCHEMA, schema)
+		.set(FIELD_KIND, kind)
+		.set(FIELD_VIEW, view)
+		.set(FIELD_TARGETS, targets)
+		.set(FIELD_MODE, mode)
+		.set(FIELD_MODULES_DIR, modulesDir)
+		.set(FIELD_MODULES, modules)
+		.set(FIELD_PARTICIPANTS, participants.map { it.toJsonDocument(includeModule = true) })
+		.set(FIELD_ORDER, order)
+		.set(FIELD_CYCLES, cycles)
+		.set(FIELD_PLAN_HASH, planHash)
+		.set(FIELD_CREATED_AT, createdAt)
+		.render()
+}
+
+/// `release-dependencies.toml` committed with a module release tag.
+data class ReleaseManifest(
+	val module: String,
+	val version: String,
+	val jdk: Int,
+	val tag: String,
+	val parent: String,
+	val dependencies: Map<String, String>,
+	val testDependencies: Map<String, String> = emptyMap(),
+	val tagFormat: String? = null
+) {
+	init {
+		require(module.isNotBlank()) { "release module is blank" }
+		require(version.isNotBlank()) { "release version is blank" }
+		val expectedTag = GitRepo.releaseTag(module, jdk, version, tagFormat)
+		require(tag == expectedTag) { "release tag '$tag' does not match module/jdk/version (expected '$expectedTag')" }
+		require(dependencies.keys.none { it == module }) { "release manifest cannot depend on itself" }
+		require(testDependencies.keys.none { it == module || it in dependencies }) { "release manifest testDependencies cannot duplicate module or main dependencies" }
+		require('-' !in version) { "release version '$version' must not carry a qualifier" }
+	}
+
+	fun toToml(): String = TomlDocument.create()
+		.section("release")
+		.set("module", module)
+		.set("version", version)
+		.set("jdk", jdk)
+		.set("tag", tag)
+		.setIfNotBlank("tagFormat", tagFormat)
+		.set("parent", parent)
+		.section("dependencies")
+		.setAll(dependencies)
+		.apply { if (testDependencies.isNotEmpty()) section("test-dependencies").setAll(testDependencies) }
+		.render()
+}
+
 /// Module metadata supplied by the Gradle adapter to the pure planner.
-data class PlanModule(
-	val name: String,
-	val repo: File,
-	val nestedBuild: Boolean = false,
-	val hasGit: Boolean = true
-)
+data class PlanModule(val name: String, val repo: File, val nestedBuild: Boolean = false, val hasGit: Boolean = true)
 
 object ReactorViewPlanner {
 	const val MODE_DEPENDENCIES = "dependencies"
 	const val MODE_DEPENDENTS = "dependents"
 
 	/// Computes the closure, deterministic order, participants, and content hash.
-	fun plan(
-		view: String,
-		targets: List<String>,
-		mode: String,
-		allModules: List<PlanModule>,
-		dependencies: Map<String, Set<String>>
-	): ReactorViewPlan {
-		require(mode == MODE_DEPENDENCIES || mode == MODE_DEPENDENTS) {
-			"Unknown plan mode '$mode' (expected $MODE_DEPENDENCIES or $MODE_DEPENDENTS)."
-		}
+	fun plan(view: String, targets: List<String>, mode: String, allModules: List<PlanModule>, dependencies: Map<String, Set<String>>): ReactorViewPlan {
+		require(mode == MODE_DEPENDENCIES || mode == MODE_DEPENDENTS) { "Unknown plan mode '$mode' (expected $MODE_DEPENDENCIES or $MODE_DEPENDENTS)." }
 		require(targets.isNotEmpty()) { "A plan needs at least one target module." }
 
 		val byName = allModules.associateBy { it.name }
 		val known = byName.keys
 		val unknownTargets = targets.filter { it !in known }
-		require(unknownTargets.isEmpty()) {
-			"Unknown target module(s): ${unknownTargets.joinToString(", ")}. Available: ${known.sorted().joinToString(", ")}"
-		}
+		require(unknownTargets.isEmpty()) { "Unknown target module(s): ${unknownTargets.csv()}. Available: ${known.sorted().csv()}" }
 		val direct = known.associateWith { module -> dependencies[module].orEmpty().filter { it in known && it != module }.toSet() }
 		val reverse = known.associateWith { module -> direct.filterValues { module in it }.keys }
 
@@ -110,12 +153,7 @@ object ReactorViewPlanner {
 		val (order, cycles) = orderedWithCycles(modules, edges)
 		val participants = modules.map { module ->
 			val entry = byName.getValue(module)
-			PlanParticipant(
-				name = module,
-				kind = if (entry.nestedBuild) ViewParticipant.KIND_NESTED_BUILD else ViewParticipant.KIND_MODULE,
-				repo = entry.repo.absolutePath,
-				git = entry.hasGit
-			)
+			PlanParticipant(module, if (entry.nestedBuild) ViewParticipant.KIND_NESTED_BUILD else ViewParticipant.KIND_MODULE, entry.repo.absolutePath, entry.hasGit)
 		}
 		val unversioned = participants.filterNot { it.git }.map { it.name }
 		val hash = planHash(view, targets, mode, modules, edges, order, cycles, participants, unversioned)
@@ -173,32 +211,19 @@ object ReactorViewPlanner {
 		return order to cycles
 	}
 
-	private fun planHash(
-		view: String,
-		targets: List<String>,
-		mode: String,
-		modules: List<String>,
-		edges: Map<String, List<String>>,
-		order: List<String>,
-		cycles: List<List<String>>,
-		participants: List<PlanParticipant>,
-		unversioned: List<String>
-	): String {
+	private fun planHash(view: String, targets: List<String>, mode: String, modules: List<String>, edges: Map<String, List<String>>, order: List<String>, cycles: List<List<String>>, participants: List<PlanParticipant>, unversioned: List<String>): String {
 		val canonical = buildString {
 			append("schema=").append(ReactorViewPlan.SCHEMA).append('\n')
 			append("view=").append(view).append('\n')
-			append("targets=").append(targets.joinToString(",")).append('\n')
+			append("targets=").append(targets.csv(",")).append('\n')
 			append("mode=").append(mode).append('\n')
-			append("modules=").append(modules.joinToString(",")).append('\n')
-			edges.toSortedMap().forEach { (module, deps) ->
-				append("edge=").append(module).append("->").append(deps.sorted().joinToString(",")).append('\n')
-			}
-			append("order=").append(order.joinToString(",")).append('\n')
-			append("cycles=").append(cycles.joinToString(";") { it.joinToString(",") }).append('\n')
+			append("modules=").append(modules.csv(",")).append('\n')
+			edges.toSortedMap().forEach { (module, deps) -> append("edge=").append(module).append("->").append(deps.sorted().csv(",")).append('\n') }
+			append("order=").append(order.csv(",")).append('\n')
+			append("cycles=").append(cycles.joinToString(";") { it.csv(",") }).append('\n')
 			participants.forEach { append("participant=").append(it.name).append(':').append(it.kind).append(':').append(it.git).append('\n') }
-			append("unversioned=").append(unversioned.joinToString(","))
+			append("unversioned=").append(unversioned.csv(","))
 		}
-		val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
-		return "sha256:" + digest.joinToString("") { "%02x".format(it) }
+		return "sha256:" + sha256Hex(canonical)
 	}
 }

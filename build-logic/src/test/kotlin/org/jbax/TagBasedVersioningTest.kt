@@ -15,7 +15,8 @@ class TagBasedVersioningTest {
 		extraProps: String = "",
 		extraBuild: String = ""
 	): GitRepo {
-		File(projectDir, "settings.gradle.kts").writeText(
+		projectDir.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "fixture"
 			dependencyResolutionManagement {
@@ -99,7 +100,7 @@ class TagBasedVersioningTest {
 				reactor.version.format.tag={tag}-jdk{jdk}
 				reactor.version.format.untagged={tag}-SNAPSHOT+{distance}.{sha}
 				reactor.version.format.qualified={base}.{qualifier}
-			""".trimIndent() + "\n"
+			"""
 		)
 		repo.run("tag", "fixture_jdk21.2.0.0")
 		val exact = version()
@@ -152,8 +153,7 @@ class TagBasedVersioningTest {
 	@Test
 	fun `unknown version format token fails the build`() {
 		fixture(tagBased = false, extraProps = "reactor.version.format.revision={revision}.{bogus}\n")
-		val failed = GradleRunner.create().withProjectDir(projectDir)
-			.withArguments("help", "-PtargetJdk=21").withPluginClasspath().buildAndFail()
+		val failed = projectDir.gradleRunner("help", "-PtargetJdk=21").buildAndFail()
 		assertTrue(failed.output.contains("Unknown version format token '{bogus}'"), failed.output)
 	}
 }

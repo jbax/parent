@@ -1,6 +1,5 @@
 package org.jbax
 
-import org.gradle.testkit.runner.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -11,23 +10,25 @@ class ReactorExtensionsTest {
 	@TempDir lateinit var root: File
 
 	private fun setupWorkspace(extraReactorProps: String = ""): Pair<File, File> {
-		val parent = File(root, "parent").apply { mkdirs() }
-		val modA = File(root, "mod-a").apply { mkdirs() }
+		val parent = root.dir("parent")
+		val modA = root.dir("mod-a")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/libs.versions.toml").writeText(
 			"[versions]\njava = \"27\"\npmd = \"7.26.0\"\nspotbugs = \"4.9.8\"\njacoco = \"0.8.14\"\n"
 		)
 		File(parent, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		File(parent, "gradle/reactor.properties").writeText(
+		parent.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.name=ext-test
 			reactor.base.package=com.example
 			reactor.group=org.example
 			reactor.test.framework=none
 			$extraReactorProps
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(parent, "settings.gradle.kts").writeText(
+		parent.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "ext-test"
 			plugins { id("org.jbax.reactor-view") }
@@ -36,9 +37,9 @@ class ReactorExtensionsTest {
 					create("release") { from(files("gradle/release.versions.toml")) }
 				}
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(parent, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
+		parent.writeReactorBuildScript()
 		File(modA, "settings.gradle.kts").writeText("rootProject.name = \"mod-a\"\n")
 		File(modA, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
 		File(modA, "docs/templates").mkdirs()
@@ -48,12 +49,13 @@ class ReactorExtensionsTest {
 
 	@Test
 	fun `top-level, root, and module extension scripts apply to their exact scopes and hook before render-docs`() {
-		val extA = File(root, "ext-a").apply { mkdirs() }
-		val extB = File(root, "ext-b").apply { mkdirs() }
+		val extA = root.dir("ext-a")
+		val extB = root.dir("ext-b")
 		File(extA, "root").mkdirs()
 		File(extA, "modules").mkdirs()
 
-		File(extA, "shared-check.gradle.kts").writeText(
+		extA.writeLines(
+			"shared-check.gradle.kts",
 			"""
 			val marker = project.name
 			val markerDir = project.projectDir
@@ -68,7 +70,7 @@ class ReactorExtensionsTest {
 			tasks.matching { it.name == "render-docs" }.configureEach {
 				dependsOn("documentation-review")
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		File(extA, "root/root-only.gradle.kts").writeText(
 			"tasks.register(\"rootOnlyExt\") { doLast { println(\"ROOT_ONLY\") } }\n"
@@ -83,9 +85,7 @@ class ReactorExtensionsTest {
 		val (parent, modA) = setupWorkspace("reactor.extensions.dir=../ext-a, ../ext-b")
 
 		/// Shared + root + module + second directory all wire cleanly with zero warnings.
-		val ok = GradleRunner.create().withProjectDir(parent)
-			.withArguments(":rootOnlyExt", ":mod-a:moduleOnlyExt", ":mod-a:secondDirExt", ":mod-a:render-docs", "--warning-mode=all")
-			.withPluginClasspath().build()
+		val ok = parent.gradleRunner(":rootOnlyExt", ":mod-a:moduleOnlyExt", ":mod-a:secondDirExt", ":mod-a:render-docs", "--warning-mode=all").build()
 		assertTrue(ok.output.contains("ROOT_ONLY"), ok.output)
 		assertTrue(ok.output.contains("MOD_ONLY:mod-a"), ok.output)
 		assertTrue(ok.output.contains("SECOND:mod-a"), ok.output)
@@ -95,19 +95,16 @@ class ReactorExtensionsTest {
 		assertFalse(ok.output.contains("Invocation of 'Task.project' at execution time"), ok.output)
 
 		/// Scoped tasks must NOT leak across root/module boundary.
-		val noRootOnMod = GradleRunner.create().withProjectDir(parent)
-			.withArguments(":mod-a:rootOnlyExt").withPluginClasspath().buildAndFail()
+		val noRootOnMod = parent.gradleRunner(":mod-a:rootOnlyExt").buildAndFail()
 		assertTrue(noRootOnMod.output.contains("not found in project ':mod-a'"), noRootOnMod.output)
 
-		val noModOnRoot = GradleRunner.create().withProjectDir(parent)
-			.withArguments(":moduleOnlyExt").withPluginClasspath().buildAndFail()
+		val noModOnRoot = parent.gradleRunner(":moduleOnlyExt").buildAndFail()
 		assertTrue(noModOnRoot.output.contains("not found in root project"), noModOnRoot.output)
 
 		/// Failing documentation-review must block render-docs from overwriting README.md!
 		File(modA, "README.md").delete()
 		File(modA, "docs/templates/README.md").writeText("# mod-a\n\nFAIL_MARKER\n")
-		val blocked = GradleRunner.create().withProjectDir(parent)
-			.withArguments(":mod-a:render-docs").withPluginClasspath().buildAndFail()
+		val blocked = parent.gradleRunner(":mod-a:render-docs").buildAndFail()
 		assertTrue(blocked.output.contains("Review rejected mod-a"), blocked.output)
 		assertFalse(File(modA, "README.md").exists(), "render-docs must not run when documentation-review fails")
 	}
@@ -115,34 +112,29 @@ class ReactorExtensionsTest {
 	@Test
 	fun `missing extensions directory fails loudly and reactor extensions enabled false bypasses loading`() {
 		val (parent, _) = setupWorkspace("reactor.extensions.dir=../does-not-exist")
-		val missing = GradleRunner.create().withProjectDir(parent)
-			.withArguments("help").withPluginClasspath().buildAndFail()
+		val missing = parent.gradleRunner("help").buildAndFail()
 		assertTrue(missing.output.contains("Configured reactor.extensions.dir directory does not exist"), missing.output)
 
-		val disabled = GradleRunner.create().withProjectDir(parent)
-			.withArguments("help", "-Preactor.extensions.enabled=false").withPluginClasspath().build()
-		assertTrue(disabled.output.contains("BUILD SUCCESSFUL"), disabled.output)
+		val disabled = parent.gradleRunner("help", "-Preactor.extensions.enabled=false").buildOk()
 	}
 
 	@Test
 	fun `createView persists resolved canonical reactor extensions dir into gradle view properties`() {
-		val extDir = File(root, "custom-ext").apply { mkdirs() }
+		val extDir = root.dir("custom-ext")
 		File(extDir, "ping.gradle.kts").writeText("tasks.register(\"extPing\") { doLast { println(\"PING_OK\") } }\n")
 		val (parent, modA) = setupWorkspace("reactor.extensions.dir=../custom-ext")
-		File(parent, "gradlew").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
+		parent.writeFakeWrapper()
 		File(parent, "gradlew.bat").writeText("@echo off\n")
 		File(parent, "gradle.properties").writeText("org.gradle.jvmargs=-Xmx2g\n")
 		File(parent, "build-logic").mkdirs()
 		modA.gitInitAndCommit("init mod-a")
 
 		val viewsRoot = File(root, "views")
-		val createRes = GradleRunner.create().withProjectDir(parent)
-			.withArguments("createView", "--module=mod-a", "--views-root=${viewsRoot.absolutePath}")
-			.withPluginClasspath().build()
+		val createRes = parent.gradleRunner("createView", "--module=mod-a", "--views-root=${viewsRoot.absolutePath}").build()
 		assertTrue(createRes.output.contains("View ready for module: mod-a"), createRes.output)
 
 		val viewDir = File(viewsRoot, "mod-a")
-		val viewProps = readPropertiesFile(File(viewDir, ReactorConfig.FILE_VIEW_PROPS))
+		val viewProps = readPropertiesFile(viewDir.viewPropsFile)
 		assertEquals(extDir.canonicalPath, viewProps[ReactorConfig.KEY_EXTENSIONS_DIR])
 	}
 }

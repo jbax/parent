@@ -1,13 +1,149 @@
 package org.jbax
 
+import com.github.tomakehurst.wiremock.*
+import com.github.tomakehurst.wiremock.client.WireMock.*
+import com.github.tomakehurst.wiremock.core.*
+import groovy.json.*
+import org.gradle.api.*
+import org.gradle.testfixtures.*
+import org.gradle.testkit.runner.*
+import org.jbax.view.*
+import org.junit.jupiter.api.*
+import org.junit.jupiter.api.Assertions.*
 import java.io.*
+import java.util.jar.*
 
-/// Shared Git test helpers backed by [GitRepo] to eliminate duplicated ProcessBuilder boilerplate across tests.
+/// Shared Git, filesystem, WireMock, view-manifest, and Gradle TestKit helpers for `build-logic` tests.
+internal fun File.dir(relativePath: String): File = File(this, relativePath).apply { mkdirs() }
+
+internal fun File.writeFile(relativePath: String, content: String): File =
+	File(this, relativePath).apply { parentFile?.mkdirs(); writeText(content) }
+
+internal fun File.writeLines(relativePath: String, content: String): File =
+	writeFile(relativePath, content.trimIndent() + "\n")
+
+internal fun File.writeStandardGitIgnore(): File = writeFile(".gitignore", "build/\n.gradle/\n")
+internal fun File.writeMinimalLibsToml(javaVersion: String = "27"): File = writeFile("gradle/libs.versions.toml", "[versions]\njava = \"$javaVersion\"\n")
+internal fun File.writeReactorBuildScript(): File = writeFile("build.gradle.kts", "plugins { id(\"org.jbax.reactor-conventions\") }\n")
+internal fun File.writeFixtureSettings(rootName: String = "fixture"): File = writeFile("settings.gradle.kts", "rootProject.name = \"$rootName\"\n")
+internal fun File.testProject(): Project = ProjectBuilder.builder().withProjectDir(this).build()
+
+internal fun File.writeMinimalVersionCatalog(framework: String = "junit", jacoco: String = "0.8.16") {
+	val testEntries = if (framework == "testng") {
+		"""
+		testng = "7.10.2"
+
+		[libraries]
+		testng = { module = "org.testng:testng", version.ref = "testng" }
+		""".trimIndent()
+	} else {
+		"""
+		junit = "5.11.4"
+
+		[libraries]
+		junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+		junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version = "1.11.4" }
+		""".trimIndent()
+	}
+	writeFile(
+		"gradle/libs.versions.toml",
+		"[versions]\njava = \"27\"\npmd = \"7.26.0\"\nspotbugs = \"4.9.8\"\njacoco = \"$jacoco\"\n$testEntries\n"
+	)
+	writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
+}
+
+internal fun File.writeFakeWrapper(body: String = "#!/bin/sh\n"): File =
+	File(this, "gradlew").apply { writeText(body); setExecutable(true) }
+
+internal fun File.writeEmptyJar(entryName: String = "META-INF/MANIFEST.MF", content: ByteArray = "Manifest-Version: 1.0\n".toByteArray(Charsets.UTF_8)): File = apply {
+	parentFile?.mkdirs()
+	JarOutputStream(outputStream()).use { jar ->
+		jar.putNextEntry(JarEntry(entryName))
+		jar.write(content)
+		jar.closeEntry()
+	}
+}
+
+internal fun File.writeSharedViewManifest(
+	modulesDir: File,
+	participants: List<Triple<String, File, String>>,
+	targets: List<String> = listOf(participants.last().first),
+	modules: List<String> = participants.map { it.first },
+	order: List<String> = modules,
+	viewName: String = name,
+	planHashChar: Char = 'a'
+) {
+	val manifest = linkedMapOf<String, Any?>(
+		"schema" to 1,
+		"kind" to "shared",
+		"view" to viewName,
+		"targets" to targets,
+		"mode" to "dependencies",
+		"modulesDir" to modulesDir.path,
+		"modules" to modules,
+		"order" to order,
+		"cycles" to emptyList<Any>(),
+		"planHash" to "sha256:" + planHashChar.toString().repeat(64),
+		"createdAt" to "2026-01-01T00:00:00Z",
+		"participants" to participants.map { (pName, repo, kind) -> mapOf("name" to pName, "kind" to kind, "repo" to repo.path, "git" to true) }
+	)
+	File(this, ".view.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
+}
+
+internal fun File.writeSharedViewManifest(modulesDir: File, vararg moduleRepos: Pair<String, File>, targets: List<String> = listOf(moduleRepos.last().first)) {
+	writeSharedViewManifest(modulesDir, moduleRepos.map { (name, repo) -> Triple(name, repo, "module") }, targets = targets)
+}
+
 internal fun File.gitInitAndCommit(message: String = "fixture", branch: String? = null): GitRepo {
 	val repo = GitRepo(this)
 	if (branch != null) repo.run("init", "-q", "-b", branch) else repo.run("init", "-q")
 	repo.commitAll(message)
 	return repo
+}
+
+internal fun File.initModuleRepo(name: String, parentDir: File = File(this, "reactor")): File {
+	val dir = parentDir.dir(name)
+	File(dir, "build.gradle.kts").writeText("// $name\n")
+	File(dir, "settings.gradle.kts").writeText("rootProject.name = \"$name\"\n")
+	dir.gitInitAndCommit("init", branch = "main")
+	return dir
+}
+
+internal data class TwoModuleCloneFixture(val project: Project, val views: File, val base: File, val text: File)
+
+internal fun File.createTwoModuleCloneFixture(): TwoModuleCloneFixture {
+	val base = initModuleRepo("base")
+	val text = initModuleRepo("text")
+	GitRepo(text).commitFile("build.gradle.kts", "dependencies { implementation(project(\":base\")) }\n", "depend on base")
+	val reactor = File(this, "reactor")
+	val views = dir("views")
+	val source = views.dir("source")
+	File(source, "settings.gradle.kts").writeText("rootProject.name = \"source\"\n")
+	File(source, "build.gradle.kts").writeText("// fixture\n")
+	source.writeFakeWrapper()
+	File(source, "gradle").mkdirs()
+	File(source, "build-logic").mkdirs()
+	source.writeSharedViewManifest(reactor, "base" to base, "text" to text)
+	return TwoModuleCloneFixture(dir("project").testProject(), views, base, text)
+}
+
+internal fun File.runRenderDocs(
+	parent: File,
+	targetProject: File,
+	props: Map<String, String> = mapOf("reactor.target.jdk" to "27"),
+	checkOnly: Boolean = false
+) {
+	val task = targetProject.testProject().registerTestTask<RenderDocsTask>("render-docs")
+	task.projectRootDir.set(targetProject)
+	task.reactorRootDir.set(this)
+	task.buildRootDir.set(parent)
+	task.ignoredDirs.set(reactorIgnoredDirectories)
+	task.templatesRelativeDir.set("docs/templates")
+	task.outputRelativeDir.set("docs")
+	task.docVersion.set("1.2.3")
+	task.propertiesMap.set(props)
+	task.checkOnly.set(checkOnly)
+	task.renderDocs()
 }
 
 internal fun GitRepo.commitAll(message: String) {
@@ -16,6 +152,73 @@ internal fun GitRepo.commitAll(message: String) {
 }
 
 internal fun GitRepo.commitFile(path: String, content: String, message: String = path) {
-	File(dir, path).apply { parentFile?.mkdirs(); writeText(content) }
+	dir.writeFile(path, content)
 	commitAll(message)
 }
+
+internal fun GitRepo.setupBareOrigin(bareDir: File, branch: String = "main") {
+	GitRepo(bareDir.parentFile).run("clone", "--bare", dir.path, bareDir.path)
+	run("remote", "add", "origin", bareDir.path)
+	run("push", "-q", "-u", "origin", branch)
+}
+
+internal fun GitRepo.pushOrigin(branch: String = "main"): String = run("push", "-q", "origin", branch)
+internal fun GitRepo.worktreeList(): String = run("worktree", "list", "--porcelain")
+
+internal fun startDynamicWireMock(): WireMockServer =
+	WireMockServer(WireMockConfiguration.options().dynamicPort()).apply { start() }
+
+internal fun startWireMockPutStub(urlPattern: String): WireMockServer = startDynamicWireMock().apply {
+	stubFor(put(urlMatching(urlPattern)).willReturn(aResponse().withStatus(201)))
+}
+
+abstract class WireMockPublishingTest(private val putStubPattern: String = "/repo/.*") {
+	protected lateinit var server: WireMockServer
+
+	@BeforeEach
+	fun startWireMock() { server = startWireMockPutStub(putStubPattern) }
+
+	@AfterEach
+	fun stopWireMock() = server.stop()
+}
+
+internal inline fun <reified T : Task> Project.registerTestTask(name: String): T =
+	tasks.register(name, T::class.java).get()
+
+internal inline fun <reified T : TargetViewTask> Project.targetViewTask(name: String, viewDir: File, viewsRoot: File, block: T.() -> Unit = {}): T =
+	registerTestTask<T>(name).apply { view.set(viewDir.path); this.viewsRoot.set(viewsRoot.path); block() }
+
+internal fun Project.cloneView(viewsRoot: File, slug: String, sourceView: File = File(viewsRoot, "source"), taskName: String = "viewClone_$slug", block: ViewCloneTask.() -> Unit = {}): File {
+	registerTestTask<ViewCloneTask>(taskName).apply {
+		this.sourceView.set(sourceView.path)
+		this.slug.set(slug)
+		this.viewsRoot.set(viewsRoot.path)
+		block()
+	}.cloneView()
+	return File(viewsRoot, slug)
+}
+
+internal fun File.gradleRunner(vararg args: String, stacktrace: Boolean = true): GradleRunner {
+	val finalArgs = if (stacktrace && "--stacktrace" !in args) arrayOf(*args, "--stacktrace") else arrayOf(*args)
+	return GradleRunner.create().withProjectDir(this).withPluginClasspath().withArguments(*finalArgs)
+}
+
+internal fun GradleRunner.buildOk(): BuildResult = build().apply { assertBuildSuccessful() }
+
+internal fun BuildResult.assertSucceeded(vararg taskPaths: String) = assertTaskOutcome(TaskOutcome.SUCCESS, "succeed", taskPaths)
+
+internal fun BuildResult.assertFailed(vararg taskPaths: String) = assertTaskOutcome(TaskOutcome.FAILED, "fail", taskPaths)
+
+internal fun BuildResult.assertOutcome(taskPath: String, expected: TaskOutcome) {
+	assertEquals(expected, task(taskPath)?.outcome, "Expected $taskPath to be $expected:\n$output")
+}
+
+internal fun BuildResult.assertOutputContains(expected: String, message: String = output) {
+	assertTrue(output.contains(expected), message)
+}
+
+private fun BuildResult.assertTaskOutcome(expected: TaskOutcome, verb: String, taskPaths: Array<out String>) {
+	taskPaths.forEach { path -> assertEquals(expected, task(path)?.outcome, "Expected $path to $verb:\n$output") }
+}
+
+internal fun BuildResult.assertBuildSuccessful() = assertOutputContains("BUILD SUCCESSFUL", "Expected BUILD SUCCESSFUL:\n$output")

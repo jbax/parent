@@ -1,7 +1,6 @@
 package org.jbax
 
 import org.gradle.api.*
-import org.gradle.testfixtures.*
 import org.gradle.testkit.runner.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -14,10 +13,10 @@ class RenderDocsDriftTest {
 	@TempDir lateinit var root: File
 
 	private fun setupDocProject(initGit: Boolean = false): Triple<File, File, File> {
-		val parent = File(root, "parent").apply { mkdirs() }
+		val parent = root.dir("parent")
 		File(parent, "gradle").mkdirs()
 		File(parent, "gradle/reactor.properties").writeText("reactor.target.jdk=27\n")
-		val mod = File(root, "demo").apply { mkdirs() }
+		val mod = root.dir("demo")
 		File(mod, "build.gradle.kts").writeText("// demo\n")
 		val sample = File(mod, "src/main/java/Sample.java").apply { parentFile.mkdirs() }
 		sample.writeText(
@@ -29,7 +28,7 @@ class RenderDocsDriftTest {
 			}
 			""".trimIndent() + "\n"
 		)
-		val templatesDir = File(mod, "docs/templates").apply { mkdirs() }
+		val templatesDir = mod.dir("docs/templates")
 		val template = File(templatesDir, "README.md")
 		template.writeText(
 			"""
@@ -46,20 +45,7 @@ class RenderDocsDriftTest {
 		return Triple(parent, mod, template)
 	}
 
-	private fun runRender(parent: File, mod: File, checkOnly: Boolean = false) {
-		val project = ProjectBuilder.builder().withProjectDir(mod).build()
-		val task = project.tasks.register("render-docs", RenderDocsTask::class.java).get()
-		task.projectRootDir.set(mod)
-		task.reactorRootDir.set(root)
-		task.buildRootDir.set(parent)
-		task.ignoredDirs.set(reactorIgnoredDirectories)
-		task.templatesRelativeDir.set("docs/templates")
-		task.outputRelativeDir.set("docs")
-		task.docVersion.set("1.2.3")
-		task.propertiesMap.set(mapOf("reactor.target.jdk" to "27"))
-		task.checkOnly.set(checkOnly)
-		task.renderDocs()
-	}
+	private fun runRender(parent: File, mod: File, checkOnly: Boolean = false) = root.runRenderDocs(parent, mod, checkOnly = checkOnly)
 
 	@Test
 	fun `direct prose edit to rendered README copies non-injected changes back into template and fails build`() {
@@ -167,10 +153,11 @@ class RenderDocsDriftTest {
 
 	@Test
 	fun `deployment activities publish and publicExport enforce render-docs check automatically`() {
-		val reactor = File(root, "deploy-lab").apply { mkdirs() }
-		val modDir = File(reactor, "modules/alpha").apply { mkdirs() }
+		val reactor = root.dir("deploy-lab")
+		val modDir = reactor.dir("modules/alpha")
 		File(reactor, "gradle").mkdirs()
-		File(reactor, "gradle/reactor.properties").writeText(
+		reactor.writeLines(
+			"gradle/reactor.properties",
 			"""
 			reactor.modules.dir=modules
 			reactor.group=org.example
@@ -179,9 +166,10 @@ class RenderDocsDriftTest {
 			reactor.publish.tasks=render-docs
 			reactor.export.check-docs=true
 			reactor.test.framework=none
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(reactor, "settings.gradle.kts").writeText(
+		reactor.writeLines(
+			"settings.gradle.kts",
 			"""
 			rootProject.name = "deploy-lab"
 			dependencyResolutionManagement {
@@ -195,10 +183,11 @@ class RenderDocsDriftTest {
 			}
 			include(":alpha")
 			project(":alpha").projectDir = file("modules/alpha")
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(reactor, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
-		File(modDir, "build.gradle.kts").writeText(
+		reactor.writeReactorBuildScript()
+		modDir.writeLines(
+			"build.gradle.kts",
 			"""
 			plugins {
 				id("org.jbax.java-conventions")
@@ -206,46 +195,37 @@ class RenderDocsDriftTest {
 			}
 			extra["isOss"] = true
 			version = "1.0.0"
-			""".trimIndent() + "\n"
+			"""
 		)
-		File(modDir, ".gitignore").writeText("build/\n.gradle/\n")
+		modDir.writeStandardGitIgnore()
 		File(modDir, "docs/templates").mkdirs()
 		File(modDir, "docs/templates/README.md").writeText("# Alpha [version]\n\nHello alpha.\n")
 		val modGit = modDir.gitInitAndCommit("init alpha", branch = "main")
 
 		/// 1. publish fails before docs are rendered!
-		val publishMissing = GradleRunner.create().withProjectDir(reactor)
-			.withArguments(":alpha:publish", "--stacktrace").withPluginClasspath().buildAndFail()
+		val publishMissing = reactor.gradleRunner(":alpha:publish").buildAndFail()
 		assertTrue(publishMissing.output.contains("Missing rendered document 'README.md'"), publishMissing.output)
 
 		/// 2. publicExport fails before docs are rendered and creates NO output directory!
 		val exportOut = File(root, "exported-alpha")
-		val exportMissing = GradleRunner.create().withProjectDir(reactor)
-			.withArguments("publicExport", "--module=alpha", "--output=${exportOut.absolutePath}", "--stacktrace")
-			.withPluginClasspath().buildAndFail()
+		val exportMissing = reactor.gradleRunner("publicExport", "--module=alpha", "--output=${exportOut.absolutePath}").buildAndFail()
 		assertTrue(exportMissing.output.contains("Missing rendered document 'README.md'"), exportMissing.output)
 		assertFalse(exportOut.exists(), "publicExport must not create output when doc check fails")
 
 		/// 3. Render docs, commit, and both publish & publicExport succeed!
-		GradleRunner.create().withProjectDir(reactor)
-			.withArguments(":alpha:render-docs", "--stacktrace").withPluginClasspath().build()
+		reactor.gradleRunner(":alpha:render-docs").build()
 		modGit.run("add", ".")
 		modGit.run("commit", "-m", "render docs")
 
-		val publishOk = GradleRunner.create().withProjectDir(reactor)
-			.withArguments(":alpha:publish", "--stacktrace").withPluginClasspath().build()
+		val publishOk = reactor.gradleRunner(":alpha:publish").build()
 		assertTrue(publishOk.output.contains(":alpha:render-docs"), publishOk.output)
 
-		val exportOk = GradleRunner.create().withProjectDir(reactor)
-			.withArguments("publicExport", "--module=alpha", "--output=${exportOut.absolutePath}", "--stacktrace")
-			.withPluginClasspath().build()
-		assertTrue(exportOk.output.contains("BUILD SUCCESSFUL"), exportOk.output)
+		val exportOk = reactor.gradleRunner("publicExport", "--module=alpha", "--output=${exportOut.absolutePath}").buildOk()
 		assertTrue(File(exportOut, "README.md").isFile)
 
 		/// 4. Direct edit to README.md blocks publish AND rescues prose back to template!
 		File(modDir, "README.md").writeText("# Alpha 1.0.0\n\nDirectly edited prose before publish.\n")
-		val publishDirectEdit = GradleRunner.create().withProjectDir(reactor)
-			.withArguments(":alpha:publish", "--stacktrace").withPluginClasspath().buildAndFail()
+		val publishDirectEdit = reactor.gradleRunner(":alpha:publish").buildAndFail()
 		assertTrue(publishDirectEdit.output.contains("Direct edit detected"), publishDirectEdit.output)
 		assertTrue(File(modDir, "docs/templates/README.md").readText().contains("Directly edited prose before publish."))
 
@@ -253,16 +233,11 @@ class RenderDocsDriftTest {
 		File(modDir, "README.md").delete()
 		modGit.run("add", "-A")
 		modGit.run("commit", "-m", "remove rendered readme")
-		val publishOptOut = GradleRunner.create().withProjectDir(reactor)
-			.withArguments(":alpha:publish", "-Preactor.publish.tasks=", "--stacktrace")
-			.withPluginClasspath().build()
+		val publishOptOut = reactor.gradleRunner(":alpha:publish", "-Preactor.publish.tasks=").build()
 		assertFalse(publishOptOut.output.contains(":alpha:render-docs"), publishOptOut.output)
 
 		val exportOptOutDir = File(root, "exported-alpha-opt-out")
-		val exportOptOut = GradleRunner.create().withProjectDir(reactor)
-			.withArguments("publicExport", "--module=alpha", "--output=${exportOptOutDir.absolutePath}", "-Preactor.export.check-docs=false", "--stacktrace")
-			.withPluginClasspath().build()
-		assertTrue(exportOptOut.output.contains("BUILD SUCCESSFUL"), exportOptOut.output)
+		val exportOptOut = reactor.gradleRunner("publicExport", "--module=alpha", "--output=${exportOptOutDir.absolutePath}", "-Preactor.export.check-docs=false").buildOk()
 		assertTrue(exportOptOutDir.isDirectory)
 
 		/// 6. Invalid boolean for reactor.export.check-docs fails loudly instead of defaulting silently.
