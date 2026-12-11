@@ -1,6 +1,7 @@
 package org.jbax.view
 
 import org.gradle.testkit.runner.*
+import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -16,12 +17,7 @@ class ViewTaskCliTest {
 		File(projectDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.reactor-conventions\") }\n")
 	}
 
-	private fun runner(vararg args: String) = GradleRunner.create()
-		.withProjectDir(projectDir)
-		.withArguments(*args, "--stacktrace")
-		.withPluginClasspath()
-
-	private fun run(vararg args: String) = runner(*args).buildAndFail()
+	private fun run(vararg args: String) = projectDir.gradleRunner(*args).buildAndFail()
 
 	@Test
 	fun `missing viewSync argument prints usage and available views`() {
@@ -37,7 +33,7 @@ class ViewTaskCliTest {
 		File(projectDir, ".view.json").writeText(
 			"""{"schema":1,"kind":"shared","view":"fixture","targets":[],"modules":[],"participants":[]}"""
 		)
-		val result = runner("viewStatus", "--json").build()
+		val result = projectDir.gradleRunner("viewStatus", "--json").build()
 		assertTrue(result.output.contains("fixture"))
 		assertTrue(result.output.contains("\"participants\""))
 	}

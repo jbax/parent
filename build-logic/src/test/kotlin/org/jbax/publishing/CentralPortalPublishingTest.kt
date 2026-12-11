@@ -21,17 +21,10 @@ import java.util.*
 /// End-to-end Central Portal & in-memory PGP signing integration tests (zero external `gpg` binary):
 /// generates an ephemeral RSA OpenPGP keypair in-process, publishes to WireMock, cryptographically
 /// verifies every uploaded `.asc` signature, and exercises key/passphrase/gate/HTTP failure paths.
-class CentralPortalPublishingTest {
+class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 	@TempDir lateinit var root: File
-	private lateinit var server: WireMockServer
 
 	private data class EphemeralPgpKey(val armoredSecret: String, val publicKey: PGPPublicKey, val passphrase: String)
-
-	@BeforeEach
-	fun start() { server = startWireMockPutStub("/central/.*") }
-
-	@AfterEach
-	fun stop() = server.stop()
 
 	private fun generateEphemeralKey(passphrase: String): EphemeralPgpKey {
 		val provider = BouncyCastleProvider()

@@ -40,11 +40,7 @@ class StrictTestEnforcementTestKitTest {
 		"""
 	}
 
-	private fun runGradle(projectDir: File, vararg args: String): GradleRunner =
-		GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withPluginClasspath()
-			.withArguments(*args, "--stacktrace")
+	private fun runGradle(projectDir: File, vararg args: String): GradleRunner = projectDir.gradleRunner(*args)
 
 	private fun writeCatalog(root: File, content: String) {
 		root.writeFile("gradle/libs.versions.toml", content.trimIndent() + "\n")

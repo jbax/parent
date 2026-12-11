@@ -4,7 +4,10 @@ import com.github.tomakehurst.wiremock.*
 import com.github.tomakehurst.wiremock.client.WireMock.*
 import com.github.tomakehurst.wiremock.core.*
 import groovy.json.*
+import org.gradle.api.*
+import org.gradle.testfixtures.*
 import org.gradle.testkit.runner.*
+import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import java.io.*
 import java.util.jar.*
@@ -91,6 +94,53 @@ internal fun File.gitInitAndCommit(message: String = "fixture", branch: String? 
 	return repo
 }
 
+internal fun File.initModuleRepo(name: String, parentDir: File = File(this, "reactor")): File {
+	val dir = parentDir.dir(name)
+	File(dir, "build.gradle.kts").writeText("// $name\n")
+	File(dir, "settings.gradle.kts").writeText("rootProject.name = \"$name\"\n")
+	dir.gitInitAndCommit("init", branch = "main")
+	return dir
+}
+
+internal data class TwoModuleCloneFixture(val project: Project, val views: File, val base: File, val text: File)
+
+internal fun File.createTwoModuleCloneFixture(): TwoModuleCloneFixture {
+	val base = initModuleRepo("base")
+	val text = initModuleRepo("text")
+	GitRepo(text).commitFile("build.gradle.kts", "dependencies { implementation(project(\":base\")) }\n", "depend on base")
+	val reactor = File(this, "reactor")
+	val views = dir("views")
+	val source = views.dir("source")
+	File(source, "settings.gradle.kts").writeText("rootProject.name = \"source\"\n")
+	File(source, "build.gradle.kts").writeText("// fixture\n")
+	source.writeFakeWrapper()
+	File(source, "gradle").mkdirs()
+	File(source, "build-logic").mkdirs()
+	source.writeSharedViewManifest(reactor, "base" to base, "text" to text)
+	val project = ProjectBuilder.builder().withProjectDir(dir("project")).build()
+	return TwoModuleCloneFixture(project, views, base, text)
+}
+
+internal fun File.runRenderDocs(
+	parent: File,
+	targetProject: File,
+	props: Map<String, String> = mapOf("reactor.target.jdk" to "27"),
+	checkOnly: Boolean = false
+) {
+	val project = ProjectBuilder.builder().withProjectDir(targetProject).build()
+	val task = project.tasks.register("render-docs", RenderDocsTask::class.java).get()
+	task.projectRootDir.set(targetProject)
+	task.reactorRootDir.set(this)
+	task.buildRootDir.set(parent)
+	task.ignoredDirs.set(reactorIgnoredDirectories)
+	task.templatesRelativeDir.set("docs/templates")
+	task.outputRelativeDir.set("docs")
+	task.docVersion.set("1.2.3")
+	task.propertiesMap.set(props)
+	task.checkOnly.set(checkOnly)
+	task.renderDocs()
+}
+
 internal fun GitRepo.commitAll(message: String) {
 	run("add", ".")
 	run("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", message)
@@ -117,15 +167,28 @@ internal fun startWireMockPutStub(urlPattern: String): WireMockServer = startDyn
 	stubFor(put(urlMatching(urlPattern)).willReturn(aResponse().withStatus(201)))
 }
 
-internal fun runGradle(projectDir: File, vararg args: String): BuildResult =
-	GradleRunner.create().withProjectDir(projectDir).withArguments(*args).withPluginClasspath().build()
+abstract class WireMockPublishingTest(private val putStubPattern: String = "/repo/.*") {
+	protected lateinit var server: WireMockServer
 
-internal fun BuildResult.assertSucceeded(vararg taskPaths: String) {
-	taskPaths.forEach { path -> assertEquals(TaskOutcome.SUCCESS, task(path)?.outcome, "Expected $path to succeed:\n$output") }
+	@BeforeEach
+	fun startWireMock() { server = startWireMockPutStub(putStubPattern) }
+
+	@AfterEach
+	fun stopWireMock() = server.stop()
 }
 
-internal fun BuildResult.assertFailed(vararg taskPaths: String) {
-	taskPaths.forEach { path -> assertEquals(TaskOutcome.FAILED, task(path)?.outcome, "Expected $path to fail:\n$output") }
+internal inline fun <reified T : Task> Project.registerTestTask(name: String): T =
+	tasks.register(name, T::class.java).get()
+
+internal fun File.gradleRunner(vararg args: String): GradleRunner =
+	GradleRunner.create().withProjectDir(this).withPluginClasspath().withArguments(*args, "--stacktrace")
+
+internal fun BuildResult.assertSucceeded(vararg taskPaths: String) = assertTaskOutcome(TaskOutcome.SUCCESS, "succeed", taskPaths)
+
+internal fun BuildResult.assertFailed(vararg taskPaths: String) = assertTaskOutcome(TaskOutcome.FAILED, "fail", taskPaths)
+
+private fun BuildResult.assertTaskOutcome(expected: TaskOutcome, verb: String, taskPaths: Array<out String>) {
+	taskPaths.forEach { path -> assertEquals(expected, task(path)?.outcome, "Expected $path to $verb:\n$output") }
 }
 
 internal fun BuildResult.assertBuildSuccessful() {

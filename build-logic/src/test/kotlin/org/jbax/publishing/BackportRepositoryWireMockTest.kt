@@ -11,16 +11,9 @@ import org.junit.jupiter.api.io.*
 import java.io.*
 import java.util.*
 
-class BackportRepositoryWireMockTest {
+class BackportRepositoryWireMockTest : WireMockPublishingTest() {
 	@TempDir
 	lateinit var projectDir: File
-	private lateinit var server: WireMockServer
-
-	@BeforeEach
-	fun start() { server = startWireMockPutStub("/repo/.*") }
-
-	@AfterEach
-	fun stop() = server.stop()
 
 	private fun fixture(): File {
 		val secrets = File.createTempFile("jbax-wiremock-secrets", ".properties").apply {
@@ -51,10 +44,7 @@ class BackportRepositoryWireMockTest {
 		return secrets
 	}
 
-	private fun publish(): BuildResult =
-		GradleRunner.create().withProjectDir(projectDir)
-			.withArguments("publishMavenPublicationToBackportRepository", "--stacktrace", "-PtargetJdk=21")
-			.withPluginClasspath().build()
+	private fun publish(): BuildResult = projectDir.gradleRunner("publishMavenPublicationToBackportRepository", "-PtargetJdk=21").build()
 
 	@Test
 	fun `backport publish uses secrets, POM, and no module metadata`() {

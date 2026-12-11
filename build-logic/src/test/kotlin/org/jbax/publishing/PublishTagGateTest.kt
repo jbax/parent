@@ -11,15 +11,8 @@ import org.junit.jupiter.api.io.*
 import java.io.*
 
 /// Remote publish-gate tests: every rejection must occur before any HTTP request.
-class PublishTagGateTest {
+class PublishTagGateTest : WireMockPublishingTest() {
 	@TempDir lateinit var projectDir: File
-	private lateinit var server: WireMockServer
-
-	@BeforeEach
-	fun start() { server = startWireMockPutStub("/repo/.*") }
-
-	@AfterEach
-	fun stop() = server.stop()
 
 	private fun fixture(view: String? = null, missingSecrets: Boolean = false): GitRepo {
 		File(projectDir, ".gitignore").writeText("build/\n.gradle/\n")
@@ -42,10 +35,7 @@ class PublishTagGateTest {
 		return projectDir.gitInitAndCommit()
 	}
 
-	private fun run(): BuildResult = GradleRunner.create()
-		.withProjectDir(projectDir)
-		.withArguments("publishMavenPublicationToBackportRepository", "--stacktrace", "-PtargetJdk=21")
-		.withPluginClasspath().buildAndFail()
+	private fun run(): BuildResult = projectDir.gradleRunner("publishMavenPublicationToBackportRepository", "-PtargetJdk=21").buildAndFail()
 
 	private fun assertRejectedBeforeHttp(result: BuildResult, contains: String) {
 		assertTrue(result.output.contains(contains), result.output)

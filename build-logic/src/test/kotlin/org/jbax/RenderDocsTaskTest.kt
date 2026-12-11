@@ -21,19 +21,8 @@ class RenderDocsTaskTest {
 		return Triple(parent, modA, modB)
 	}
 
-	private fun runRender(parent: File, targetProject: File, props: Map<String, String> = mapOf("reactor.target.jdk" to "27")) {
-		val project = ProjectBuilder.builder().withProjectDir(targetProject).build()
-		val task = project.tasks.register("render-docs", RenderDocsTask::class.java).get()
-		task.projectRootDir.set(targetProject)
-		task.reactorRootDir.set(root)
-		task.buildRootDir.set(parent)
-		task.ignoredDirs.set(reactorIgnoredDirectories)
-		task.templatesRelativeDir.set("docs/templates")
-		task.outputRelativeDir.set("docs")
-		task.docVersion.set("1.2.3")
-		task.propertiesMap.set(props)
-		task.renderDocs()
-	}
+	private fun runRender(parent: File, targetProject: File, props: Map<String, String> = mapOf("reactor.target.jdk" to "27")) =
+		root.runRenderDocs(parent, targetProject, props = props)
 
 	@Test
 	fun `renders links snippets classes methods properties and cross-module assets`() {

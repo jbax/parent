@@ -10,15 +10,8 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
 import java.io.*
 
-class BackportMultiModuleTagTest {
+class BackportMultiModuleTagTest : WireMockPublishingTest() {
 	@TempDir lateinit var projectDir: File
-	private lateinit var server: WireMockServer
-
-	@BeforeEach
-	fun start() { server = startWireMockPutStub("/repo/.*") }
-
-	@AfterEach
-	fun stop() = server.stop()
 
 	@Test
 	fun `multi-module backport publishes tagged text POM with base dependency`() {

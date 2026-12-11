@@ -23,8 +23,7 @@ class PublishingViewGateTest {
 		projectDir.gitInitAndCommit()
 	}
 
-	private fun runner(vararg args: String) = GradleRunner.create().withProjectDir(projectDir)
-		.withArguments(*args, "--stacktrace").withPluginClasspath()
+	private fun runner(vararg args: String) = projectDir.gradleRunner(*args)
 
 	@Test
 	fun `shared view refuses local publish`() {

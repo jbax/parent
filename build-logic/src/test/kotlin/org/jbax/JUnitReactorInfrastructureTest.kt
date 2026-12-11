@@ -60,11 +60,7 @@ class JUnitReactorInfrastructureTest {
 		return root
 	}
 
-	private fun runGradle(projectDir: File, vararg args: String): GradleRunner =
-		GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withPluginClasspath()
-			.withArguments(*args, "--stacktrace")
+	private fun runGradle(projectDir: File, vararg args: String): GradleRunner = projectDir.gradleRunner(*args)
 
 	@Test
 	fun `junit reactor supports initializeModule, private tests, prepareRelease, and real viewList test-failure plus non-src update detection`() {

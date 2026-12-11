@@ -15,13 +15,7 @@ class ViewOperationsTest {
 	@TempDir
 	lateinit var root: File
 
-	private fun repo(name: String, parentDir: File = File(root, "reactor")): File {
-		val dir = parentDir.dir(name)
-		File(dir, "build.gradle.kts").writeText("// $name\n")
-		File(dir, "settings.gradle.kts").writeText("rootProject.name = \"$name\"\n")
-		dir.gitInitAndCommit("init", branch = "main")
-		return dir
-	}
+	private fun repo(name: String, parentDir: File = File(root, "reactor")): File = root.initModuleRepo(name, parentDir)
 
 	private fun parentRepo(reactorProps: String? = null, withWrapper: Boolean = false): Pair<File, String> {
 		val parent = root.dir("parent")
@@ -34,22 +28,8 @@ class ViewOperationsTest {
 		return parent to sha
 	}
 
-	private fun fixture(): Triple<ProjectView, File, File> {
-		val base = repo("base")
-		val text = repo("text")
-		GitRepo(text).commitFile("build.gradle.kts", "dependencies { implementation(project(\":base\")) }\n", "depend on base")
-		val reactor = File(root, "reactor")
-		val views = root.dir("views")
-		val view = views.dir("source")
-		File(view, "settings.gradle.kts").writeText("rootProject.name = \"source\"\n")
-		File(view, "build.gradle.kts").writeText("// fixture\n")
-		view.writeFakeWrapper()
-		File(view, "gradle").mkdirs()
-		File(view, "build-logic").mkdirs()
-		view.writeSharedViewManifest(reactor, "base" to base, "text" to text)
-		val project = ProjectBuilder.builder().withProjectDir(root.dir("project")).build()
-		return Triple(ProjectView(project, views), base, text)
-	}
+	private fun fixture(): Triple<ProjectView, File, File> =
+		root.createTwoModuleCloneFixture().let { Triple(ProjectView(it.project, it.views), it.base, it.text) }
 
 	private data class ProjectView(val project: Project, val views: File)
 

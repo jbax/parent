@@ -158,11 +158,7 @@ class ReactorProfilesTest {
 		return root
 	}
 
-	private fun runGradle(projectDir: File, vararg args: String): GradleRunner =
-		GradleRunner.create()
-			.withProjectDir(projectDir)
-			.withPluginClasspath()
-			.withArguments(*args, "--stacktrace")
+	private fun runGradle(projectDir: File, vararg args: String): GradleRunner = projectDir.gradleRunner(*args)
 
 	@Test
 	fun `jacoco is disabled by default and enabled only when explicitly requested`() {

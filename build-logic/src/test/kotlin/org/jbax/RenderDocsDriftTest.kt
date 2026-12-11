@@ -46,20 +46,7 @@ class RenderDocsDriftTest {
 		return Triple(parent, mod, template)
 	}
 
-	private fun runRender(parent: File, mod: File, checkOnly: Boolean = false) {
-		val project = ProjectBuilder.builder().withProjectDir(mod).build()
-		val task = project.tasks.register("render-docs", RenderDocsTask::class.java).get()
-		task.projectRootDir.set(mod)
-		task.reactorRootDir.set(root)
-		task.buildRootDir.set(parent)
-		task.ignoredDirs.set(reactorIgnoredDirectories)
-		task.templatesRelativeDir.set("docs/templates")
-		task.outputRelativeDir.set("docs")
-		task.docVersion.set("1.2.3")
-		task.propertiesMap.set(mapOf("reactor.target.jdk" to "27"))
-		task.checkOnly.set(checkOnly)
-		task.renderDocs()
-	}
+	private fun runRender(parent: File, mod: File, checkOnly: Boolean = false) = root.runRenderDocs(parent, mod, checkOnly = checkOnly)
 
 	@Test
 	fun `direct prose edit to rendered README copies non-injected changes back into template and fails build`() {

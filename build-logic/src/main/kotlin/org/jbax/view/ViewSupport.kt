@@ -94,7 +94,6 @@ internal data class ViewParticipant(
 
 internal fun Iterable<ViewParticipant>.names(): List<String> = map { it.name }
 internal fun Iterable<ViewParticipant>.namesCsv(): String = names().csv()
-internal fun File.refreshHookFile(slug: String): File = this / "${ReactorConfig.DIR_VIEW_REFRESH}/$slug.${ReactorConfig.FILE_SETTINGS}"
 
 /// Structural topology diff between a worktree clone and its backing reactor.
 internal data class ViewTopologyReport(

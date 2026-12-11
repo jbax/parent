@@ -25,30 +25,10 @@ class CatastrophicRecoveryTest {
 	private inline fun <reified T : Task> Project.task(name: String): T =
 		tasks.register(name, T::class.java).get()
 
-	private fun repo(name: String, parentDir: File = File(root, "reactor")): File {
-		val dir = parentDir.dir(name)
-		File(dir, "build.gradle.kts").writeText("// $name\n")
-		File(dir, "settings.gradle.kts").writeText("rootProject.name = \"$name\"\n")
-		dir.gitInitAndCommit("init", branch = "main")
-		return dir
-	}
+	private fun repo(name: String, parentDir: File = File(root, "reactor")): File = root.initModuleRepo(name, parentDir)
 
-	private fun setupCloneFixture(): Triple<Project, File, Pair<File, File>> {
-		val base = repo("base")
-		val text = repo("text")
-		GitRepo(text).commitFile("build.gradle.kts", "dependencies { implementation(project(\":base\")) }\n", "depend on base")
-		val reactor = File(root, "reactor")
-		val views = root.dir("views")
-		val source = views.dir("source")
-		File(source, "settings.gradle.kts").writeText("rootProject.name = \"source\"\n")
-		File(source, "build.gradle.kts").writeText("// fixture\n")
-		source.writeFakeWrapper()
-		File(source, "gradle").mkdirs()
-		File(source, "build-logic").mkdirs()
-		source.writeSharedViewManifest(reactor, "base" to base, "text" to text)
-		val project = ProjectBuilder.builder().withProjectDir(root.dir("project")).build()
-		return Triple(project, views, base to text)
-	}
+	private fun setupCloneFixture(): Triple<Project, File, Pair<File, File>> =
+		root.createTwoModuleCloneFixture().let { Triple(it.project, it.views, it.base to it.text) }
 
 	private fun createClone(project: Project, views: File, slug: String): File {
 		val clone = project.task<ViewCloneTask>("viewClone_$slug")

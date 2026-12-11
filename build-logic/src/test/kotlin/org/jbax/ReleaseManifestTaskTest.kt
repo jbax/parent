@@ -55,8 +55,7 @@ class ReleaseManifestTaskTest {
 		return helperSha
 	}
 
-	private fun runner(vararg args: String) = GradleRunner.create().withProjectDir(projectDir)
-		.withArguments(*args, "--stacktrace", "-PtargetJdk=21").withPluginClasspath()
+	private fun runner(vararg args: String) = projectDir.gradleRunner(*args, "-PtargetJdk=21")
 
 	@Test
 	fun `release manifest rejects cyclic production dependencies`() {

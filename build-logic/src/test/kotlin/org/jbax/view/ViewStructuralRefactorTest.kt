@@ -81,24 +81,26 @@ class ViewStructuralRefactorTest {
 		return File(lab.views, slug)
 	}
 
-	private fun addModule(lab: Lab, cloneDir: File, moduleName: String) {
+	private inline fun <reified T : TargetViewTask> runTargetTask(lab: Lab, name: String, cloneDir: File, block: T.() -> Unit) {
 		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewAddModuleTask>("viewAdd_$moduleName")
+		val task = project.task<T>(name)
 		task.view.set(cloneDir.path)
-		task.module.set(moduleName)
 		task.viewsRoot.set(lab.views.path)
-		task.addModule()
+		task.block()
 	}
 
-	private fun retireModule(lab: Lab, cloneDir: File, moduleName: String, force: Boolean = false) {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewRetireModuleTask>("viewRetire_$moduleName")
-		task.view.set(cloneDir.path)
-		task.module.set(moduleName)
-		task.force.set(force)
-		task.viewsRoot.set(lab.views.path)
-		task.retireModule()
-	}
+	private fun addModule(lab: Lab, cloneDir: File, moduleName: String) =
+		runTargetTask<ViewAddModuleTask>(lab, "viewAdd_$moduleName", cloneDir) {
+			module.set(moduleName)
+			addModule()
+		}
+
+	private fun retireModule(lab: Lab, cloneDir: File, moduleName: String, force: Boolean = false) =
+		runTargetTask<ViewRetireModuleTask>(lab, "viewRetire_$moduleName", cloneDir) {
+			module.set(moduleName)
+			this.force.set(force)
+			retireModule()
+		}
 
 	private fun mergeView(
 		lab: Lab,
@@ -106,15 +108,11 @@ class ViewStructuralRefactorTest {
 		allowRetire: Boolean = false,
 		purgeRetired: Boolean = false,
 		autoSync: Boolean = false
-	) {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewMergeTask>("viewMerge_${cloneDir.name}")
-		task.view.set(cloneDir.path)
-		task.viewsRoot.set(lab.views.path)
-		task.allowRetire.set(allowRetire)
-		task.purgeRetired.set(purgeRetired)
-		task.autoSync.set(autoSync)
-		task.mergeView()
+	) = runTargetTask<ViewMergeTask>(lab, "viewMerge_${cloneDir.name}", cloneDir) {
+		this.allowRetire.set(allowRetire)
+		this.purgeRetired.set(purgeRetired)
+		this.autoSync.set(autoSync)
+		mergeView()
 	}
 
 	private fun syncView(
@@ -123,15 +121,11 @@ class ViewStructuralRefactorTest {
 		pruneRemoved: Boolean = false,
 		attachNew: Boolean = false,
 		force: Boolean = false
-	) {
-		val project = ProjectBuilder.builder().withProjectDir(lab.parent).build()
-		val task = project.task<ViewSyncTask>("viewSync_${cloneDir.name}")
-		task.view.set(cloneDir.path)
-		task.viewsRoot.set(lab.views.path)
-		task.pruneRemoved.set(pruneRemoved)
-		task.attachNew.set(attachNew)
-		task.force.set(force)
-		task.sync()
+	) = runTargetTask<ViewSyncTask>(lab, "viewSync_${cloneDir.name}", cloneDir) {
+		this.pruneRemoved.set(pruneRemoved)
+		this.attachNew.set(attachNew)
+		this.force.set(force)
+		sync()
 	}
 
 	@Test
