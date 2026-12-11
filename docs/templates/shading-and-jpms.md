@@ -2,7 +2,7 @@
 
 Java builds running with `modularity.inferModulePath = true` (enabled in @@LINK(java-conventions.gradle.kts)) gain strong encapsulation and clean dependency graphs - great until you need a library that ships without a `module-info.java`, suffers from split packages, or needs to be delivered as a self-contained CLI or Java agent jar.
 
-@@LINK(shading-conventions.gradle.kts) comes with three purpose-built shading modes plus two module-path helpers so you never have to copy ShadowJar boilerplate into individual modules.
+@@LINK(ShadingSupport.kt) comes with three purpose-built shading modes plus two module-path helpers so you never have to copy ShadowJar boilerplate into individual modules.
 
 Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 

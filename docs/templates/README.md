@@ -51,7 +51,7 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    See @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones).
 
 3. **Tag releases, rebuild past versions, and target older java versions**
-   - @@LINK(versioning-conventions.gradle.kts, isOss): mark open-source libraries with `ext["isOss"] = true` while keeping private projects separate
+   - @@LINK(VersionFormat.kt, isOss): mark open-source libraries with `ext["isOss"] = true` while keeping private projects separate
    - @@LINK(PrepareReleaseTask.kt, prepareRelease): run your configured pre-release checks, bump the semantic version, and create the release git tag without guessing missing settings
    - @@LINK(reactor-conventions.gradle.kts, releaseManifest) and @@LINK(ViewFromTagTask.kt, viewFromTag): save the exact git tags used for a release so you can recreate and test that exact release later on
    - @@LINK(java-conventions.gradle.kts, -PtargetJdk): compile and run tests for an older java version like java 21 with a single flag
@@ -59,12 +59,12 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    See @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing).
 
 4. **Safe publishing with built-in signing**
-   - @@LINK(publishing-conventions.gradle.kts, publish): makes sure your git folder has no uncommitted edits, runs any configured `reactor.publish.tasks` checks, and sits on the right release tag before uploading anything. For maven central, it signs your files in memory with PGP. For private maven repositories (nexus, artifactory, or self-hosted servers), it uploads older-java builds under separate names like `text-jdk21`.
+   - @@LINK(PublishingSupport.kt, publish): makes sure your git folder has no uncommitted edits, runs any configured `reactor.publish.tasks` checks, and sits on the right release tag before uploading anything. For maven central, it signs your files in memory with PGP. For private maven repositories (nexus, artifactory, or self-hosted servers), it uploads older-java builds under separate names like `text-jdk21`.
    - @@LINK(PublishingSupport.kt, ReactorSecrets): reads usernames, tokens, and signing keys from a file stored outside git
    - @@LINK(templates/github/publish.yml) and @@LINK(templates/github/publish-backport.yml): ready-to-use github actions workflows for tagged releases and backports
 
 5. **Packaging, opt-in code checks, fast profiles, and checked documentation**
-   - @@LINK(shading-conventions.gradle.kts, shadeEmbed / shadeBundle / postShadeJar): bundle third-party libraries cleanly inside java modules or package standalone runnable jars. See @@SECTION_LINK(shading-and-jpms.md, Shading and non-modular dependencies)
+   - @@LINK(ShadingSupport.kt, shadeEmbed / shadeBundle / postShadeJar): bundle third-party libraries cleanly inside java modules or package standalone runnable jars. See @@SECTION_LINK(shading-and-jpms.md, Shading and non-modular dependencies)
    - @@LINK(static-analysis-conventions.gradle.kts, SpotBugs & PMD CPD), @@LINK(testing-conventions.gradle.kts, opt-in JaCoCo): keep normal `:test` loops fast (jacoco instrumentation only activates when a `jacoco*` task is requested, matching spotbugs and CPD) and inspect module dependencies in a browser. See @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits)
    - @@LINK(ReactorProfiles.kt, gradle/profiles.properties) and @@LINK(BinaryDependencySupport.kt, reactor.deps.binary): run shorthand profiles with guardrails and timeouts (`quickcheck`, `deployall`), override any setting via `-P`/`-D`, and swap unchanged upstream modules for pre-built jars during highly iterative work that doesn't need most of the default "perfect build with javadocs and coverage and whatever". See @@SECTION_LINK(fast-builds-and-profiles.md, Fast builds, named profiles, and binary dependencies)
 
@@ -335,7 +335,7 @@ The catch with maven is that a multi-module `<modules>` reactor normally pushes 
 | `<dependencyManagement>` / BOM | @@LINK(gradle/libs.versions.toml) shared version catalog (`libs.<alias>`) |
 | Maven profiles (`<profiles>` / `-Pprofile`) | Layered `gradle/reactor.common.properties`, `gradle/reactor.properties`, `gradle/reactor.local.properties` plus any `reactor.extensions.dir` folder, and `-P<key>=<value>` overrides |
 | `maven-enforcer-plugin` | Built-in `--release` target JDK checks, `checkReactorHealth`, `auditBuildSystem`, and clean-tree/tag publish checks |
-| `maven-shade-plugin` | `shadeEmbed`, `shadeBundle`, and `postShadeJar` in @@LINK(shading-conventions.gradle.kts) |
+| `maven-shade-plugin` | `shadeEmbed`, `shadeBundle`, and `postShadeJar` in @@LINK(ShadingSupport.kt) |
 | `mvn install` | `./gradlew publishToMavenLocal` (writes standard jars and pom files into `~/.m2/repository`) |
 | `mvn deploy` | `./gradlew publish` (with clean-tree check, tag check, and in-memory PGP signing) |
 | `mvn release:prepare` | `./gradlew prepareRelease` (`--patch`, `--minor`, `--major`, `--release-version`, `--release-dry-run`, `--push`) |
@@ -347,7 +347,7 @@ You don't need a big-bang rewrite to move off maven:
 
 1. Keep the exact same maven coordinates by setting `reactor.group` in @@LINK(gradle/reactor.properties) to your existing maven `<groupId>`. Each module's folder name becomes its `<artifactId>` (or `<artifactId>-jdk21` when building a Java 21 backport with `-PtargetJdk=21`), and its version comes from your git tag or version pattern.
 2. Convert one module at a time by adding a minimal `settings.gradle.kts` (`rootProject.name = "core"`) and `build.gradle.kts` (`plugins { id("org.jbax.internal-conventions") }`) next to your existing `src/main/java` and `src/test/java` folders - gradle uses the exact same `src/main` and `src/test` directory layout as maven.
-3. Publish standard maven poms automatically. Every module gets gradle's `maven-publish` plugin wired up by @@LINK(publishing-conventions.gradle.kts), complete with `<name>`, `<description>`, `<licenses>`, `<developers>`, `<scm>`, and resolved dependencies. Inspect the generated pom file anytime with:
+3. Publish standard maven poms automatically. Every module gets gradle's `maven-publish` plugin wired up by @@LINK(PublishingSupport.kt), complete with `<name>`, `<description>`, `<licenses>`, `<developers>`, `<scm>`, and resolved dependencies. Inspect the generated pom file anytime with:
    ```bash
    ./gradlew :core:generatePomFileForMavenPublication
    ```
@@ -406,7 +406,7 @@ Reactor: linking nested build reports
 Reactor: linking core
 ```
 
-The subprojects inside `reports/` pick up parent conventions only when they apply `id("org.jbax.internal-conventions")`, which needs one `pluginManagement` line in `reports/settings.gradle.kts`. Add @@LINK(shared-catalogs.settings.gradle.kts, the shared catalog plugin) next to it when the nested build wants `libs.<alias>` from @@LINK(gradle/libs.versions.toml):
+The subprojects inside `reports/` pick up parent conventions only when they apply `id("org.jbax.internal-conventions")`, which needs one `pluginManagement` line in `reports/settings.gradle.kts`. Add @@LINK(Helpers.kt, the shared catalog plugin) next to it when the nested build wants `libs.<alias>` from @@LINK(gradle/libs.versions.toml):
 
 ```kotlin
 pluginManagement { includeBuild("../parent/build-logic") }

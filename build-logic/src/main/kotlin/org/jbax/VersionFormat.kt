@@ -1,8 +1,11 @@
 package org.jbax
 
 import org.gradle.api.*
+import org.gradle.jvm.tasks.*
 import java.time.*
 import java.time.format.*
+
+private val BUILD_NUMBER_FORMAT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneId.systemDefault())
 
 /// Semantic version (`major.minor.patch`) with numeric ordering.
 internal data class SemVer(val major: Int, val minor: Int, val patch: Int) : Comparable<SemVer> {
@@ -138,4 +141,22 @@ internal fun Project.resolveModuleVersion(): String {
 	}
 	println("$name (v$resolved) -> ${if (isOss) "Open-Source" else "Internal"} $channel")
 	return resolved
+}
+
+/// Computes module versions from Git metadata and stamps `Jar` manifest version/build attributes.
+class VersioningConventionsPlugin : Plugin<Project> {
+	override fun apply(project: Project) = with(project) {
+		afterEvaluate { version = resolveModuleVersion() }
+		tasks.withType(Jar::class.java).configureEach {
+			val versionProvider = provider { version.toString() }
+			doFirst {
+				val built = Instant.now()
+				manifest.attributes(mapOf(
+					"Implementation-Version" to versionProvider.get(),
+					"Build-Time" to built.toString(),
+					"Build-Number" to BUILD_NUMBER_FORMAT.format(built)
+				))
+			}
+		}
+	}
 }

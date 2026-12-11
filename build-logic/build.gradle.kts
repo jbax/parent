@@ -59,4 +59,15 @@ tasks.withType<JavaCompile>().configureEach {
 	options.release.set(if (name == "compileTestGuardsJava") 11 else bytecodeTarget)
 }
 
+gradlePlugin {
+	plugins {
+		register("internalConventions") { id = "org.jbax.internal-conventions"; implementationClass = "org.jbax.InternalConventionsPlugin" }
+		register("publishingConventions") { id = "org.jbax.publishing-conventions"; implementationClass = "org.jbax.PublishingConventionsPlugin" }
+		register("reactorView") { id = "org.jbax.reactor-view"; implementationClass = "org.jbax.ReactorViewSettingsPlugin" }
+		register("shadingConventions") { id = "org.jbax.shading-conventions"; implementationClass = "org.jbax.ShadingConventionsPlugin" }
+		register("sharedCatalogs") { id = "org.jbax.shared-catalogs"; implementationClass = "org.jbax.SharedCatalogsSettingsPlugin" }
+		register("versioningConventions") { id = "org.jbax.versioning-conventions"; implementationClass = "org.jbax.VersioningConventionsPlugin" }
+	}
+}
+
 

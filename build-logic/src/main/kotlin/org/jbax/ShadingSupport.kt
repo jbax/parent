@@ -208,3 +208,12 @@ private fun Project.configureShadeBundle(shadeBundle: Configuration, reactorBase
 	tasks.named("assemble") { dependsOn(shadow) }
 	logger.lifecycle("  [${project.name}] shadeBundle groups=${bundledGroups.joinToString()} module=$automaticModuleName")
 }
+
+/// Applies `com.gradleup.shadow`, `java-library`, and reactor shading conventions.
+class ShadingConventionsPlugin : Plugin<Project> {
+	override fun apply(project: Project) = with(project) {
+		pluginManager.apply("com.gradleup.shadow")
+		pluginManager.apply("java-library")
+		configureReactorShading()
+	}
+}
