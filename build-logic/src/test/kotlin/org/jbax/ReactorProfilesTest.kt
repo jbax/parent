@@ -420,6 +420,8 @@ class ReactorProfilesTest {
 		).build()
 		ok.assertSucceeded(":app:quickcheck")
 		ok.assertSucceeded(":core:jar")
+		assertFalse(ok.output.contains("LifecycleBasePlugin"), ok.output)
+		assertFalse(ok.output.contains("could not be added to task graph"), ok.output)
 
 		// Direct packaging tasks on target projects are still rejected before running.
 		val rejectDirectJar = runGradle(
