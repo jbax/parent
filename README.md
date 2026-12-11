@@ -51,7 +51,7 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    See [Focused mini-reactor views and isolated git worktree clones](docs/views-and-worktrees.md#focused-mini-reactor-views-and-isolated-git-worktree-clones).
 
 3. **Tag releases, rebuild past versions, and target older java versions**
-   - [isOss](build-logic/src/main/kotlin/org/jbax/versioning-conventions.gradle.kts): mark open-source libraries with `ext["isOss"] = true` while keeping private projects separate
+   - [isOss](build-logic/src/main/kotlin/org/jbax/VersionFormat.kt): mark open-source libraries with `ext["isOss"] = true` while keeping private projects separate
    - [prepareRelease](build-logic/src/main/kotlin/org/jbax/PrepareReleaseTask.kt): run your configured pre-release checks, bump the semantic version, and create the release git tag without guessing missing settings
    - [releaseManifest](build-logic/src/main/kotlin/org/jbax/reactor-conventions.gradle.kts) and [viewFromTag](build-logic/src/main/kotlin/org/jbax/view/ViewFromTagTask.kt): save the exact git tags used for a release so you can recreate and test that exact release later on
    - [-PtargetJdk](build-logic/src/main/kotlin/org/jbax/java-conventions.gradle.kts): compile and run tests for an older java version like java 21 with a single flag
@@ -59,12 +59,12 @@ This parent lets you skip both (hopefully). The idea here is that you can keep e
    See [Versioning, releases, backports, and publishing](docs/releases-and-backports.md#versioning-releases-backports-and-publishing).
 
 4. **Safe publishing with built-in signing**
-   - [publish](build-logic/src/main/kotlin/org/jbax/publishing-conventions.gradle.kts): makes sure your git folder has no uncommitted edits, runs any configured `reactor.publish.tasks` checks, and sits on the right release tag before uploading anything. For maven central, it signs your files in memory with PGP. For private maven repositories (nexus, artifactory, or self-hosted servers), it uploads older-java builds under separate names like `text-jdk21`.
+   - [publish](build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt): makes sure your git folder has no uncommitted edits, runs any configured `reactor.publish.tasks` checks, and sits on the right release tag before uploading anything. For maven central, it signs your files in memory with PGP. For private maven repositories (nexus, artifactory, or self-hosted servers), it uploads older-java builds under separate names like `text-jdk21`.
    - [ReactorSecrets](build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt): reads usernames, tokens, and signing keys from a file stored outside git
    - [templates/github/publish.yml](templates/github/publish.yml) and [templates/github/publish-backport.yml](templates/github/publish-backport.yml): ready-to-use github actions workflows for tagged releases and backports
 
 5. **Packaging, opt-in code checks, fast profiles, and checked documentation**
-   - [shadeEmbed / shadeBundle / postShadeJar](build-logic/src/main/kotlin/org/jbax/shading-conventions.gradle.kts): bundle third-party libraries cleanly inside java modules or package standalone runnable jars. See [Shading and non-modular dependencies](docs/shading-and-jpms.md#shading-and-non-modular-dependencies)
+   - [shadeEmbed / shadeBundle / postShadeJar](build-logic/src/main/kotlin/org/jbax/ShadingSupport.kt): bundle third-party libraries cleanly inside java modules or package standalone runnable jars. See [Shading and non-modular dependencies](docs/shading-and-jpms.md#shading-and-non-modular-dependencies)
    - [SpotBugs & PMD CPD](build-logic/src/main/kotlin/org/jbax/static-analysis-conventions.gradle.kts), [opt-in JaCoCo](build-logic/src/main/kotlin/org/jbax/testing-conventions.gradle.kts): keep normal `:test` loops fast (jacoco instrumentation only activates when a `jacoco*` task is requested, matching spotbugs and CPD) and inspect module dependencies in a browser. See [Quality, static analysis, dependencies, and coupling audits](docs/quality-and-coupling.md#quality-static-analysis-dependencies-and-coupling-audits)
    - [gradle/profiles.properties](build-logic/src/main/kotlin/org/jbax/ReactorProfiles.kt) and [reactor.deps.binary](build-logic/src/main/kotlin/org/jbax/BinaryDependencySupport.kt): run shorthand profiles with guardrails and timeouts (`quickcheck`, `deployall`), override any setting via `-P`/`-D`, and swap unchanged upstream modules for pre-built jars during highly iterative work that doesn't need most of the default "perfect build with javadocs and coverage and whatever". See [Fast builds, named profiles, and binary dependencies](docs/fast-builds-and-profiles.md#fast-builds-named-profiles-and-binary-dependencies)
 
@@ -335,7 +335,7 @@ The catch with maven is that a multi-module `<modules>` reactor normally pushes 
 | `<dependencyManagement>` / BOM | [gradle/libs.versions.toml](gradle/libs.versions.toml) shared version catalog (`libs.<alias>`) |
 | Maven profiles (`<profiles>` / `-Pprofile`) | Layered `gradle/reactor.common.properties`, `gradle/reactor.properties`, `gradle/reactor.local.properties` plus any `reactor.extensions.dir` folder, and `-P<key>=<value>` overrides |
 | `maven-enforcer-plugin` | Built-in `--release` target JDK checks, `checkReactorHealth`, `auditBuildSystem`, and clean-tree/tag publish checks |
-| `maven-shade-plugin` | `shadeEmbed`, `shadeBundle`, and `postShadeJar` in [shading-conventions.gradle.kts](build-logic/src/main/kotlin/org/jbax/shading-conventions.gradle.kts) |
+| `maven-shade-plugin` | `shadeEmbed`, `shadeBundle`, and `postShadeJar` in [ShadingSupport.kt](build-logic/src/main/kotlin/org/jbax/ShadingSupport.kt) |
 | `mvn install` | `./gradlew publishToMavenLocal` (writes standard jars and pom files into `~/.m2/repository`) |
 | `mvn deploy` | `./gradlew publish` (with clean-tree check, tag check, and in-memory PGP signing) |
 | `mvn release:prepare` | `./gradlew prepareRelease` (`--patch`, `--minor`, `--major`, `--release-version`, `--release-dry-run`, `--push`) |
@@ -347,7 +347,7 @@ You don't need a big-bang rewrite to move off maven:
 
 1. Keep the exact same maven coordinates by setting `reactor.group` in [gradle/reactor.properties](gradle/reactor.properties) to your existing maven `<groupId>`. Each module's folder name becomes its `<artifactId>` (or `<artifactId>-jdk21` when building a Java 21 backport with `-PtargetJdk=21`), and its version comes from your git tag or version pattern.
 2. Convert one module at a time by adding a minimal `settings.gradle.kts` (`rootProject.name = "core"`) and `build.gradle.kts` (`plugins { id("org.jbax.internal-conventions") }`) next to your existing `src/main/java` and `src/test/java` folders - gradle uses the exact same `src/main` and `src/test` directory layout as maven.
-3. Publish standard maven poms automatically. Every module gets gradle's `maven-publish` plugin wired up by [publishing-conventions.gradle.kts](build-logic/src/main/kotlin/org/jbax/publishing-conventions.gradle.kts), complete with `<name>`, `<description>`, `<licenses>`, `<developers>`, `<scm>`, and resolved dependencies. Inspect the generated pom file anytime with:
+3. Publish standard maven poms automatically. Every module gets gradle's `maven-publish` plugin wired up by [PublishingSupport.kt](build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt), complete with `<name>`, `<description>`, `<licenses>`, `<developers>`, `<scm>`, and resolved dependencies. Inspect the generated pom file anytime with:
    ```bash
    ./gradlew :core:generatePomFileForMavenPublication
    ```
@@ -406,7 +406,7 @@ Reactor: linking nested build reports
 Reactor: linking core
 ```
 
-The subprojects inside `reports/` pick up parent conventions only when they apply `id("org.jbax.internal-conventions")`, which needs one `pluginManagement` line in `reports/settings.gradle.kts`. Add [the shared catalog plugin](build-logic/src/main/kotlin/org/jbax/shared-catalogs.settings.gradle.kts) next to it when the nested build wants `libs.<alias>` from [gradle/libs.versions.toml](gradle/libs.versions.toml):
+The subprojects inside `reports/` pick up parent conventions only when they apply `id("org.jbax.internal-conventions")`, which needs one `pluginManagement` line in `reports/settings.gradle.kts`. Add [the shared catalog plugin](build-logic/src/main/kotlin/org/jbax/Helpers.kt) next to it when the nested build wants `libs.<alias>` from [gradle/libs.versions.toml](gradle/libs.versions.toml):
 
 ```kotlin
 pluginManagement { includeBuild("../parent/build-logic") }

@@ -6,6 +6,7 @@ import org.gradle.api.file.*
 import org.gradle.api.initialization.*
 import org.gradle.api.invocation.*
 import org.gradle.api.logging.*
+import org.gradle.api.model.*
 import org.gradle.api.plugins.*
 import org.gradle.api.provider.*
 import org.gradle.api.tasks.*
@@ -1267,4 +1268,45 @@ fun Project.reactorViewKind(): ReactorViewKind {
 		}
 	}
 	return kind
+}
+
+/// Reactor module selection: links all sibling modules, an explicit `reactor.view`, or an automatic single-module slice.
+class ReactorViewSettingsPlugin : Plugin<Settings> {
+	override fun apply(settings: Settings) = settings.linkReactorView()
+}
+
+/// Registers Java toolchain downloads and wires shared `libs` and `release` catalogs from the nearest reactor `gradle/` directory.
+class SharedCatalogsSettingsPlugin @javax.inject.Inject constructor(private val objects: ObjectFactory) : Plugin<Settings> {
+	override fun apply(settings: Settings) = with(settings) {
+		pluginManager.apply("org.gradle.toolchains.foojay-resolver-convention")
+		propagateStrictTestsSetting()
+		val catalogDir = resolveCatalogDirectory()
+		dependencyResolutionManagement {
+			repositories.mavenCentral()
+			repositories.gradlePluginPortal()
+			versionCatalogs {
+				if (catalogDir.canonicalFile != rootDir.gradleDir.canonicalFile) {
+					create(ReactorConfig.CATALOG_LIBS) { from(objects.fileCollection().from(catalogDir / "libs.versions.toml")) }
+				}
+				create(ReactorConfig.CATALOG_RELEASE) { from(objects.fileCollection().from(catalogDir / "release.versions.toml")) }
+			}
+		}
+	}
+}
+
+/// Standard module convention plugin aggregating Java, publishing, shading, static analysis, testing, versioning, extensions, and profiles.
+class InternalConventionsPlugin : Plugin<Project> {
+	override fun apply(project: Project) = with(project) {
+		listOf(
+			"org.jbax.java-conventions",
+			"org.jbax.publishing-conventions",
+			"org.jbax.shading-conventions",
+			"org.jbax.static-analysis-conventions",
+			"org.jbax.testing-conventions",
+			"org.jbax.versioning-conventions"
+		).forEach(pluginManager::apply)
+		applyReactorExtensions("modules")
+		registerReactorProfiles(isRoot = path == ":")
+		configureModuleBinaryMetadata()
+	}
 }

@@ -6,7 +6,7 @@ Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
 ## Part 1: Open-source vs. private modules and version numbers
 
-Version numbers are calculated by [versioning-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/versioning-conventions.gradle.kts) based on two things: whether a module sets `ext["isOss"] = true` in its `build.gradle.kts`, and whether `reactor.version.tag-based` is turned on in [gradle/reactor.properties](../gradle/reactor.properties).
+Version numbers are calculated by [VersionFormat.kt](../build-logic/src/main/kotlin/org/jbax/VersionFormat.kt) based on two things: whether a module sets `ext["isOss"] = true` in its `build.gradle.kts`, and whether `reactor.version.tag-based` is turned on in [gradle/reactor.properties](../gradle/reactor.properties).
 
 ### Private / internal modules
 
@@ -34,7 +34,7 @@ Open-source modules have two versioning modes, configured in [gradle/reactor.pro
    - Three commits after that tag, `reactor.version.format.untagged` defaults to `{tag}.{distance}` and gives you `1.2.0.3`, which sorts cleanly after `1.2.0` and before `1.2.1`
    - Before any matching tag exists, `{tag}` falls back to `reactor.version.initial`, like `1.0.0`, so 5 commits produce `1.0.0.5`
 
-Inside a git worktree clone, `reactor.version.qualifier` adds a `yyMMddHHmm` timestamp automatically through `reactor.version.format.qualified`, defaulting to `{base}-{qualifier}` and producing `1.2.0.3-2611251430`. That keeps local clone builds from colliding with your main builds. Once `HEAD` inside a worktree clone sits on an exact matching release tag (for example after tagging a backport with `prepareRelease`), [versioning-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/versioning-conventions.gradle.kts) suppresses the worktree timestamp qualifier automatically so `project.version` resolves cleanly (like `5.5.0` instead of `5.5.0-2611271420`).
+Inside a git worktree clone, `reactor.version.qualifier` adds a `yyMMddHHmm` timestamp automatically through `reactor.version.format.qualified`, defaulting to `{base}-{qualifier}` and producing `1.2.0.3-2611251430`. That keeps local clone builds from colliding with your main builds. Once `HEAD` inside a worktree clone sits on an exact matching release tag (for example after tagging a backport with `prepareRelease`), [VersionFormat.kt](../build-logic/src/main/kotlin/org/jbax/VersionFormat.kt) suppresses the worktree timestamp qualifier automatically so `project.version` resolves cleanly (like `5.5.0` instead of `5.5.0-2611271420`).
 
 ### Customizing version patterns
 
@@ -155,8 +155,8 @@ Whenever `render-docs` appears in `reactor.release.prepare.tasks` or `reactor.re
 The same `reactor.release.tag.format` setting drives all three layers consistently:
 
 - **Tagging (`prepareRelease`):** with `reactor.release.tag.format=v{version}`, running `./gradlew :text:prepareRelease --minor` after `v1.1.0` creates annotated tag `v1.2.0`
-- **Versioning ([versioning-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/versioning-conventions.gradle.kts)):** when `reactor.version.tag-based=true`, `{tag}` strips the `v` prefix from `v1.2.0` and resolves version `1.2.0` (and `1.2.0.3` three commits later)
-- **Publishing ([publishing-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/publishing-conventions.gradle.kts)):** when `reactor.publish.require-tag=true`, remote `publish` accepts `HEAD` sitting on exact tag `v1.2.0`
+- **Versioning ([VersionFormat.kt](../build-logic/src/main/kotlin/org/jbax/VersionFormat.kt)):** when `reactor.version.tag-based=true`, `{tag}` strips the `v` prefix from `v1.2.0` and resolves version `1.2.0` (and `1.2.0.3` three commits later)
+- **Publishing ([PublishingSupport.kt](../build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt)):** when `reactor.publish.require-tag=true`, remote `publish` accepts `HEAD` sitting on exact tag `v1.2.0`
 
 If you publish multi-JDK backports from the same repository and need separate tags per JDK, set `reactor.release.tag.format={module}_jdk{jdk}.{version}` so tags like `text_jdk27.1.2.0` and `text_jdk21.1.2.0` never collide.
 
@@ -344,7 +344,7 @@ You can prepare and tag a backport (say `text` `5.5.0` for JDK 17) inside an iso
 
 ### Safety checks before publishing
 
-[publishing-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/publishing-conventions.gradle.kts) runs safety checks before reading any passwords or opening a network connection (and refuses remote `publish` whenever `reactor.deps.binary` is active):
+[PublishingSupport.kt](../build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt) runs safety checks before reading any passwords or opening a network connection (and refuses remote `publish` whenever `reactor.deps.binary` is active):
 
 - Detached release checkouts (`release-tag`, created by `viewFromTag`): `publishToMavenLocal` and remote `publish` are both allowed. Remote `publish` runs every task listed in `reactor.publish.tasks` (default `render-docs`, which runs in `--check` mode automatically; leave blank to skip), requires no uncommitted git files, requires an exact release tag matching `reactor.release.tag.format` (or `<module>_jdk<N>.*` when blank) at `HEAD` when `reactor.publish.require-tag=true`, and requires a final version without a prerelease hyphen unless `reactor.publish.allow-prerelease=true`.
 - Main workspace (`reactor`): `publishToMavenLocal` always works, and remote `publish` works directly by default (`reactor.publish.require-release-tag-view=false` in [gradle/reactor.properties](../gradle/reactor.properties) and [templates/reactor.properties.common](../templates/reactor.properties.common)). Multi-repo release trains that want every remote release built strictly from pinned tags can set `reactor.publish.require-release-tag-view=true` to require detached `viewFromTag` (`release-tag`) views.
@@ -367,7 +367,7 @@ Put your maven central credentials and ASCII-armored PGP private key in your ext
 ./gradlew :text:publish
 ```
 
-Here's what [publishing-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/publishing-conventions.gradle.kts) does step by step:
+Here's what [PublishingSupport.kt](../build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt) does step by step:
 
 1. Checks git first: makes sure the working tree is clean and sits on the exact `text_jdk27.1.2.0` tag before touching any secrets
 2. Signs in java memory automatically: when `reactor.publish.central.url` is set on a remote publish, `reactor.publish.sign` turns on automatically and signs files in memory using gradle's `useInMemoryPgpKeys`, with no separate `gpg` tool needed. Set `reactor.publish.sign=true` or `false` if you want to override it. Local `publishToMavenLocal` skips signing automatically so local builds stay fast.

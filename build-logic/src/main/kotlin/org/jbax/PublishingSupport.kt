@@ -352,3 +352,11 @@ private fun Project.configureBundledLicenseAndTestJar() {
 		tasks.named("assemble") { dependsOn(testJar) }
 	}
 }
+
+/// Applies `java-library`, `maven-publish`, `signing`, and reactor publishing conventions.
+class PublishingConventionsPlugin : Plugin<Project> {
+	override fun apply(project: Project) = with(project) {
+		listOf("java-library", "maven-publish", "signing").forEach(pluginManager::apply)
+		configureReactorPublishing()
+	}
+}
