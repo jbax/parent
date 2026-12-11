@@ -147,7 +147,7 @@ fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
 	val projectPath = project.path
 	val prepareTaskPath = if (projectPath == ":") ":prepareRelease" else "$projectPath:prepareRelease"
 	afterEvaluate {
-		gateTasks.filter { tasks.findByName(it) != null }.forEach { gateName -> prepareTask.configure { dependsOn(gateName) } }
+		forEachExistingGateTask(gateTasks) { gateName -> prepareTask.configure { dependsOn(gateName) } }
 	}
 	gradle.taskGraph.whenReady {
 		if (allTasks.any { it.path == prepareTaskPath }) {

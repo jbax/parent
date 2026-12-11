@@ -196,7 +196,7 @@ internal fun Project.configureReactorPublishing() {
 	}
 
 	afterEvaluate {
-		publishGateTasks.filter { tasks.findByName(it) != null }.forEach { gateName -> tasks.matching(::isRemotePublishTask).configureEach { dependsOn(gateName) } }
+		forEachExistingGateTask(publishGateTasks) { gateName -> tasks.matching(::isRemotePublishTask).configureEach { dependsOn(gateName) } }
 		configureBundledLicenseAndTestJar()
 	}
 

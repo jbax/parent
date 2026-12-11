@@ -14,7 +14,10 @@ import java.util.zip.*
 
 private val SHADE_LICENSE_NAMES = setOf("LICENSE", "LICENSE.TXT", "NOTICE", "NOTICE.TXT")
 
-private class ShadeEmbedSpec(val jar: File, val relocations: List<Pair<String, String>>, val libName: String)
+private class ShadeEmbedSpec(val jar: File, val relocations: List<Pair<String, String>>, val libName: String) {
+	fun formatRelocations(separator: String = ", ", arrow: String = " -> "): String =
+		relocations.joinToString(separator) { "${it.first}$arrow${it.second}" }
+}
 
 /// Wires `postShadeJar` (when `ext["shade"] = true`), `shadeEmbed`, and `shadeBundle` for this module.
 internal fun Project.configureReactorShading() {
@@ -95,8 +98,9 @@ private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePa
 		if (roots.any { it.startsWith(reactorBasePackage) }) fail("shadeEmbed: refusing to relocate $roots from ${jar.name}")
 		val libName = if (roots.size == 1) roots.first().substringAfterLast(".") else jarLibraryName(jar).replace("-", ".")
 		val relocations = roots.map { from -> from to if (roots.size == 1) "$shadedBase.$libName" else "$shadedBase.$libName.${from.substringAfterLast('.')}" }
-		logger.lifecycle("  [${project.name}] shadeEmbed ${jar.name}: ${relocations.joinToString { "${it.first} -> ${it.second}" }}")
-		ShadeEmbedSpec(jar, relocations, libName)
+		ShadeEmbedSpec(jar, relocations, libName).also { spec ->
+			logger.lifecycle("  [${project.name}] shadeEmbed ${jar.name}: ${spec.formatRelocations()}")
+		}
 	}
 	if (specs.isEmpty()) fail("shadeEmbed is declared but resolved to no jars")
 
@@ -109,7 +113,7 @@ private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePa
 		group = "build"
 		description = "Relocates shadeEmbed jars into $shadedBase.*"
 		configurations.set(emptyList())
-		inputs.property("relocations", specs.joinToString(";") { s -> s.relocations.joinToString(",") { "${it.first}->${it.second}" } })
+		inputs.property("relocations", specs.joinToString(";") { it.formatRelocations(",", "->") })
 		specs.forEach { spec -> from(zipTree(spec.jar)); spec.relocations.forEach { (from, to) -> relocate(from, to) } }
 		exclude("META-INF/**", "module-info.class")
 		archiveClassifier.set("")
@@ -125,7 +129,7 @@ private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePa
 			val out = licenseDir.file
 			specs.forEach { spec ->
 				val libDir = (out / "META-INF/licenses/${spec.libName}").ensureDir()
-				(libDir / "RELOCATION.txt").writeUtf8(spec.relocations.joinToString("\n") { "${it.first} -> ${it.second}" } + "\n")
+				(libDir / "RELOCATION.txt").writeUtf8(spec.formatRelocations("\n") + "\n")
 				ZipFile(spec.jar).use { zip ->
 					zip.entries().asSequence()
 						.filter { !it.isDirectory && it.name.substringAfterLast('/').uppercase() in SHADE_LICENSE_NAMES }

@@ -111,10 +111,10 @@ abstract class CouplingReportTask : DefaultTask() {
 			report.ensureDir()
 			val (summary, builtSnippets) = buildSummaryAndSnippets(weak, redundant, unused)
 			(report / "coupling_summary.txt").writeUtf8(summary)
-			writeDot(report / "action1_weak_dependencies.dot", "WeakDependencies", weak) { it.items.joinToString("\\n") { t -> t.substringAfterLast('.') } }
-			writeDot(report / "action2_redundant_transitives.dot", "RedundantTransitives", redundant) { it.items.joinToString("\\n") }
-			writeDot(report / "action3_unused_dependencies.dot", "UnusedDependencies", unused, labelOverride = "unused") { it.items.joinToString("\\n") }
-			writeDot(report / "action4_module_exclusivity.dot", "ModuleExclusivity", exclusivity) { it.items.joinToString("\\n") { t -> t.substringAfterLast('.') } }
+			writeDot(report / "action1_weak_dependencies.dot", "WeakDependencies", weak, simpleNames = true)
+			writeDot(report / "action2_redundant_transitives.dot", "RedundantTransitives", redundant)
+			writeDot(report / "action3_unused_dependencies.dot", "UnusedDependencies", unused, labelOverride = "unused")
+			writeDot(report / "action4_module_exclusivity.dot", "ModuleExclusivity", exclusivity, simpleNames = true)
 			writeHierarchy(report / "module_hierarchy.dot")
 			writeBundle(report / "coupling_data.js", builtSnippets, weak, redundant, unused, exclusivity, transitiveDeps)
 			(report / VIEWER_FILE).writeBytes(readClasspathResourceBytes(javaClass, "/org/jbax/coupling/viewer.html", "Missing coupling viewer resource: /org/jbax/coupling/viewer.html"))
@@ -325,10 +325,13 @@ abstract class CouplingReportTask : DefaultTask() {
 			return summary to snippets
 		}
 
-		private fun writeDot(file: File, graphName: String, edges: List<ActionEdge>, labelOverride: String? = null, tooltip: (ActionEdge) -> String) {
+		private fun writeDot(file: File, graphName: String, edges: List<ActionEdge>, labelOverride: String? = null, simpleNames: Boolean = false) {
 			file.writeUtf8(buildString {
 				append("digraph $graphName {\n  rankdir=LR;\n")
-				edges.forEach { e -> append("  \"${e.from}\" -> \"${e.to}\" [label=\"${labelOverride ?: e.countLabel}\", tooltip=\"${tooltip(e)}\"];\n") }
+				edges.forEach { e ->
+					val tooltip = e.items.joinToString("\\n") { if (simpleNames) it.substringAfterLast('.') else it }
+					append("  \"${e.from}\" -> \"${e.to}\" [label=\"${labelOverride ?: e.countLabel}\", tooltip=\"$tooltip\"];\n")
+				}
 				append("}\n")
 			})
 		}

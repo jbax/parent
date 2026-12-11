@@ -924,6 +924,10 @@ internal fun Project.validateAndWireGateTasks(contextLabel: String, configKey: S
 	if (ReactorConfig.TASK_RENDER_DOCS in gateTasks) tasks.withType(RenderDocsTask::class.java).configureEach { checkOnly.set(true) }
 }
 
+internal fun Project.forEachExistingGateTask(gateTasks: List<String>, action: (String) -> Unit) {
+	gateTasks.filter { tasks.findByName(it) != null }.forEach(action)
+}
+
 /// Candidate workspace root directories containing sibling modules/docs, ordered by priority:
 /// `rootDir.parentFile`, configured `reactor.modules.dir`, and grandparents of `reactor.extensions.dir`.
 fun resolveWorkspaceRoots(rootDir: File, config: ReactorConfig): List<File> = buildSet {
@@ -945,9 +949,9 @@ fun Project.applyReactorExtensions(scope: String) {
 	if (dirs.isEmpty()) return
 	dirs.forEach { dir ->
 		if (!dir.isDirectory) fail("Configured ${ReactorConfig.KEY_EXTENSIONS_DIR} directory does not exist: ${dir.absolutePath}")
-		val shared = dir.childFiles { it.name.endsWith(".gradle.kts") }
-		val scoped = (dir / scope).ifDir()?.childFiles { it.name.endsWith(".gradle.kts") }.orEmpty()
-		(shared + scoped).forEach { script -> apply(mapOf("from" to script)) }
+		listOfNotNull(dir, (dir / scope).ifDir())
+			.flatMap { it.childFiles { f -> f.name.endsWith(".gradle.kts") } }
+			.forEach { script -> apply(mapOf("from" to script)) }
 	}
 }
 
