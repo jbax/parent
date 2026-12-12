@@ -15,19 +15,21 @@ class GeneralizedViewCloneTest {
 	@TempDir
 	lateinit var root: File
 
-	private fun parentDir(): File = File(System.getProperty("user.dir")).canonicalFile.parentFile
-
 	private fun hostProject(): Project = root.dir("host").testProject()
 
 	private inline fun <reified T : Task> Project.regTask(name: String, block: T.() -> Unit = {}): T =
 		tasks.register(name, T::class.java).get().apply(block)
 
-	private fun captureStdout(block: () -> Unit): String {
+	private fun captureStatus(proj: Project, taskName: String, views: File, sessionName: String? = null, asJson: Boolean = false): String {
 		val orig = System.out
 		val buf = ByteArrayOutputStream()
 		System.setOut(PrintStream(buf, true, Charsets.UTF_8))
 		try {
-			block()
+			proj.regTask<ViewStatusTask>(taskName) {
+				if (sessionName != null) session.set(sessionName)
+				if (asJson) json.set(true)
+				viewsRoot.set(views.absolutePath)
+			}.status()
 		} finally {
 			System.setOut(orig)
 		}
@@ -89,13 +91,7 @@ class GeneralizedViewCloneTest {
 		assertTrue(listEntries.single().state.contains("VERIFIED"), listEntries.single().state)
 
 		// Check viewStatus reports VERIFIED for all 3 slots.
-		val statusJson1 = captureStdout {
-			proj.regTask<ViewStatusTask>("viewStatusDocs1") {
-				session.set("docs-wave")
-				json.set(true)
-				viewsRoot.set(views.absolutePath)
-			}.status()
-		}
+		val statusJson1 = captureStatus(proj, "viewStatusDocs1", views, sessionName = "docs-wave", asJson = true)
 		@Suppress("UNCHECKED_CAST")
 		val parsed1 = JsonSlurper().parseText(statusJson1) as Map<String, Any?>
 		assertEquals("docs-wave", parsed1["session"])
@@ -113,12 +109,7 @@ class GeneralizedViewCloneTest {
 
 		// Add an extra commit in batch-2 -> status becomes STALE for batch-2 while batch-1 and batch-3 remain VERIFIED.
 		GitRepo(verified.slot("batch-2").path).commitFile("chapters/ch2-addendum.md", "More ch2\n", "addendum")
-		val statusOut2 = captureStdout {
-			proj.regTask<ViewStatusTask>("viewStatusDocs2") {
-				session.set("docs-wave")
-				viewsRoot.set(views.absolutePath)
-			}.status()
-		}
+		val statusOut2 = captureStatus(proj, "viewStatusDocs2", views, sessionName = "docs-wave")
 		assertTrue(statusOut2.contains("Slot: batch-1 [VERIFIED]"), statusOut2)
 		assertTrue(statusOut2.contains("Slot: batch-2 [STALE]"), statusOut2)
 		assertTrue(statusOut2.contains("Slot: batch-3 [VERIFIED]"), statusOut2)
@@ -144,9 +135,9 @@ class GeneralizedViewCloneTest {
 	@Test
 	fun `nested subdirectory with spaces and bin view-clone callerDir auto-discovery work end-to-end`() {
 		if (GitViewHookConfig.isWindows()) return
-		val cli = parentDir() / "bin/view-clone"
+		val cli = parentRepoDir() / "bin/view-clone"
 		assertTrue(cli.isFile && cli.canExecute(), "Expected executable POSIX wrapper at ${cli.absolutePath}")
-		assertTrue((parentDir() / "bin/view-clone.cmd").isFile, "Expected Windows launcher at bin/view-clone.cmd")
+		assertTrue((parentRepoDir() / "bin/view-clone.cmd").isFile, "Expected Windows launcher at bin/view-clone.cmd")
 
 		val spaceParent = root.dir("my space dir")
 		val repo = spaceParent.dir("doc repo")
@@ -510,7 +501,7 @@ class GeneralizedViewCloneTest {
 		if (GitViewHookConfig.isWindows()) return
 		val binOnPath = root.dir("local-bin")
 		val symlink = binOnPath / "view-clone"
-		java.nio.file.Files.createSymbolicLink(symlink.toPath(), (parentDir() / "bin/view-clone").toPath())
+		java.nio.file.Files.createSymbolicLink(symlink.toPath(), (parentRepoDir() / "bin/view-clone").toPath())
 
 		val repo = root.dir("path-symlink-repo").apply { writeFile("doc.md", "hello\n") }
 		repo.gitInitAndCommit("init", branch = "main")
@@ -636,11 +627,7 @@ class GeneralizedViewCloneTest {
 		assertEquals(1, hookLog.readUtf8Lines().size, "--verify-cmd=none must bypass file-configured hook")
 
 		// No-arg viewStatus picks the newest git-session when zero .view.json reactor views exist.
-		val noArgStatus = captureStdout {
-			proj.regTask<ViewStatusTask>("statusNoArg") {
-				viewsRoot.set(views.absolutePath)
-			}.status()
-		}
+		val noArgStatus = captureStatus(proj, "statusNoArg", views)
 		assertTrue(noArgStatus.contains("Session:     sub-sess"), noArgStatus)
 		assertTrue(noArgStatus.contains("Slot: s1 [VERIFIED]"), noArgStatus)
 

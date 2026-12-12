@@ -404,9 +404,7 @@ internal object WorktreeSessionEngine {
 			val effectiveVerifyCmd = verifyCmdOverride.trimmedOrNull() ?: manifest.verifyCommand
 			val hook = resolveHook(customHook, wtDir, manifest.subpath, manifest.setupCommand, effectiveVerifyCmd, manifest.preMergeCommand, logger)
 			hook.onVerify(manifest.hookContext(slot, repo))
-			if (!wtGit.isClean()) {
-				fail("Verification hook left uncommitted changes in ${wtDir.absolutePath}:\n${wtGit.dirtyFiles().joinToString("\n") { " - $it" }}")
-			}
+			wtGit.requireClean("Verification hook left uncommitted changes in ${wtDir.absolutePath}")
 			verified[repo.name] = wtGit.requireHeadSha()
 		}
 		val updatedSlot = slot.copy(verifiedCommits = verified)
@@ -485,7 +483,7 @@ internal object WorktreeSessionEngine {
 			repoGit.requireNoInProgressOperation(repo.name)
 			val current = repoGit.branch().orEmpty()
 			if (current != repo.baseBranch) fail("Target repository ${repo.path.absolutePath} is on '$current', expected '${repo.baseBranch}'.")
-			if (!repoGit.isClean()) fail("Target repository ${repo.path.absolutePath} has uncommitted changes:\n${repoGit.dirtyFiles().joinToString("\n") { " - $it" }}")
+			repoGit.requireClean("Target repository ${repo.path.absolutePath} has uncommitted changes")
 		}
 
 		val selected = selectSlots(manifest, slotName, includeMerged = false)
@@ -776,7 +774,7 @@ internal object WorktreeSessionEngine {
 		if (conflicts.isNotEmpty()) fail("Slot '${slot.name}' (${repo.name}) has unresolved conflict paths: ${conflicts.csv()}")
 		val actualBranch = wtGit.branch()
 		if (actualBranch != slot.branch) fail("Slot '${slot.name}' (${repo.name}) at ${wtDir.absolutePath} is on '${actualBranch ?: "detached HEAD"}', expected '${slot.branch}'.")
-		if (!wtGit.isClean()) fail("Slot '${slot.name}' (${repo.name}) at ${wtDir.absolutePath} has a dirty working tree:\n${wtGit.dirtyFiles().joinToString("\n") { " - $it" }}")
+		wtGit.requireClean("Slot '${slot.name}' (${repo.name}) at ${wtDir.absolutePath} has a dirty working tree")
 		return wtGit
 	}
 
