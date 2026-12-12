@@ -23,6 +23,8 @@ abstract class ViewMergeTask : TargetViewTask() {
 	@get:Input @get:Optional abstract val autoSync: Property<Boolean>
 	@get:Input @get:Optional abstract val allowRetire: Property<Boolean>
 	@get:Input @get:Optional abstract val purgeRetired: Property<Boolean>
+	@get:Input @get:Optional abstract val verifyCmd: Property<String>
+	@get:Input @get:Optional abstract val preMergeCmd: Property<String>
 
 	@Option(option = "push", description = "Push merged base branches.")
 	fun setPushOption(value: Boolean) { push.set(value) }
@@ -42,11 +44,32 @@ abstract class ViewMergeTask : TargetViewTask() {
 	fun setAllowRetireOption(value: Boolean) { allowRetire.set(value) }
 	@Option(option = "purge-retired", description = "Delete retired reactor repositories instead of archiving them under .retired/.")
 	fun setPurgeRetiredOption(value: Boolean) { purgeRetired.set(value) }
+	@Option(option = "verify-cmd", description = "Optional opt-in shell command executed when --verify runs.")
+	fun setVerifyCmdOption(value: String) { verifyCmd.set(value) }
+	@Option(option = "pre-merge-cmd", description = "Optional opt-in shell command executed inside the merge transaction before commit.")
+	fun setPreMergeCmdOption(value: String) { preMergeCmd.set(value) }
 
 	/// Validates topology, branch uniformity, and structural pre-flight checks, then merges, promotes, and archives atomically.
 	@TaskAction
 	fun mergeView() {
-		withLockedWorktreeView("viewMerge", "[--view=<name|path>] [--merge-dry-run] [--verify] [--auto-sync] [--allow-retire] [--push] [--keep]") { root, target, manifest ->
+		val root = resolvedViewsRoot()
+		resolveSessionContext(root, "viewMerge")?.let { ctx ->
+			withMergeLock(root) {
+				WorktreeSessionEngine.mergeSession(
+					sessionDir = ctx.sessionDir,
+					slotName = batch.text,
+					keep = keep.isTrue,
+					dryRun = dryRun.isTrue,
+					verifyBeforeMerge = verify.isTrue,
+					push = push.isTrue,
+					verifyCmdOverride = verifyCmd.text,
+					preMergeCmdOverride = preMergeCmd.text,
+					logger = logger
+				)
+			}
+			return
+		}
+		withLockedWorktreeView("viewMerge", "[--view=<name|path>] [--merge-dry-run] [--verify] [--auto-sync] [--allow-retire] [--push] [--keep]") { _, target, manifest ->
 			val isDumpOver = dumpOver.isTrue
 			val topology = inspectTopology(target, manifest, taskConfig.ignoredDirs())
 			if (topology.removedInReactor.isNotEmpty()) failOnRemovedReactorRepos(target, manifest, topology.removedInReactor)

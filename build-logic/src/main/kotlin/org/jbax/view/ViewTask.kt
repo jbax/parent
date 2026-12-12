@@ -8,19 +8,36 @@ import org.jbax.*
 import java.io.*
 import java.nio.file.*
 
-/// Shared base task for all reactor view operations owning `--views-root`, slug validation, and locking.
+/// Shared base task for all reactor view and Git session operations owning `--views-root`, `--caller-dir`, slug validation, and locking.
 abstract class ViewTask : DefaultTask() {
 	@get:Input @get:Optional abstract val viewsRoot: Property<String>
+	@get:Input @get:Optional abstract val callerDir: Property<String>
 
 	@get:Internal protected val taskRootDir: File = project.rootDir
 	@get:Internal protected val taskProjectDir: File = project.projectDir
 	@get:Internal protected val taskConfig: ReactorConfig = project.getReactorConfig()
 	@get:Internal protected val taskModulesRoot: File = project.reactorModulesRoot()
 
-	@Option(option = "views-root", description = "Directory that holds generated views.")
+	@Option(option = "views-root", description = "Directory that holds generated views and sessions.")
 	fun setViewsRootOption(value: String) { viewsRoot.set(value) }
+	@Option(option = "caller-dir", description = "Caller working directory used to resolve relative CLI paths and infer context.")
+	fun setCallerDirOption(value: String) { callerDir.set(value) }
 
-	protected fun resolvedViewsRoot(): File = viewsRoot(taskRootDir, taskConfig, viewsRoot.orNull)
+	protected fun explicitCallerDir(): File? = callerDir.text?.let { File(expandHomePath(it)) }
+	protected fun callerBaseDir(): File = explicitCallerDir()?.canonicalFile ?: taskRootDir
+
+	protected fun resolvedViewsRoot(): File {
+		val override = viewsRoot.text
+		if (override != null) {
+			val caller = explicitCallerDir()
+			if (caller != null) return resolvePath(caller, override)
+			return viewsRoot(taskRootDir, taskConfig, override)
+		}
+		System.getenv("GIT_VIEW_ROOT").trimmedOrNull()?.let { envRoot ->
+			return resolvePath(callerBaseDir(), envRoot)
+		}
+		return viewsRoot(taskRootDir, taskConfig, null)
+	}
 	protected fun withMergeLock(root: File, action: () -> Unit) = withLock(root, ReactorConfig.LOCK_MERGE, action)
 
 	protected fun requireSlugOption(prop: Property<String>, taskName: String, argsUsage: String): String =
@@ -30,12 +47,33 @@ abstract class ViewTask : DefaultTask() {
 		resolveViewProfileSettings(taskRootDir, taskConfig.allValues(), profile.orNull, lockProfile.orNull, inheritedProps)
 }
 
-/// Shared base task for operations targeting an existing view directory via `--view`.
+/// Shared base task for operations targeting an existing view directory via `--view` or a session via `--session`.
 abstract class TargetViewTask : ViewTask() {
 	@get:Input @get:Optional abstract val view: Property<String>
+	@get:Input @get:Optional abstract val target: Property<String>
+	@get:Input @get:Optional abstract val session: Property<String>
+	@get:Input @get:Optional abstract val batch: Property<String>
 
 	@Option(option = "view", description = "View directory name or absolute path.")
 	fun setViewOption(value: String) { view.set(value) }
+	@Option(option = "target", description = "External target Git repository directory.")
+	fun setTargetOption(value: String) { target.set(value) }
+	@Option(option = "session", description = "Worktree session name or directory.")
+	fun setSessionOption(value: String) { session.set(value) }
+	@Option(option = "batch", description = "Single batch name inside a worktree session.")
+	fun setBatchOption(value: String) { batch.set(value) }
+
+	internal fun resolveSessionContext(root: File, taskName: String, inferSlotFromCwd: Boolean = false): ResolvedSessionContext? =
+		WorktreeSessionEngine.resolveSessionContextOrNull(
+			viewsRoot = root,
+			callerDir = explicitCallerDir(),
+			sessionOpt = session.orNull,
+			viewOpt = view.orNull,
+			batchOpt = batch.orNull,
+			targetOpt = target.orNull,
+			inferSlotFromCwd = inferSlotFromCwd,
+			taskName = taskName
+		)
 
 	protected fun resolveWorktreeView(root: File, taskName: String, argsUsage: String): File =
 		resolveTargetView(root, taskName, argsUsage, "Worktree views", setOf(ReactorViewKind.WORKTREE))
@@ -95,6 +133,11 @@ abstract class ViewDestroyTask : TargetViewTask() {
 	@TaskAction
 	fun destroy() {
 		val root = resolvedViewsRoot()
+		resolveSessionContext(root, "viewDestroy")?.let { ctx ->
+			withMergeLock(root) { WorktreeSessionEngine.destroySession(ctx.sessionDir, force.isTrue, keepBranches.isTrue, logger) }
+			logger.lifecycle("View session destroyed: {}", ctx.sessionDir.absolutePath)
+			return
+		}
 		val target = resolveTargetView(root, "viewDestroy", "[--view=<name|path>] [--force] [--keep-branches]", "Views", setOf(ReactorViewKind.WORKTREE, ReactorViewKind.RELEASE_TAG))
 		withMergeLock(root) { destroyView(target, root, force.isTrue, keepBranches.isTrue) }
 		logger.lifecycle("View destroyed: {}", target.absolutePath)

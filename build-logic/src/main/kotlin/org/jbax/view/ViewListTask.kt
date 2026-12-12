@@ -55,13 +55,55 @@ abstract class ViewListTask : ViewTask() {
 		private val SKIPPED_SCAN_DIRS = ReactorConfig.GENERATED_DIRS + setOf(ReactorConfig.DIR_GIT, "out", "target", "node_modules")
 
 		internal fun scanViews(viewsRoot: File): List<ViewEntry> =
-			viewDirs(viewsRoot).map(::inspectView).sortedWith(compareByDescending<ViewEntry> { it.updatedAt }.thenBy { it.name })
+			(viewDirs(viewsRoot).map(::inspectView) + WorktreeSessionEngine.sessionDirs(viewsRoot).map(::inspectSession))
+				.sortedWith(compareByDescending<ViewEntry> { it.updatedAt }.thenBy { it.name })
+
+		private fun inspectSession(dir: File): ViewEntry {
+			val canonical = dir.canonicalFile
+			val propsFile = canonical / WorktreeSessionManifest.FILE_SESSION_PROPS
+			val manifest = WorktreeSessionManifest.readOrNull(canonical)
+			val createdAt = resolveCreatedAt(canonical, propsFile, manifest?.createdAt)
+			if (manifest == null) {
+				val updatedAt = maxInstant(createdAt, Instant.ofEpochMilli(maxOf(canonical.lastModified(), propsFile.lastModified())))
+				return ViewEntry(canonical.name, WorktreeSessionManifest.KIND_GIT_SESSION, "corrupt-manifest", createdAt, updatedAt, canonical.absolutePath, emptyList())
+			}
+
+			val anomalies = linkedSetOf<String>()
+			val verifyStates = linkedSetOf<String>()
+			var latestMillis = maxOf(canonical.lastModified(), propsFile.lastModified())
+
+			manifest.slots.forEach { slot ->
+				manifest.metaFile(slot.name).ifFile()?.let { latestMillis = maxOf(latestMillis, it.lastModified()) }
+				if (slot.merged) { verifyStates += "MERGED"; return@forEach }
+				manifest.repos.forEach { repo ->
+					val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
+					if (!wtDir.isDirectory) { anomalies += "missing-worktree"; return@forEach }
+					GitRepo.resolveGitDir(wtDir)?.ifDir()?.let { gitDir ->
+						latestMillis = maxOf(latestMillis, gitMetadataLastModified(gitDir))
+						val (branch, op) = GitRepo.staticWorktreeState(wtDir)
+						if (op == GitRepo.FILE_MERGE_HEAD) anomalies += "merge-conflict"
+						if (op == GitRepo.DIR_REBASE_MERGE || op == GitRepo.DIR_REBASE_APPLY) anomalies += "rebase-in-progress"
+						if (op == GitRepo.FILE_CHERRY_PICK_HEAD || op == GitRepo.FILE_BISECT_LOG) anomalies += op.lowercase()
+						if (readTrimmedOrNull(gitDir / ReactorConfig.HEAD) != null) {
+							if (branch == null) anomalies += "detached-head"
+							else if (branch != slot.branch) anomalies += "branch-drift"
+						}
+						val headSha = GitRepo.staticHeadSha(wtDir)
+						verifyStates += WorktreeSessionEngine.verificationState(slot, repo.name, headSha, dirty = false)
+					} ?: run { anomalies += "missing-worktree" }
+				}
+			}
+
+			val combined = (anomalies + verifyStates).ifEmpty { listOf("clean") }
+			val updatedAt = maxInstant(createdAt, Instant.ofEpochMilli(latestMillis))
+			return ViewEntry(canonical.name, WorktreeSessionManifest.KIND_GIT_SESSION, combined.csv(), createdAt, updatedAt, canonical.absolutePath, manifest.slots.map { it.name })
+		}
 
 		private fun inspectView(dir: File): ViewEntry {
 			val canonical = dir.canonicalFile
 			val manifestFile = canonical.viewManifestFile
 			val manifest = ViewManifest.readOrNull(canonical)
-			val createdAt = resolveCreatedAt(canonical, manifestFile, manifest)
+			val createdAt = resolveCreatedAt(canonical, manifestFile, manifest?.createdAt)
 			if (manifest == null) {
 				val updatedAt = maxInstant(createdAt, Instant.ofEpochMilli(maxOf(canonical.lastModified(), manifestFile.lastModified())))
 				return ViewEntry(canonical.name, "<corrupt>", "corrupt-manifest", createdAt, updatedAt, canonical.absolutePath, emptyList())
@@ -105,8 +147,8 @@ abstract class ViewListTask : ViewTask() {
 			return ViewEntry(canonical.name, manifest.rawKind.ifEmpty { "?" }, if (states.isEmpty()) "clean" else states.csv(), createdAt, updatedAt, canonical.absolutePath, manifest.targets)
 		}
 
-		private fun resolveCreatedAt(dir: File, manifestFile: File, manifest: ViewManifest?): Instant {
-			parseIsoTimestampOrNull(manifest?.createdAt)?.let { return it }
+		private fun resolveCreatedAt(dir: File, manifestFile: File, createdAtIso: String?): Instant {
+			parseIsoTimestampOrNull(createdAtIso)?.let { return it }
 			val creation = runCatching { Files.readAttributes(dir.toPath(), BasicFileAttributes::class.java).creationTime().toInstant() }.getOrNull()
 			return if (creation != null && creation.toEpochMilli() > 0L) creation else Instant.ofEpochMilli(minOf(dir.lastModified(), manifestFile.lastModified()))
 		}
@@ -165,10 +207,20 @@ abstract class ViewStatusTask : TargetViewTask() {
 			"Participant: ${participant.name} [${participant.kind}${participant.role?.let { ", $it" }.orEmpty()}${participant.origin?.let { ", $it" }.orEmpty()}]${if (removedInReactor) " [REMOVED-IN-REACTOR]" else ""} ${participant.tag?.let { "tag=$it " }.orEmpty()}$branch dirty=$dirty ahead=$ahead behind=$behind"
 	}
 
-	/// Inspects the target view manifest, participant Git states, and reactor topology drift, then prints the summary.
+	/// Inspects the target view or pure Git session manifest and live Git states, then prints the summary.
 	@TaskAction
 	fun status() {
 		val root = resolvedViewsRoot()
+		resolveSessionContext(root, "viewStatus", inferSlotFromCwd = true)?.let { ctx ->
+			printSessionStatus(ctx.sessionDir, batch.text ?: ctx.inferredSlot)
+			return
+		}
+		if (view.text == null && currentView(explicitCallerDir() ?: taskProjectDir) == null) {
+			ViewListTask.scanViews(root).firstOrNull()?.takeIf { it.kind == WorktreeSessionManifest.KIND_GIT_SESSION }?.let { newest ->
+				printSessionStatus(File(newest.path), null)
+				return
+			}
+		}
 		val viewDir = resolveTargetView(root, "viewStatus", "--view=<name|path> [--json]", "Views", setOf(ReactorViewKind.SHARED, ReactorViewKind.WORKTREE, ReactorViewKind.RELEASE_TAG), fallbackToLatest = true)
 		if (!viewDir.isDirectory) fail("View does not exist: ${viewDir.absolutePath}")
 		val props = readPropertiesFile(viewDir.viewPropsFile)
@@ -216,5 +268,69 @@ abstract class ViewStatusTask : TargetViewTask() {
 			if (topology.removedInReactor.isNotEmpty()) println("Removed:     ${topology.removedInReactor.namesCsv()} (deleted in reactor)")
 			if (topology.addedInReactor.isNotEmpty()) println("New deps:    ${topology.addedInReactor.namesCsv()} (available in reactor)")
 		}
+	}
+
+	private fun printSessionStatus(sessionDir: File, slotFilter: String?) {
+		val manifest = WorktreeSessionManifest.read(sessionDir)
+		val selectedSlots = if (slotFilter != null) listOf(manifest.slot(slotFilter)) else manifest.slots
+		val slotDocs = mutableListOf<JsonDocument>()
+		val summaryLines = mutableListOf<String>()
+
+		selectedSlots.forEach { slot ->
+			val repoDocs = mutableListOf<JsonDocument>()
+			manifest.repos.forEach { repo ->
+				val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
+				val git = GitRepo(wtDir)
+				val hasGit = !slot.merged && git.isGitRepo()
+				val branch = if (slot.merged) slot.branch else if (hasGit) git.abbrevRef() else "<missing>"
+				val dirty = hasGit && !git.isClean()
+				val headSha = if (hasGit) git.headSha() else null
+				val ahead = if (hasGit) git.commitCount("${repo.baseBranch}..${ReactorConfig.HEAD}") else 0
+				val behind = if (hasGit) git.commitCount("${ReactorConfig.HEAD}..${repo.baseBranch}") else 0
+				val verifyStatus = WorktreeSessionEngine.verificationState(slot, repo.name, headSha, dirty)
+				repoDocs += JsonDocument.create()
+					.set("repo", repo.name)
+					.set("baseBranch", repo.baseBranch)
+					.set("branch", branch)
+					.set("status", verifyStatus)
+					.set("dirty", dirty)
+					.set("ahead", ahead)
+					.set("behind", behind)
+					.set("path", wtDir.absolutePath)
+					.setIfNotNull("headCommit", headSha)
+					.setIfNotNull("verifiedCommit", slot.verifiedCommits[repo.name])
+				val label = if (manifest.multiRepo) "${slot.name}/${repo.name}" else slot.name
+				summaryLines += "Slot: $label [$verifyStatus] $branch dirty=$dirty ahead=$ahead behind=$behind path=${wtDir.absolutePath}"
+			}
+			slotDocs += JsonDocument.create()
+				.set("name", slot.name)
+				.set("branch", slot.branch)
+				.set("merged", slot.merged)
+				.set("path", slot.path.absolutePath)
+				.set("repos", repoDocs)
+		}
+
+		if (json.isTrue) {
+			print(
+				JsonDocument.create()
+					.set("session", manifest.session)
+					.set("directory", sessionDir.absolutePath)
+					.set(FIELD_KIND, WorktreeSessionManifest.KIND_GIT_SESSION)
+					.set("targetDir", manifest.targetDir.absolutePath)
+					.set("multiRepo", manifest.multiRepo)
+					.setIfNotNull("subpath", manifest.subpath.ifEmpty { null })
+					.set("repos", manifest.repos.map { it.name })
+					.set("slots", slotDocs)
+					.render()
+			)
+			return
+		}
+		println("Session:     ${manifest.session}")
+		println("Directory:   ${sessionDir.absolutePath}")
+		println("Kind:        ${WorktreeSessionManifest.KIND_GIT_SESSION}")
+		println("Target:      ${manifest.targetDir.absolutePath}")
+		if (manifest.subpath.isNotEmpty()) println("Subpath:     ${manifest.subpath}")
+		println("Repos:       ${manifest.repos.map { "${it.name}@${it.baseBranch}" }.csv()}")
+		summaryLines.forEach(::println)
 	}
 }

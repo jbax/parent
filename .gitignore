@@ -28,7 +28,9 @@ Thumbs.db
 .project
 .settings/
 .vscode/
-bin/
+bin/*
+!bin/view-clone
+!bin/view-clone.cmd
 
 # --- Maven ---
 **/target/

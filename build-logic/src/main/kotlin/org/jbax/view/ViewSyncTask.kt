@@ -34,6 +34,11 @@ abstract class ViewSyncTask : TargetViewTask() {
 	/// Reconciles removed reactor repos, syncs each participant worktree from its base branch, and optionally attaches new split modules.
 	@TaskAction
 	fun sync() {
+		val root = resolvedViewsRoot()
+		resolveSessionContext(root, "viewSync")?.let { ctx ->
+			withMergeLock(root) { WorktreeSessionEngine.syncSession(ctx.sessionDir, batch.text, merge.isTrue, fetch.isTrue, logger) }
+			return
+		}
 		withLockedWorktreeView("viewSync", "[--view=<name|path>] [--merge] [--fetch] [--prune-removed] [--attach-new]") { _, target, initialManifest ->
 			var manifest = initialManifest
 			val topology = inspectTopology(target, manifest, taskConfig.ignoredDirs())

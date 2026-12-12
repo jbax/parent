@@ -116,17 +116,47 @@ private fun Project.registerReactorViewTask() {
 }
 
 private fun Project.registerViewManagementTasks() {
-	fun <T : Task> reg(name: String, type: Class<T>, desc: String) { tasks.register(name, type) { group = "verification"; description = desc } }
-	reg("viewClone", ViewCloneTask::class.java, "Creates a worktree clone from a shared plain view.")
-	reg("viewSync", ViewSyncTask::class.java, "Syncs a worktree clone with reactor base changes.")
-	reg("viewMerge", ViewMergeTask::class.java, "Merges a worktree clone back into reactor base branches.")
+	fun <T : ViewTask> reg(name: String, type: Class<T>, desc: String, configure: T.() -> Unit = {}) {
+		tasks.register(name, type) {
+			group = "verification"
+			description = desc
+			viewsRoot.convention(providers.gradleProperty("viewsRoot"))
+			callerDir.convention(providers.gradleProperty("viewCallerDir"))
+			if (this is TargetViewTask) {
+				target.convention(providers.gradleProperty("viewTarget"))
+				session.convention(providers.gradleProperty("viewSession"))
+				batch.convention(providers.gradleProperty("viewBatch"))
+			}
+			configure()
+		}
+	}
+	reg("viewClone", ViewCloneTask::class.java, "Creates a reactor worktree clone or pure Git worktree session.") {
+		slug.convention(providers.gradleProperty("viewSlug"))
+		base.convention(providers.gradleProperty("viewBase"))
+		target.convention(providers.gradleProperty("viewTarget"))
+		session.convention(providers.gradleProperty("viewSession"))
+		batches.convention(providers.gradleProperty("viewBatches"))
+		count.convention(providers.gradleProperty("viewCount"))
+		repos.convention(providers.gradleProperty("viewRepos"))
+		setupCmd.convention(providers.gradleProperty("viewSetupCmd"))
+		verifyCmd.convention(providers.gradleProperty("viewVerifyCmd"))
+		preMergeCmd.convention(providers.gradleProperty("viewPreMergeCmd"))
+	}
+	reg("viewVerify", ViewVerifyTask::class.java, "Verifies Git integrity (and opt-in hooks) for a worktree clone or session.") {
+		verifyCmd.convention(providers.gradleProperty("viewVerifyCmd"))
+	}
+	reg("viewSync", ViewSyncTask::class.java, "Syncs a worktree clone or session with base branch changes.")
+	reg("viewMerge", ViewMergeTask::class.java, "Merges a worktree clone or session back into base branches.") {
+		verifyCmd.convention(providers.gradleProperty("viewVerifyCmd"))
+		preMergeCmd.convention(providers.gradleProperty("viewPreMergeCmd"))
+	}
 	reg("viewRename", ViewRenameTask::class.java, "Renames a worktree clone.")
 	reg("viewFromTag", ViewFromTagTask::class.java, "Creates a detached release-tag view.")
-	reg("viewDestroy", ViewDestroyTask::class.java, "Destroys a worktree or release-tag view.")
+	reg("viewDestroy", ViewDestroyTask::class.java, "Destroys a worktree, session, or release-tag view.")
 	reg("viewAddModule", ViewAddModuleTask::class.java, "Creates or adopts a new module inside a worktree clone.")
 	reg("viewRetireModule", ViewRetireModuleTask::class.java, "Retires or deletes a module inside a worktree clone.")
-	reg("viewStatus", ViewStatusTask::class.java, "Shows the manifest/state of a generated view.")
-	reg("viewList", ViewListTask::class.java, "Lists active views with path, timestamps, and static state, sorted most recently updated first.")
+	reg("viewStatus", ViewStatusTask::class.java, "Shows the manifest/state of a generated view or Git worktree session.")
+	reg("viewList", ViewListTask::class.java, "Lists active views and Git worktree sessions, sorted most recently updated first.")
 }
 
 private fun Project.registerReleaseManifestTask(ossModules: SetProperty<String>) {

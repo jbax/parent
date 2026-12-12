@@ -420,6 +420,38 @@ That plugin also registers java toolchain downloads, so versions stay in the cat
 
 Keep subproject names inside a nested build distinct from the top-level module names, otherwise the IDE shows two projects with the same name.
 
+## Standalone Git worktree sessions (`bin/view-clone`)
+
+You can also use `parent`'s Git worktree engine on any Git repository, nested subdirectory, or plain multi-repo directory outside Gradle using @@LINK(bin/view-clone) (POSIX `sh`, safe to symlink onto `PATH`) or @@LINK(bin/view-clone.cmd) (Windows):
+
+```bash
+# Optional default root directory for generated sessions
+export GIT_VIEW_ROOT="$HOME/git-views"
+
+# From any Git repo, nested subdirectory, or multi-repo folder:
+view-clone clone --session wave-1 --count 3
+view-clone status
+view-clone verify
+view-clone sync --fetch
+view-clone merge --verify
+view-clone list
+view-clone destroy --session wave-1 --force
+```
+
+Each subcommand delegates directly to the Gradle tasks (`viewClone`, `viewVerify`, `viewSync`, `viewMerge`, `viewStatus`, `viewList`, `viewDestroy`) in @@LINK(WorktreeSessionEngine.kt) and accepts the same flags or `-P` properties (`-PviewTarget`, `-PviewSession`, `-PviewBatch`, `-PviewBatches`, `-PviewCount`, `-PviewRepos`, `-PviewsRoot`, `-PviewCallerDir`). When `--session` and `--target` are omitted, `view-clone` resolves the active session from the caller's working directory (defaulting `--batch` to the enclosing slot for `verify` and `status`).
+
+By default `viewVerify` checks pure Git integrity (clean working tree, uniform branch, zero conflicts or in-progress operations) with zero external shell processes and records `verifiedCommit` in `session.properties`. External tools can opt into lifecycle commands via `--setup-cmd`, `--verify-cmd`, and `--pre-merge-cmd` (pass `none` to bypass a file-configured hook for one run), or via `.gitview.properties` (at the repo root or nested subpath) and uncommitted local hooks in `<gitCommonDir>/gitview.properties`:
+
+```properties
+# .gitview.properties or <gitCommonDir>/gitview.properties (all keys optional)
+setup.command=...
+verify.command=...
+pre-merge.command=...
+env.MY_FLAG=1
+```
+
+Hook commands receive `GIT_VIEW_SESSION`, `GIT_VIEW_SLOT`, `GIT_VIEW_REPO`, `GIT_VIEW_BRANCH`, `GIT_VIEW_BASE_BRANCH`, `GIT_VIEW_ROOT`, `GIT_VIEW_WORKDIR`, `GIT_VIEW_TARGET_REPO`, and `GIT_VIEW_SCRATCH_DIR` (outside the worktree).
+
 ## Checking workspace health and saving a commit snapshot
 
 After adding projects, moving folders around, or upgrading gradle, you can verify everything is wired up properly using the audit tasks in @@LINK(reactor-conventions.gradle.kts):
