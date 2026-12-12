@@ -50,19 +50,28 @@ class GitRepo(
 	}
 
 	private fun runNonBlankOrNull(vararg args: String): String? = runOrNull(*args)?.ifEmpty { null }
+	private fun runLines(vararg args: String): List<String> = runOrNull(*args)?.nonBlankLines().orEmpty()
 
 	fun isClean(): Boolean = runOrNull("status", "--porcelain")?.isEmpty() == true
 
-	fun dirtyFiles(): List<String> = runOrNull("status", "--porcelain")?.nonBlankLines().orEmpty()
+	fun dirtyFiles(): List<String> = runLines("status", "--porcelain")
+
+	/// Fails with `headline`, bulleted dirty file paths, and optional `footer` when this working tree has uncommitted changes.
+	fun requireClean(headline: String, footer: String = "") {
+		if (isClean()) return
+		val files = dirtyFiles().joinToString("\n") { " - $it" }
+		val tail = if (footer.isEmpty()) "" else "\n$footer"
+		fail("$headline:\n$files$tail")
+	}
 
 	/// Returns the canonical Git repository top-level directory for `dir` (works from any nested subdirectory), or null outside Git.
 	fun showTopLevel(): File? = runNonBlankOrNull("rev-parse", "--show-toplevel")?.let { File(it).canonicalFile }
 
 	/// Returns unstaged modified/deleted tracked file paths (`git diff --name-only`).
-	fun unstagedFiles(): List<String> = runOrNull("diff", "--name-only")?.nonBlankLines().orEmpty()
+	fun unstagedFiles(): List<String> = runLines("diff", "--name-only")
 
 	/// Returns untracked non-ignored file paths (`git ls-files -o --exclude-standard`).
-	fun untrackedFiles(): List<String> = runOrNull("ls-files", "-o", "--exclude-standard")?.nonBlankLines().orEmpty()
+	fun untrackedFiles(): List<String> = runLines("ls-files", "-o", "--exclude-standard")
 
 	/// True when `relativeOrAbsolutePath` is ignored by `.gitignore` or `.git/info/exclude` in this repository.
 	fun isPathIgnored(relativeOrAbsolutePath: String): Boolean = runOrNull("check-ignore", "-q", relativeOrAbsolutePath) != null
@@ -104,8 +113,8 @@ class GitRepo(
 	private fun renameBranchArgs(newBranch: String): Array<String> =
 		if (headSha() == null) arrayOf("symbolic-ref", ReactorConfig.HEAD, "refs/heads/$newBranch") else arrayOf("branch", "-m", newBranch)
 
-	fun exactTagsAtHead(pattern: String): List<String> = runOrNull("tag", "--points-at", ReactorConfig.HEAD, "--list", pattern)?.nonBlankLines().orEmpty()
-	fun listTagsMatching(pattern: String): List<String> = runOrNull("tag", "--list", pattern)?.nonBlankLines().orEmpty()
+	fun exactTagsAtHead(pattern: String): List<String> = runLines("tag", "--points-at", ReactorConfig.HEAD, "--list", pattern)
+	fun listTagsMatching(pattern: String): List<String> = runLines("tag", "--list", pattern)
 	fun hasLocalChanges(relativePath: String): Boolean = runOrNull("status", "--porcelain", "--", relativePath)?.isNotEmpty() == true
 	fun resolveBase(explicitBase: String? = null): String = explicitBase.trimmedOrNull() ?: branch() ?: requireHeadSha()
 
@@ -162,7 +171,7 @@ class GitRepo(
 		return if (lines.size > 1) lines.drop(1).distinct() else listOf("<merge-conflict>")
 	}
 
-	fun conflictedFiles(): List<String> = runOrNull("diff", "--name-only", "--diff-filter=U")?.nonBlankLines().orEmpty()
+	fun conflictedFiles(): List<String> = runLines("diff", "--name-only", "--diff-filter=U")
 
 	private fun describeNearestTag(matchPattern: String? = null): Pair<String, Int>? {
 		val args = buildList {

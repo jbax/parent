@@ -14,6 +14,8 @@ import java.io.*
 import java.util.jar.*
 
 /// Shared Git, filesystem, WireMock, view-manifest, and Gradle TestKit helpers for `build-logic` tests.
+internal fun parentRepoDir(): File = File(System.getProperty("user.dir")).canonicalFile.parentFile
+
 internal fun File.dir(relativePath: String): File = File(this, relativePath).apply { mkdirs() }
 
 internal fun File.writeFile(relativePath: String, content: String): File =

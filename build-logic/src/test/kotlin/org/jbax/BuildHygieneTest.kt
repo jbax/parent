@@ -9,14 +9,12 @@ import java.io.*
 class BuildHygieneTest {
 	@TempDir lateinit var tempDir: File
 
-	private fun parentDir(): File = File(System.getProperty("user.dir")).canonicalFile.parentFile
-
 	private fun kotlinFiles(relativeDir: String): List<File> =
-		File(parentDir(), relativeDir).walkTopDown().filter { it.isFile && it.extension in setOf("kt", "kts") }.toList()
+		File(parentRepoDir(), relativeDir).walkTopDown().filter { it.isFile && it.extension in setOf("kt", "kts") }.toList()
 
 	@Test
 	fun `build files and templates contain ASCII characters only`() {
-		val parent = parentDir()
+		val parent = parentRepoDir()
 		val roots = listOf(
 			File(parent, "build-logic/src/main"),
 			File(parent, "build-logic/src/test"),
@@ -51,7 +49,7 @@ class BuildHygieneTest {
 
 	@Test
 	fun `build logic sources and tests use star imports, triple-slash docs, tabs, and lazy task registration`() {
-		val parent = parentDir()
+		val parent = parentRepoDir()
 		val singleImports = mutableListOf<String>()
 		val blockDocs = mutableListOf<String>()
 		val spaceIndents = mutableListOf<String>()
@@ -89,7 +87,7 @@ class BuildHygieneTest {
 
 	@Test
 	fun `every reactor properties entry has a documentation comment above it`() {
-		val parent = parentDir()
+		val parent = parentRepoDir()
 		val files = listOf(
 			File(parent, "gradle/reactor.properties"),
 			File(parent, "templates/reactor.properties.common"),
@@ -118,7 +116,7 @@ class BuildHygieneTest {
 
 	@Test
 	fun `build logic has no hardcoded intellij views path`() {
-		val parent = parentDir()
+		val parent = parentRepoDir()
 		val hits = File(parent, "build-logic/src/main").walkTopDown()
 			.filter { it.isFile }
 			.filter { it.readText(Charsets.UTF_8).contains("intellij-views") }

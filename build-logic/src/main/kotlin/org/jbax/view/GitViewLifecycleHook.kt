@@ -168,9 +168,9 @@ internal class CommandGitViewLifecycleHook(
 			env = config.env + context.toEnvironment(),
 			label = "view-${phase}[${context.session}/${context.slot}]"
 		) { code, out -> "Hook '$phase' failed for ${context.session}/${context.slot} (exit $code, cmd=$cmd):\n$out" }
-		val wtGit = GitRepo(context.worktreeRoot)
-		if (!wtGit.isClean()) {
-			fail("Hook '$phase' for ${context.session}/${context.slot} dirtied worktree ${context.worktreeRoot.absolutePath}:\n${wtGit.dirtyFiles().joinToString("\n") { " - $it" }}\nWrite temporary artifacts to GIT_VIEW_SCRATCH_DIR instead.")
-		}
+		GitRepo(context.worktreeRoot).requireClean(
+			"Hook '$phase' for ${context.session}/${context.slot} dirtied worktree ${context.worktreeRoot.absolutePath}",
+			"Write temporary artifacts to GIT_VIEW_SCRATCH_DIR instead."
+		)
 	}
 }
