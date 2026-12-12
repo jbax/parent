@@ -53,6 +53,20 @@ class GitRepo(
 
 	fun isClean(): Boolean = runOrNull("status", "--porcelain")?.isEmpty() == true
 
+	fun dirtyFiles(): List<String> = runOrNull("status", "--porcelain")?.nonBlankLines().orEmpty()
+
+	/// Returns the canonical Git repository top-level directory for `dir` (works from any nested subdirectory), or null outside Git.
+	fun showTopLevel(): File? = runNonBlankOrNull("rev-parse", "--show-toplevel")?.let { File(it).canonicalFile }
+
+	/// Returns unstaged modified/deleted tracked file paths (`git diff --name-only`).
+	fun unstagedFiles(): List<String> = runOrNull("diff", "--name-only")?.nonBlankLines().orEmpty()
+
+	/// Returns untracked non-ignored file paths (`git ls-files -o --exclude-standard`).
+	fun untrackedFiles(): List<String> = runOrNull("ls-files", "-o", "--exclude-standard")?.nonBlankLines().orEmpty()
+
+	/// True when `relativeOrAbsolutePath` is ignored by `.gitignore` or `.git/info/exclude` in this repository.
+	fun isPathIgnored(relativeOrAbsolutePath: String): Boolean = runOrNull("check-ignore", "-q", relativeOrAbsolutePath) != null
+
 	fun headSha(): String? = revParseOrNull(ReactorConfig.HEAD)
 
 	fun requireHeadSha(): String = run("rev-parse", ReactorConfig.HEAD)
@@ -201,9 +215,11 @@ class GitRepo(
 
 	companion object {
 		const val FILE_MERGE_HEAD = "MERGE_HEAD"
+		const val FILE_CHERRY_PICK_HEAD = "CHERRY_PICK_HEAD"
+		const val FILE_BISECT_LOG = "BISECT_LOG"
 		const val DIR_REBASE_MERGE = "rebase-merge"
 		const val DIR_REBASE_APPLY = "rebase-apply"
-		val IN_PROGRESS_MARKERS = listOf(DIR_REBASE_MERGE, DIR_REBASE_APPLY, FILE_MERGE_HEAD)
+		val IN_PROGRESS_MARKERS = listOf(DIR_REBASE_MERGE, DIR_REBASE_APPLY, FILE_MERGE_HEAD, FILE_CHERRY_PICK_HEAD, FILE_BISECT_LOG)
 		private val DESCRIBE_REGEX = Regex("^(.*)-(\\d+)-g[0-9a-fA-F]+$")
 		private val HEX_SHA_REGEX = Regex("^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$")
 		private const val MAX_VERSION_CACHE_ENTRIES = 4096
@@ -276,6 +292,14 @@ class GitRepo(
 				dir = dir.parentFile
 			}
 			return null
+		}
+
+		/// Lightweight filesystem-only `HEAD` commit SHA lookup without spawning `git`.
+		internal fun staticHeadSha(repoDir: File): String? {
+			val (gitDir, commonDir) = resolveGitDirs(repoDir) ?: return null
+			val headRaw = readTrimmedOrNull(gitDir / ReactorConfig.HEAD) ?: return null
+			val packedFile = commonDir / "packed-refs"
+			return resolveHeadSha(headRaw, gitDir, commonDir, packedFile, null)
 		}
 
 		/// Lightweight filesystem-only worktree inspection (branch, conflict/rebase state) without spawning `git`.

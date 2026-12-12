@@ -482,10 +482,11 @@ internal fun wrapperFile(dir: File): File = dir / if (System.getProperty("os.nam
 
 /// Executes `command` in `dir` and returns `(exitCode, output)` (output is empty when `inheritIo` is true).
 /// Runs `command` in `dir` (optional), returning `(exitCode, combinedOutput)`. Fails on timeout when `timeoutSeconds > 0`.
-fun runCommand(dir: File? = null, command: List<String>, inheritIo: Boolean = false, timeoutSeconds: Long = 0L, gitEnv: Boolean = false, label: String = command.firstOrNull() ?: "command"): Pair<Int, String> {
+fun runCommand(dir: File? = null, command: List<String>, inheritIo: Boolean = false, timeoutSeconds: Long = 0L, gitEnv: Boolean = false, env: Map<String, String> = emptyMap(), label: String = command.firstOrNull() ?: "command"): Pair<Int, String> {
 	val builder = ProcessBuilder(command).apply {
 		if (dir != null) directory(dir)
 		if (gitEnv) { environment()["GIT_TERMINAL_PROMPT"] = "0"; environment()["GIT_EDITOR"] = "true" }
+		if (env.isNotEmpty()) environment().putAll(env)
 	}
 	if (inheritIo) {
 		val proc = builder.inheritIO().start()
@@ -531,8 +532,8 @@ fun runCommandBytes(dir: File? = null, command: List<String>, timeoutSeconds: Lo
 }
 
 /// Runs `command` and fails with `onFailure(exitCode, output)` when the exit code is non-zero.
-fun runCommandOrFail(dir: File? = null, command: List<String>, inheritIo: Boolean = false, timeoutSeconds: Long = 0L, gitEnv: Boolean = false, label: String = command.firstOrNull() ?: "command", onFailure: (Int, String) -> String = { code, out -> "$label failed with exit code $code${if (out.isBlank()) "" else ":\n$out"}" }): String {
-	val (exitCode, output) = runCommand(dir, command, inheritIo, timeoutSeconds, gitEnv, label)
+fun runCommandOrFail(dir: File? = null, command: List<String>, inheritIo: Boolean = false, timeoutSeconds: Long = 0L, gitEnv: Boolean = false, env: Map<String, String> = emptyMap(), label: String = command.firstOrNull() ?: "command", onFailure: (Int, String) -> String = { code, out -> "$label failed with exit code $code${if (out.isBlank()) "" else ":\n$out"}" }): String {
+	val (exitCode, output) = runCommand(dir, command, inheritIo, timeoutSeconds, gitEnv, env, label)
 	if (exitCode != 0) fail(onFailure(exitCode, output))
 	return output
 }

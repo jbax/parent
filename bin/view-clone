@@ -1,0 +1,118 @@
+#!/bin/sh
+set -eu
+
+# Strict POSIX sh wrapper delegating pure Git view/session commands to parent Gradle tasks.
+SCRIPT="$0"
+case "$SCRIPT" in
+	*/*) ;;
+	*)
+		RESOLVED_CMD=$(command -v -- "$SCRIPT" 2>/dev/null || printf '%s' "$SCRIPT")
+		SCRIPT="$RESOLVED_CMD"
+		;;
+esac
+while [ -L "$SCRIPT" ]; do
+	LINK_DIR=$(CDPATH= cd -- "$(dirname -- "$SCRIPT")" && pwd)
+	LINK_TARGET=$(readlink "$SCRIPT")
+	case "$LINK_TARGET" in
+		/*) SCRIPT="$LINK_TARGET" ;;
+		*)  SCRIPT="$LINK_DIR/$LINK_TARGET" ;;
+	esac
+done
+PARENT_DIR=$(CDPATH= cd -- "$(dirname -- "$SCRIPT")/.." && pwd)
+CALLER_PWD="$PWD"
+
+usage() {
+	cat <<'EOF'
+Usage: view-clone <command> [options]
+
+Commands:
+  clone    Provision one or more isolated Git worktrees (Gradle task: viewClone)
+  verify   Verify Git integrity and opt-in hooks for a slot or session (Gradle task: viewVerify)
+  sync     Rebase or merge base branch changes into worktrees (Gradle task: viewSync)
+  merge    Sequentially merge worktrees back into base branches (Gradle task: viewMerge)
+  status   Show live status for a view or Git worktree session (Gradle task: viewStatus)
+  list     List active views and Git worktree sessions (Gradle task: viewList)
+  destroy  Remove a worktree view or session (Gradle task: viewDestroy)
+
+Common options:
+  --target <path>          Target Git repo, subdirectory, or multi-repo directory (defaults to CWD)
+  --views-root <dir>       Root directory for generated views/sessions (env default: GIT_VIEW_ROOT)
+  --session <name>         Session name or path (auto-detected from CWD when omitted)
+  --batch <name>           Single slot/batch name within a session
+  --batches <a,b,...>      Comma-separated slot/batch names
+  --count <K>              Provision K slots (batch-1..batch-K) from one base commit
+  --repos <a,b,...>        Explicit relative child Git repos under a multi-repo folder
+  --slug <slug>            Clone slug
+  --base <branch>          Local base branch name
+  --setup-cmd <cmd|none>   Opt-in setup hook command (or 'none' to bypass)
+  --verify-cmd <cmd|none>  Opt-in verify hook command (or 'none' to bypass)
+  --pre-merge-cmd <cmd|none> Opt-in pre-merge hook command (or 'none' to bypass)
+  --offline                Pass --offline to Gradle
+
+Command-specific flags:
+  merge:   --verify, --keep, --merge-dry-run, --push
+  sync:    --merge, --fetch
+  status:  --json
+  destroy: --force, --keep-branches
+EOF
+}
+
+if [ $# -lt 1 ]; then
+	usage >&2
+	exit 1
+fi
+
+SUBCMD="$1"
+shift
+
+case "$SUBCMD" in
+	clone)   GRADLE_TASK="viewClone" ;;
+	verify)  GRADLE_TASK="viewVerify" ;;
+	sync)    GRADLE_TASK="viewSync" ;;
+	merge)   GRADLE_TASK="viewMerge" ;;
+	status)  GRADLE_TASK="viewStatus" ;;
+	list)    GRADLE_TASK="viewList" ;;
+	destroy) GRADLE_TASK="viewDestroy" ;;
+	-h|--help|help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "Unknown view-clone command: $SUBCMD" >&2
+		usage >&2
+		exit 1
+		;;
+esac
+
+# Normalize `--option value` pairs into `--option=value` while preserving arbitrary spaces.
+REMAINING=$#
+PASSTHROUGH=0
+while [ "$REMAINING" -gt 0 ]; do
+	ARG="$1"
+	shift
+	REMAINING=$((REMAINING - 1))
+	if [ "$PASSTHROUGH" -eq 1 ]; then
+		set -- "$@" "$ARG"
+		continue
+	fi
+	case "$ARG" in
+		--)
+			PASSTHROUGH=1
+			;;
+		--target|--views-root|--session|--batch|--batches|--count|--repos|--slug|--base|--branch|--setup-cmd|--verify-cmd|--pre-merge-cmd|--view|--source-view|--profile|--caller-dir)
+			if [ "$REMAINING" -lt 1 ]; then
+				echo "Missing value for option: $ARG" >&2
+				exit 1
+			fi
+			VAL="$1"
+			shift
+			REMAINING=$((REMAINING - 1))
+			set -- "$@" "$ARG=$VAL"
+			;;
+		*)
+			set -- "$@" "$ARG"
+			;;
+	esac
+done
+
+exec "$PARENT_DIR/gradlew" -p "$PARENT_DIR" --console=plain "-PviewCallerDir=$CALLER_PWD" "$GRADLE_TASK" "$@"
