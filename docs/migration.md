@@ -277,4 +277,6 @@ include(":reports-api", ":reports-cli")
 
 Run `./gradlew buildNestedBuilds` to build every nested build together, or pass `-Preactor.nested.builds=false` to skip them. Keep subproject names inside a nested build distinct from top-level module names so IDEs do not show duplicate names.
 
+For a complete real-world 29-module gradle monorepo migration (including copy-pasteable clone and build commands against [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j)), see [Case study: migrating resilience4j onto parent](case-study-resilience4j.md#case-study-migrating-resilience4j-onto-parent).
+
 Next up: [Configuration, module DSL, and workspace audits](configuration-and-audits.md#configuration-module-dsl-and-workspace-audits).
