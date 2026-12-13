@@ -15,9 +15,6 @@ import java.io.*
 class ViewStructuralRefactorTest {
 	@TempDir lateinit var root: File
 
-	private inline fun <reified T : Task> Project.task(name: String): T =
-		tasks.register(name, T::class.java).get()
-
 	private data class Lab(
 		val reactor: File,
 		val parent: File,
@@ -35,7 +32,7 @@ class ViewStructuralRefactorTest {
 		File(dir, "build.gradle.kts").writeText("plugins { id(\"java\") }\n$depBlock")
 		File(dir, "src/main/java").mkdirs()
 		File(dir, "src/main/java/${name.replace("-", "_")}.java").writeText(classBody)
-		dir.gitInitAndCommit("$name init", branch = "main")
+		dir.gitInitAndCommit("$name init")
 		return dir
 	}
 
@@ -113,11 +110,17 @@ class ViewStructuralRefactorTest {
 		sync()
 	}
 
+	private fun expectMergeFailure(lab: Lab, cloneDir: File, vararg expected: String, allowRetire: Boolean = false): GradleException =
+		expectGradleFailure(*expected) { mergeView(lab, cloneDir, allowRetire = allowRetire) }
+
+	private fun expectSyncFailure(lab: Lab, cloneDir: File, vararg expected: String, pruneRemoved: Boolean = false, attachNew: Boolean = false, force: Boolean = false): GradleException =
+		expectGradleFailure(*expected) { syncView(lab, cloneDir, pruneRemoved = pruneRemoved, attachNew = attachNew, force = force) }
+
 	@Test
 	fun `splitting base into 3 new modules and retiring base inside a clone merges atomically with dangling-ref protection`() {
 		val lab = setupLab(extraModules = listOf("other" to listOf("base")))
 		val cloneDir = clone(lab, "split-base")
-		val branch = ViewManifest.read(cloneDir).branch
+		val branch = cloneDir.viewBranch()
 
 		/// Add 3 split modules inside the clone (one pre-created dir adopted, two fresh).
 		val preCreated = cloneDir.dir("modules/base-core")
@@ -152,12 +155,10 @@ class ViewStructuralRefactorTest {
 		assertEquals(setOf("base-core", "base-io", "base-text"), manifestAfterRetire.participants.filter { it.isCloneAdded() }.map { it.name }.toSet())
 
 		/// 1. Refuses merge without --allow-retire.
-		val noFlagErr = assertThrows(GradleException::class.java) { mergeView(lab, cloneDir, allowRetire = false) }
-		assertTrue(noFlagErr.message!!.contains("--allow-retire"), noFlagErr.message)
+		expectMergeFailure(lab, cloneDir, "--allow-retire", allowRetire = false)
 
 		/// 2. Refuses merge even WITH --allow-retire while untouched reactor module `other` still references :base!
-		val danglingErr = assertThrows(GradleException::class.java) { mergeView(lab, cloneDir, allowRetire = true) }
-		assertTrue(danglingErr.message!!.contains(":other -> :base"), danglingErr.message)
+		expectMergeFailure(lab, cloneDir, ":other -> :base", allowRetire = true)
 		assertTrue(lab.base.isDirectory, "reactor base must not be touched after refused merge")
 		assertFalse(File(lab.reactor, "base-core").exists(), "split module must not be promoted after refused merge")
 
@@ -213,18 +214,15 @@ class ViewStructuralRefactorTest {
 		assertEquals(listOf("base-core", "base-io", "base-text"), topo.addedInReactor.map { it.name })
 
 		/// Direct deletion removes backing .git metadata, so BOTH dirty and clean clones refuse --prune-removed without --force!
-		val syncDirtyErr = assertThrows(GradleException::class.java) { syncView(lab, dirtyClone, pruneRemoved = true) }
-		assertTrue(syncDirtyErr.message!!.contains("unverifiable"), syncDirtyErr.message)
-		assertTrue(syncDirtyErr.message!!.contains("--prune-removed --force"), syncDirtyErr.message)
+		expectSyncFailure(lab, dirtyClone, "unverifiable", "--prune-removed --force", pruneRemoved = true)
 		val conflictFile = File(dirtyClone, ".view-conflict.json")
 		assertTrue(conflictFile.isFile, "conflict report must be written for deleted backing repo")
 		assertTrue(File(dirtyClone, "modules/base/UnmergedWork.java").isFile, "working files in orphaned clone must remain intact for manual salvage")
 
-		val mergeDirtyErr = assertThrows(GradleException::class.java) { mergeView(lab, dirtyClone) }
-		assertTrue(mergeDirtyErr.message!!.contains("removed externally"), mergeDirtyErr.message)
+		expectMergeFailure(lab, dirtyClone, "removed externally")
 
 		/// Clean clone also refuses --prune-removed without --force (cannot verify without .git), then recovers with --prune-removed --force --attach-new!
-		assertThrows(GradleException::class.java) { syncView(lab, cleanClone, pruneRemoved = true, attachNew = true, force = false) }
+		expectSyncFailure(lab, cleanClone, pruneRemoved = true, attachNew = true, force = false)
 		syncView(lab, cleanClone, pruneRemoved = true, attachNew = true, force = true)
 		val updatedManifest = ViewManifest.read(cleanClone)
 		assertFalse(File(cleanClone, "modules/base").exists(), "pruned base worktree should be removed")
@@ -266,11 +264,9 @@ class ViewStructuralRefactorTest {
 		mergeView(lab, splitClone, allowRetire = true)
 
 		/// 1. peerDirty: sync and merge BOTH refuse with exact working `git -C <archive> format-patch` command!
-		val dirtyErr = assertThrows(GradleException::class.java) { syncView(lab, peerDirty, pruneRemoved = true) }
-		assertTrue(dirtyErr.message!!.contains("format-patch"), dirtyErr.message)
-		assertTrue(dirtyErr.message!!.contains(".retired/base-"), dirtyErr.message)
+		expectSyncFailure(lab, peerDirty, "format-patch", ".retired/base-", pruneRemoved = true)
 		val archiveDir = File(lab.reactor, ".retired").listFiles()!!.single { it.name.startsWith("base-") }
-		val dirtyBranch = ViewManifest.read(peerDirty).branch
+		val dirtyBranch = peerDirty.viewBranch()
 		assertEquals(1, GitRepo(archiveDir).commitCount("main..$dirtyBranch"), "archived repo must preserve peerDirty's unmerged commit!")
 
 		/// 2. peerClean: recovers via viewSync --prune-removed --attach-new WITHOUT needing --force, and merges cleanly!
@@ -300,12 +296,10 @@ class ViewStructuralRefactorTest {
 		assertFalse(File(lab.reactor, ".retired").exists(), "--purge-retired should not archive under .retired")
 
 		/// Now destroy orphan-clone even though its backing reactor/util-core repo is already gone!
-		val project = lab.parent.testProject()
-		val destroy = project.task<ViewDestroyTask>("viewDestroy_orphan")
-		destroy.view.set(cloneOrphan.path)
-		destroy.viewsRoot.set(lab.views.path)
-		destroy.force.set(true)
-		destroy.destroy()
+		runTargetTask<ViewDestroyTask>(lab, "viewDestroy_orphan", cloneOrphan) {
+			force.set(true)
+			destroy()
+		}
 		assertFalse(cloneOrphan.exists(), "viewDestroy must succeed even when backing reactor repo was deleted")
 	}
 
@@ -330,7 +324,7 @@ class ViewStructuralRefactorTest {
 		val reactorAppShaBefore = GitRepo(lab.app).headSha()
 		val reactorBaseShaBefore = GitRepo(lab.base).headSha()
 
-		val err = assertThrows(GradleException::class.java) { mergeView(lab, cloneDir, allowRetire = true) }
+		val err = expectMergeFailure(lab, cloneDir, allowRetire = true)
 		assertTrue(err.message!!.contains("conflict") || err.message!!.contains("behind"), err.message)
 
 		/// Reactor MUST remain 100% untouched!
@@ -353,22 +347,20 @@ class ViewStructuralRefactorTest {
 
 		addModule(lab, cloneDir, "split-unborn")
 
-		val propsAfterAdd = readPropertiesFile(File(cloneDir, "gradle.view.properties"))
+		val propsAfterAdd = readPropertiesFile(cloneDir.viewPropsFile)
 		assertTrue(propsAfterAdd["reactor.view"]!!.split(",").containsAll(listOf("app", "split-committed", "split-unborn")), propsAfterAdd.toString())
 		assertTrue(ViewManifest.read(cloneDir).targets.containsAll(listOf("app", "split-committed", "split-unborn")))
 
 		retireModule(lab, cloneDir, "app")
-		val propsAfterRetire = readPropertiesFile(File(cloneDir, "gradle.view.properties"))
+		val propsAfterRetire = readPropertiesFile(cloneDir.viewPropsFile)
 		val seedsAfterRetire = propsAfterRetire["reactor.view"]!!.split(",")
 		assertFalse("app" in seedsAfterRetire, propsAfterRetire.toString())
 		assertTrue("split-committed" in seedsAfterRetire, propsAfterRetire.toString())
 
-		val project = lab.parent.testProject()
-		val rename = project.task<ViewRenameTask>("viewRename_clone_added")
-		rename.view.set(cloneDir.path)
-		rename.newSlug.set("renamed-split")
-		rename.viewsRoot.set(lab.views.path)
-		rename.renameView()
+		runTargetTask<ViewRenameTask>(lab, "viewRename_clone_added", cloneDir) {
+			newSlug.set("renamed-split")
+			renameView()
+		}
 
 		val renamedDir = File(lab.views, "renamed-split")
 		assertTrue(renamedDir.isDirectory)

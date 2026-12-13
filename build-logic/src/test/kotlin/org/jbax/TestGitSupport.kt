@@ -96,7 +96,7 @@ internal fun File.writeSharedViewManifest(modulesDir: File, vararg moduleRepos: 
 	writeSharedViewManifest(modulesDir, moduleRepos.map { (name, repo) -> Triple(name, repo, "module") }, targets = targets)
 }
 
-internal fun File.gitInitAndCommit(message: String = "fixture", branch: String? = null): GitRepo {
+internal fun File.gitInitAndCommit(message: String = "fixture", branch: String? = "main"): GitRepo {
 	val repo = GitRepo(this)
 	if (branch != null) repo.run("init", "-q", "-b", branch) else repo.run("init", "-q")
 	repo.commitAll(message)
@@ -107,7 +107,7 @@ internal fun File.initModuleRepo(name: String, parentDir: File = File(this, "rea
 	val dir = parentDir.dir(name)
 	File(dir, "build.gradle.kts").writeText("// $name\n")
 	File(dir, "settings.gradle.kts").writeText("rootProject.name = \"$name\"\n")
-	dir.gitInitAndCommit("init", branch = "main")
+	dir.gitInitAndCommit("init")
 	return dir
 }
 
@@ -166,9 +166,20 @@ internal fun GitRepo.setupBareOrigin(bareDir: File, branch: String = "main") {
 
 internal fun GitRepo.pushOrigin(branch: String = "main"): String = run("push", "-q", "origin", branch)
 internal fun GitRepo.worktreeList(): String = run("worktree", "list", "--porcelain")
+internal fun File.moduleGit(name: String): GitRepo = GitRepo(File(this, "modules/$name"))
+internal fun File.viewBranch(): String = ViewManifest.read(this).branch
 
 internal fun startDynamicWireMock(): WireMockServer =
 	WireMockServer(WireMockConfiguration.options().dynamicPort()).apply { start() }
+
+internal inline fun withDynamicWireMock(block: (WireMockServer) -> Unit) {
+	val server = startDynamicWireMock()
+	try {
+		block(server)
+	} finally {
+		server.stop()
+	}
+}
 
 internal fun startWireMockPutStub(urlPattern: String): WireMockServer = startDynamicWireMock().apply {
 	stubFor(put(urlMatching(urlPattern)).willReturn(aResponse().withStatus(201)))
@@ -203,6 +214,18 @@ internal fun Project.cloneView(viewsRoot: File, slug: String, sourceView: File =
 internal fun File.gradleRunner(vararg args: String, stacktrace: Boolean = true): GradleRunner {
 	val finalArgs = if (stacktrace && "--stacktrace" !in args) arrayOf(*args, "--stacktrace") else arrayOf(*args)
 	return GradleRunner.create().withProjectDir(this).withPluginClasspath().withArguments(*finalArgs)
+}
+
+internal fun runGradle(projectDir: File, vararg args: String): GradleRunner = projectDir.gradleRunner(*args)
+
+internal fun File.runGradleResult(vararg args: String, expectFailure: Boolean = false, stacktrace: Boolean = true): BuildResult =
+	gradleRunner(*args, stacktrace = stacktrace).let { if (expectFailure) it.buildAndFail() else it.build() }
+
+internal fun expectGradleFailure(vararg expectedSubstrings: String, action: () -> Unit): GradleException {
+	val err = assertThrows(GradleException::class.java) { action() }
+	val msg = err.message.orEmpty()
+	expectedSubstrings.forEach { expected -> assertTrue(msg.contains(expected), "Expected '$expected' in:\n$msg") }
+	return err
 }
 
 internal fun GradleRunner.buildOk(): BuildResult = build().apply { assertBuildSuccessful() }

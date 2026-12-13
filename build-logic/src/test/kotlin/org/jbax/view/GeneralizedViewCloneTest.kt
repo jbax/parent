@@ -20,6 +20,34 @@ class GeneralizedViewCloneTest {
 	private inline fun <reified T : Task> Project.regTask(name: String, block: T.() -> Unit = {}): T =
 		tasks.register(name, T::class.java).get().apply(block)
 
+	private fun expectCloneFailure(proj: Project, taskName: String, repo: File, sessionName: String, views: File, baseRef: String? = null, vararg expected: String): GradleException =
+		expectGradleFailure(*expected) {
+			proj.regTask<ViewCloneTask>(taskName) {
+				target.set(repo.absolutePath)
+				session.set(sessionName)
+				baseRef?.let { base.set(it) }
+				viewsRoot.set(views.absolutePath)
+			}.cloneView()
+		}
+
+	private fun expectVerifyFailure(proj: Project, taskName: String, sessionName: String, batchName: String, views: File, verifyCommand: String? = null, vararg expected: String): GradleException =
+		expectGradleFailure(*expected) {
+			proj.regTask<ViewVerifyTask>(taskName) {
+				session.set(sessionName)
+				batch.set(batchName)
+				verifyCommand?.let { verifyCmd.set(it) }
+				viewsRoot.set(views.absolutePath)
+			}.verifyView()
+		}
+
+	private fun expectMergeFailure(proj: Project, taskName: String, sessionName: String, views: File, vararg expected: String): GradleException =
+		expectGradleFailure(*expected) {
+			proj.regTask<ViewMergeTask>(taskName) {
+				session.set(sessionName)
+				viewsRoot.set(views.absolutePath)
+			}.mergeView()
+		}
+
 	private fun captureStatus(proj: Project, taskName: String, views: File, sessionName: String? = null, asJson: Boolean = false): String {
 		val orig = System.out
 		val buf = ByteArrayOutputStream()
@@ -41,7 +69,7 @@ class GeneralizedViewCloneTest {
 		val repo = root.dir("docs-only")
 		repo.writeFile("README.md", "# Project Notes\n")
 		repo.writeFile("chapters/intro.md", "Initial intro.\n")
-		val repoGit = repo.gitInitAndCommit("init docs repo", branch = "main")
+		val repoGit = repo.gitInitAndCommit("init docs repo")
 		val baseSha = repoGit.requireHeadSha()
 
 		val views = root.dir("views-docs")
@@ -143,7 +171,7 @@ class GeneralizedViewCloneTest {
 		val repo = spaceParent.dir("doc repo")
 		val nestedDir = repo.dir("docs/guides")
 		nestedDir.writeFile("start.md", "Guide v1\n")
-		repo.gitInitAndCommit("init nested repo", branch = "main")
+		repo.gitInitAndCommit("init nested repo")
 
 		val views = spaceParent.dir("my views root")
 		val pwdCapture = spaceParent / "hook pwd capture.txt"
@@ -207,8 +235,8 @@ class GeneralizedViewCloneTest {
 		val folder = root.dir("multi-folder")
 		val docsRepo = folder.dir("docs-repo").apply { writeFile("guide.md", "v1\n") }
 		val assetsRepo = folder.dir("assets-repo").apply { writeFile("palette.txt", "blue\n") }
-		val docsGit = docsRepo.gitInitAndCommit("init docs", branch = "main")
-		val assetsGit = assetsRepo.gitInitAndCommit("init assets", branch = "main")
+		val docsGit = docsRepo.gitInitAndCommit("init docs")
+		val assetsGit = assetsRepo.gitInitAndCommit("init assets")
 
 		val views = root.dir("views-multi")
 		val proj = hostProject()
@@ -270,7 +298,7 @@ class GeneralizedViewCloneTest {
 	fun `up-front branch validation, dirty-tree guards, and mid-session conflict recovery work cleanly`() {
 		val repo = root.dir("guards-repo")
 		repo.writeFile("shared.txt", "base\n")
-		val repoGit = repo.gitInitAndCommit("init guards repo", branch = "main")
+		val repoGit = repo.gitInitAndCommit("init guards repo")
 		val initialSha = repoGit.requireHeadSha()
 		repoGit.run("tag", "v1.0")
 
@@ -278,36 +306,12 @@ class GeneralizedViewCloneTest {
 		val proj = hostProject()
 
 		// Non-branch --base (tag and raw SHA) must fail fast at viewClone time.
-		val tagErr = assertThrows(GradleException::class.java) {
-			proj.regTask<ViewCloneTask>("cloneTagBase") {
-				target.set(repo.absolutePath)
-				session.set("bad-tag")
-				base.set("v1.0")
-				viewsRoot.set(views.absolutePath)
-			}.cloneView()
-		}
-		assertTrue(tagErr.message!!.contains("refs/heads/v1.0"), tagErr.message)
-
-		val shaErr = assertThrows(GradleException::class.java) {
-			proj.regTask<ViewCloneTask>("cloneShaBase") {
-				target.set(repo.absolutePath)
-				session.set("bad-sha")
-				base.set(initialSha)
-				viewsRoot.set(views.absolutePath)
-			}.cloneView()
-		}
-		assertTrue(shaErr.message!!.contains("not a local branch"), shaErr.message)
+		expectCloneFailure(proj, "cloneTagBase", repo, "bad-tag", views, baseRef = "v1.0", "refs/heads/v1.0")
+		expectCloneFailure(proj, "cloneShaBase", repo, "bad-sha", views, baseRef = initialSha, "not a local branch")
 
 		// Detached HEAD without explicit local branch must fail fast at viewClone time.
 		repoGit.run("checkout", "--detach", initialSha)
-		val detachedErr = assertThrows(GradleException::class.java) {
-			proj.regTask<ViewCloneTask>("cloneDetached") {
-				target.set(repo.absolutePath)
-				session.set("bad-detached")
-				viewsRoot.set(views.absolutePath)
-			}.cloneView()
-		}
-		assertTrue(detachedErr.message!!.contains("detached HEAD"), detachedErr.message)
+		expectCloneFailure(proj, "cloneDetached", repo, "bad-detached", views, expected = arrayOf("detached HEAD"))
 		repoGit.run("checkout", "main")
 
 		// Create 3 slots and check dirty-tree guard on verify + conflict halt/resume on merge.
@@ -322,29 +326,17 @@ class GeneralizedViewCloneTest {
 		val manifest = WorktreeSessionManifest.read(sessionDir)
 
 		(manifest.slot("batch-1").path / "untracked.tmp").writeUtf8("dirty\n")
-		val dirtyErr = assertThrows(GradleException::class.java) {
-			proj.regTask<ViewVerifyTask>("verifyDirty") {
-				session.set("conflict-sess")
-				batch.set("batch-1")
-				viewsRoot.set(views.absolutePath)
-			}.verifyView()
-		}
-		assertTrue(dirtyErr.message!!.contains("dirty working tree"), dirtyErr.message)
+		expectVerifyFailure(proj, "verifyDirty", "conflict-sess", "batch-1", views, expected = arrayOf("dirty working tree"))
 		(manifest.slot("batch-1").path / "untracked.tmp").delete()
 
 		GitRepo(manifest.slot("batch-1").path).commitFile("shared.txt", "from-batch-1\n", "batch-1 edit")
 		GitRepo(manifest.slot("batch-2").path).commitFile("shared.txt", "from-batch-2\n", "batch-2 conflict")
 		GitRepo(manifest.slot("batch-3").path).commitFile("independent.txt", "from-batch-3\n", "batch-3 edit")
 
-		val mergeErr = assertThrows(GradleException::class.java) {
-			proj.regTask<ViewMergeTask>("mergeConflict") {
-				session.set("conflict-sess")
-				viewsRoot.set(views.absolutePath)
-			}.mergeView()
-		}
-		assertTrue(mergeErr.message!!.contains("batch-2"), mergeErr.message)
-		assertTrue(mergeErr.message!!.contains("shared.txt"), mergeErr.message)
-		assertTrue(mergeErr.message!!.contains("git -C ${manifest.slot("batch-2").path.absolutePath} merge main"), mergeErr.message)
+		expectMergeFailure(
+			proj, "mergeConflict", "conflict-sess", views,
+			"batch-2", "shared.txt", "git -C ${manifest.slot("batch-2").path.absolutePath} merge main"
+		)
 
 		assertTrue(repoGit.isClean())
 		assertEquals("from-batch-1\n", (repo / "shared.txt").readUtf8())
@@ -373,7 +365,7 @@ class GeneralizedViewCloneTest {
 	fun `opt-in hooks run externally, skip re-verifying clean HEAD, reject dirty verify hooks, and support pre-merge staging`() {
 		val repo = root.dir("hooks-repo")
 		repo.writeFile("canonical.txt", "base-line\n")
-		val repoGit = repo.gitInitAndCommit("init hooks repo", branch = "main")
+		val repoGit = repo.gitInitAndCommit("init hooks repo")
 		val verifyCounter = root / "verify-count.log"
 
 		// External pre-merge command demonstrating tool-specific shard folding purely outside `parent`.
@@ -418,15 +410,7 @@ class GeneralizedViewCloneTest {
 		GitRepo(manifest.slot("s2").path).commitFile("shard-2.txt", "beta\nalpha\n", "s2 shard")
 
 		// A verify hook that creates an untracked file inside the worktree must fail loudly.
-		val dirtyHookErr = assertThrows(GradleException::class.java) {
-			proj.regTask<ViewVerifyTask>("verifyDirtyHook") {
-				session.set("hook-sess")
-				batch.set("s1")
-				verifyCmd.set("echo junk > leftover.tmp")
-				viewsRoot.set(views.absolutePath)
-			}.verifyView()
-		}
-		assertTrue(dirtyHookErr.message!!.contains("dirtied worktree"), dirtyHookErr.message)
+		expectVerifyFailure(proj, "verifyDirtyHook", "hook-sess", "s1", views, verifyCommand = "echo junk > leftover.tmp", "dirtied worktree")
 		(manifest.slot("s1").path / "leftover.tmp").delete()
 
 		// Clean verify runs the local hook from <gitCommonDir>/gitview.properties for both slots.
@@ -473,7 +457,7 @@ class GeneralizedViewCloneTest {
 	@Test
 	fun `GitViewLifecycleHook SPI fires lifecycle callbacks in deterministic order`() {
 		val repo = root.dir("spi-repo").apply { writeFile("note.txt", "hello\n") }
-		repo.gitInitAndCommit("init spi repo", branch = "main")
+		repo.gitInitAndCommit("init spi repo")
 		val events = mutableListOf<String>()
 		val hook = object : GitViewLifecycleHook {
 			override fun onSlotCreated(context: GitViewHookContext) { events += "created:${context.slot}" }
@@ -504,7 +488,7 @@ class GeneralizedViewCloneTest {
 		java.nio.file.Files.createSymbolicLink(symlink.toPath(), (parentRepoDir() / "bin/view-clone").toPath())
 
 		val repo = root.dir("path-symlink-repo").apply { writeFile("doc.md", "hello\n") }
-		repo.gitInitAndCommit("init", branch = "main")
+		repo.gitInitAndCommit("init")
 		val envViewsRoot = root.dir("env-views-root")
 		val pathEnv = "${binOnPath.absolutePath}${File.pathSeparator}${System.getenv("PATH").orEmpty()}"
 		val env = mapOf("PATH" to pathEnv, "GIT_VIEW_ROOT" to envViewsRoot.absolutePath)
@@ -534,18 +518,11 @@ class GeneralizedViewCloneTest {
 	fun `unignored in-repo views-root is rejected at clone time while gitignored in-repo views-root succeeds`() {
 		val repo = root.dir("in-repo-views")
 		repo.writeFile("note.md", "v1\n")
-		val repoGit = repo.gitInitAndCommit("init", branch = "main")
+		val repoGit = repo.gitInitAndCommit("init")
 		val proj = hostProject()
 
 		val unignoredViews = repo / ".views"
-		val err = assertThrows(GradleException::class.java) {
-			proj.regTask<ViewCloneTask>("cloneUnignoredViews") {
-				target.set(repo.absolutePath)
-				session.set("bad-in-repo")
-				viewsRoot.set(unignoredViews.absolutePath)
-			}.cloneView()
-		}
-		assertTrue(err.message!!.contains("not ignored by Git"), err.message)
+		expectCloneFailure(proj, "cloneUnignoredViews", repo, "bad-in-repo", unignoredViews, expected = arrayOf("not ignored by Git"))
 		assertFalse((unignoredViews / "bad-in-repo").exists())
 
 		repoGit.commitFile(".gitignore", ".views/\n", "ignore .views")
@@ -578,14 +555,7 @@ class GeneralizedViewCloneTest {
 		val emptyRepo = root.dir("unborn-repo")
 		GitRepo(emptyRepo).run("init", "-q", "-b", "main")
 		val views = root.dir("views-unborn")
-		val err = assertThrows(GradleException::class.java) {
-			hostProject().regTask<ViewCloneTask>("cloneUnborn") {
-				target.set(emptyRepo.absolutePath)
-				session.set("unborn-sess")
-				viewsRoot.set(views.absolutePath)
-			}.cloneView()
-		}
-		assertTrue(err.message!!.contains("has no commits yet"), err.message)
+		val err = expectCloneFailure(hostProject(), "cloneUnborn", emptyRepo, "unborn-sess", views, expected = arrayOf("has no commits yet"))
 		assertFalse(err.message!!.contains("detached HEAD"), err.message)
 	}
 
@@ -600,7 +570,7 @@ class GeneralizedViewCloneTest {
 			".gitview.properties",
 			"verify.command=printf '%s|%s|%s\\n' \"\$GIT_VIEW_REPO\" \"\$GIT_VIEW_BRANCH\" \"\$GIT_VIEW_BASE_BRANCH\" >> \"${hookLog.absolutePath}\"\n"
 		)
-		val repoGit = repo.gitInitAndCommit("init subpath hooks", branch = "main")
+		val repoGit = repo.gitInitAndCommit("init subpath hooks")
 
 		val views = root.dir("views-polish")
 		val proj = hostProject()
@@ -645,8 +615,8 @@ class GeneralizedViewCloneTest {
 		val multiRoot = root.dir("colliding-repos")
 		val svcApi = multiRoot.dir("services/api").apply { writeFile("a.txt", "svc\n") }
 		val cliApi = multiRoot.dir("clients/api").apply { writeFile("b.txt", "cli\n") }
-		svcApi.gitInitAndCommit("init svc api", branch = "main")
-		cliApi.gitInitAndCommit("init cli api", branch = "main")
+		svcApi.gitInitAndCommit("init svc api")
+		cliApi.gitInitAndCommit("init cli api")
 
 		val scratchLog = root / "multi-scratch.log"
 		val multiViews = root.dir("views-colliding")
@@ -677,7 +647,7 @@ class GeneralizedViewCloneTest {
 	@Test
 	fun `viewDestroy --force cleanly abandons a partially merged session after a conflict`() {
 		val repo = root.dir("partial-abandon-repo").apply { writeFile("shared.txt", "base\n") }
-		val repoGit = repo.gitInitAndCommit("init", branch = "main")
+		val repoGit = repo.gitInitAndCommit("init")
 		val views = root.dir("views-abandon")
 		val proj = hostProject()
 
@@ -695,12 +665,7 @@ class GeneralizedViewCloneTest {
 		GitRepo(manifest.slot("batch-3").path).commitFile("extra.txt", "from-b3\n", "b3 edit")
 
 		// Partial merge: batch-1 merges and its branch is pruned; batch-2 conflicts and stops merge.
-		assertThrows(GradleException::class.java) {
-			proj.regTask<ViewMergeTask>("mergeAbandonConflict") {
-				session.set("abandon-sess")
-				viewsRoot.set(views.absolutePath)
-			}.mergeView()
-		}
+		expectMergeFailure(proj, "mergeAbandonConflict", "abandon-sess", views)
 		assertFalse(repoGit.branchExists("view/abandon-sess/batch-1"), "batch-1 branch was already deleted on merge")
 		assertTrue(repoGit.branchExists("view/abandon-sess/batch-2"))
 		assertTrue(repoGit.branchExists("view/abandon-sess/batch-3"))

@@ -42,7 +42,7 @@ class PublicExportOverlayTest {
 
 		val publicOrigin = File(root, "public-origin.git")
 		val publicWork = File(root, "public-work")
-		exported.gitInitAndCommit("public", branch = "main")
+		exported.gitInitAndCommit("public")
 		GitRepo(root).run("clone", "--bare", exported.path, publicOrigin.path)
 		GitRepo(root).run("clone", publicOrigin.path, publicWork.path)
 		val overlay = publicWork.dir("src/test/java")

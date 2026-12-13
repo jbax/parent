@@ -112,7 +112,7 @@ class ReactorPerformanceTest {
 		GitRepo.clearVersionCache()
 		val repoDir = tempDir.dir("repo")
 		File(repoDir, "a.txt").writeText("v1\n", Charsets.UTF_8)
-		val setup = repoDir.gitInitAndCommit("initial", branch = "main")
+		val setup = repoDir.gitInitAndCommit("initial")
 
 		val forks = AtomicInteger(0)
 		val delegate = GitRepo(repoDir)

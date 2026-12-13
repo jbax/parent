@@ -48,7 +48,7 @@ class CatastrophicRecoveryTest {
 		GitRepo(other).pushOrigin()
 
 		val merge = project.targetViewTask<ViewMergeTask>("mergePartialPush", clone, views); merge.push.set(true); merge.keep.set(false)
-		assertThrows(GradleException::class.java) { merge.mergeView() }
+		expectGradleFailure { merge.mergeView() }
 
 		/// Clone must still exist; base was pushed while text remained unpushed.
 		assertTrue(clone.isDirectory)
@@ -83,7 +83,7 @@ class CatastrophicRecoveryTest {
 		val syncA = project.targetViewTask<ViewSyncTask>("syncA", cloneA, views)
 		assertThrows(GradleException::class.java) { syncA.sync() }
 		assertTrue(File(cloneA, "modules/base/base-up.txt").isFile)
-		val textWtA = GitRepo(File(cloneA, "modules/text"))
+		val textWtA = cloneA.moduleGit("text")
 		assertNotNull(textWtA.inProgressOperation())
 
 		File(cloneA, "modules/text/shared.txt").writeText("resolved-both\n")
@@ -124,7 +124,7 @@ class CatastrophicRecoveryTest {
 
 		/// 2. Manually deleted worktree dir is cleaned and branch deleted by viewDestroy --force.
 		val deletedWtClone = createClone(project, views, "deleted-wt")
-		val deletedBranch = ViewManifest.read(deletedWtClone).branch
+		val deletedBranch = deletedWtClone.viewBranch()
 		File(deletedWtClone, "modules/text").deleteRecursively()
 		val destroyDeleted = project.targetViewTask<ViewDestroyTask>("destroyDeletedWt", deletedWtClone, views); destroyDeleted.force.set(true)
 		destroyDeleted.destroy()
@@ -134,7 +134,7 @@ class CatastrophicRecoveryTest {
 
 		/// 3. Mid-rename failure on participant #2 rolls back participant #1 path and original branch.
 		val renameClone = createClone(project, views, "rename-rollback")
-		val originalBranch = ViewManifest.read(renameClone).branch
+		val originalBranch = renameClone.viewBranch()
 		File(renameClone, "modules/text").deleteRecursively()
 		val renameTask = project.task<ViewRenameTask>("renameFailRollback")
 		renameTask.view.set(renameClone.path); renameTask.newSlug.set("rename-target"); renameTask.viewsRoot.set(views.path)
@@ -158,10 +158,8 @@ class CatastrophicRecoveryTest {
 	}
 
 	@Test
-	fun `transient HTTP 503, 429, and connection reset fail cleanly without leaking secrets and succeed on retry`() {
-		val server = startDynamicWireMock()
-		try {
-			val proj = root.dir("transient-http")
+	fun `transient HTTP 503, 429, and connection reset fail cleanly without leaking secrets and succeed on retry`() = withDynamicWireMock { server ->
+		val proj = root.dir("transient-http")
 			val secrets = File(root, "transient.secrets.properties").apply {
 				writeText("reactor.publish.backport.username=ci-user\nreactor.publish.backport.password=super-secret-token-99\n")
 			}
@@ -206,10 +204,7 @@ class CatastrophicRecoveryTest {
 			/// 4. Recovery: server comes back online (201 Created), retry succeeds cleanly.
 			server.resetAll()
 			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
-			val recovered = runner().buildOk()
-		} finally {
-			server.stop()
-		}
+			runner().buildOk()
 	}
 
 	@Test
@@ -302,7 +297,7 @@ class CatastrophicRecoveryTest {
 			extra["isOss"] = true
 			""".trimIndent()
 		)
-		val textRepo = text.gitInitAndCommit("initial text", branch = "main")
+		val textRepo = text.gitInitAndCommit("initial text")
 		textRepo.run("tag", "text_jdk27.1.0.0")
 
 		fun runner(vararg args: String) =

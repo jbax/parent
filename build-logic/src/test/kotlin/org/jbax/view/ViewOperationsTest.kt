@@ -21,8 +21,8 @@ class ViewOperationsTest {
 		File(parent, "build.gradle.kts").writeText("// fixture\n")
 		if (withWrapper) parent.writeFakeWrapper()
 		File(parent, "gradle").mkdirs()
-		if (reactorProps != null) File(parent, "gradle/reactor.properties").writeText(reactorProps)
-		val sha = parent.gitInitAndCommit("parent", branch = "main").requireHeadSha()
+		reactorProps?.let { parent.writeFile("gradle/reactor.properties", it) }
+		val sha = parent.gitInitAndCommit("parent").requireHeadSha()
 		return parent to sha
 	}
 
@@ -309,7 +309,7 @@ class ViewOperationsTest {
 		File(clone, "modules/text/dirty-merge.txt").writeText("dirty\n")
 		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeDirty", clone, pv.views)
 		merge.keep.set(true)
-		assertThrows(GradleException::class.java) { merge.mergeView() }
+		expectGradleFailure { merge.mergeView() }
 		assertTrue(File(clone, "modules/text/dirty-merge.txt").isFile)
 	}
 
@@ -369,7 +369,7 @@ class ViewOperationsTest {
 			val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeConflict", clone, pv.views)
 			merge.keep.set(true)
 			merge.diffTool.set(true)
-			assertThrows(GradleException::class.java) { merge.mergeView() }
+			expectGradleFailure { merge.mergeView() }
 		} finally {
 			ExternalDiff.launcher = oldLauncher
 		}
@@ -403,24 +403,23 @@ class ViewOperationsTest {
 	fun `cross-process lock contention is a GradleException`() {
 		val lockRoot = root.dir("cross-lock")
 		val lock = File(lockRoot, ".reactor-merge.lock")
-		val holderSource = File(lockRoot, "LockHolder.java").apply {
-			writeText(
-				"""
-				import java.io.*;
-				import java.nio.channels.*;
-				public class LockHolder {
-					public static void main(String[] args) throws Exception {
-						try (RandomAccessFile raf = new RandomAccessFile(args[0], "rw");
-							FileLock fl = raf.getChannel().lock()) {
-							System.out.println("LOCKED");
-							System.out.flush();
-							Thread.sleep(30000L);
-						}
+		val holderSource = lockRoot.writeLines(
+			"LockHolder.java",
+			"""
+			import java.io.*;
+			import java.nio.channels.*;
+			public class LockHolder {
+				public static void main(String[] args) throws Exception {
+					try (RandomAccessFile raf = new RandomAccessFile(args[0], "rw");
+						FileLock fl = raf.getChannel().lock()) {
+						System.out.println("LOCKED");
+						System.out.flush();
+						Thread.sleep(30000L);
 					}
 				}
-				""".trimIndent() + "\n"
-			)
-		}
+			}
+			"""
+		)
 		val javaBin = File(System.getProperty("java.home"), if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) "bin/java.exe" else "bin/java")
 		val process = ProcessBuilder(javaBin.absolutePath, holderSource.absolutePath, lock.absolutePath)
 			.redirectErrorStream(true)
@@ -498,7 +497,7 @@ class ViewOperationsTest {
 		val testsRepo = root.dir("reactor/text-tests")
 		File(testsRepo, "src/test/java").mkdirs()
 		File(testsRepo, "src/test/java/PrivateTest.java").writeText("public class PrivateTest {}\n")
-		testsRepo.gitInitAndCommit("tests", branch = "main")
+		testsRepo.gitInitAndCommit("tests")
 		val sourceManifest = File(pv.views, "source/.view.json")
 		@Suppress("UNCHECKED_CAST")
 		val manifest = JsonSlurper().parse(sourceManifest) as MutableMap<String, Any?>
@@ -616,8 +615,7 @@ class ViewOperationsTest {
 		val second = assertThrows(GradleException::class.java) { again.sync() }
 		assertTrue(second.message!!.contains("in-progress Git operation"))
 		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeInProgress", clone, pv.views); merge.keep.set(true)
-		val third = assertThrows(GradleException::class.java) { merge.mergeView() }
-		assertTrue(third.message!!.contains("in-progress Git operation"))
+		expectGradleFailure("in-progress Git operation") { merge.mergeView() }
 	}
 
 	@Test
@@ -650,7 +648,7 @@ class ViewOperationsTest {
 	fun `dump-over handles deleted and renamed files`() {
 		val (pv, _, text) = fixture()
 		val clone = clone(pv)
-		val cloneRepo = GitRepo(File(clone, "modules/text"))
+		val cloneRepo = clone.moduleGit("text")
 		cloneRepo.run("rm", "settings.gradle.kts")
 		cloneRepo.run("mv", "build.gradle.kts", "renamed.gradle.kts")
 		cloneRepo.run("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "delete/rename")
@@ -668,8 +666,7 @@ class ViewOperationsTest {
 		GitRepo(File(clone, "modules/text")).commitFile("conflict.txt", "clone\n", "text change")
 		GitRepo(text).commitFile("conflict.txt", "base\n", "text base")
 		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergePartial", clone, pv.views); merge.keep.set(true)
-		val first = assertThrows(GradleException::class.java) { merge.mergeView() }
-		assertTrue(first.message!!.contains("Conflict in text"))
+		expectGradleFailure("Conflict in text") { merge.mergeView() }
 		assertFalse(File(base, "base-merged.txt").exists(), "Atomic merge must not leave base half-merged when text conflicts")
 		assertEquals("", GitRepo(text).run("status", "--porcelain"))
 		val syncWorktree = File(clone, "modules/text")
@@ -689,8 +686,7 @@ class ViewOperationsTest {
 		GitRepo(File(clone, "modules/text")).commitFile("behind.txt", "clone\n", "clone")
 		GitRepo(text).commitFile("newer-base.txt", "base\n", "base newer")
 		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeBehind", clone, pv.views); merge.keep.set(true); merge.verify.set(true)
-		val error = assertThrows(GradleException::class.java) { merge.mergeView() }
-		assertTrue(error.message!!.contains("behind"))
+		expectGradleFailure("behind") { merge.mergeView() }
 		assertFalse(File(text, "behind.txt").exists())
 	}
 
@@ -753,7 +749,7 @@ class ViewOperationsTest {
 		GitRepo(File(clone, "modules/text")).commitFile("verify-change.txt", "change\n", "verify change")
 		clone.writeFakeWrapper("#!/bin/sh\nexit 1\n")
 		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeVerifyFail", clone, pv.views); merge.keep.set(true); merge.verify.set(true)
-		assertThrows(GradleException::class.java) { merge.mergeView() }
+		expectGradleFailure { merge.mergeView() }
 		assertTrue(clone.isDirectory)
 		assertFalse(File(text, "verify-change.txt").exists())
 	}
@@ -770,7 +766,7 @@ class ViewOperationsTest {
 		GitRepo(writer).commitFile("remote-ahead.txt", "remote\n", "remote ahead")
 		GitRepo(writer).pushOrigin()
 		val merge = pv.project.targetViewTask<ViewMergeTask>("viewMergeNff", clone, pv.views); merge.keep.set(false); merge.push.set(true)
-		assertThrows(GradleException::class.java) { merge.mergeView() }
+		expectGradleFailure { merge.mergeView() }
 		assertTrue(clone.isDirectory)
 	}
 

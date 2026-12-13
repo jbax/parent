@@ -234,7 +234,7 @@ abstract class ViewRetireModuleTask : TargetViewTask() {
 					val repoGit = p.repoGit()
 					repoGit.removeWorktree(wt)
 					repoGit.pruneWorktrees()
-					if (manifest.branch.isNotBlank()) runCatching { repoGit.deleteBranch(manifest.branch) }
+					repoGit.deleteBranchSafely(manifest.branch)
 				}
 				wt?.deleteRecursively()
 			}
@@ -264,7 +264,7 @@ abstract class ViewRenameTask : TargetViewTask() {
 		withLockedWorktreeView("viewRename", usage) { root, old, manifest ->
 			val target = root / slug
 			if (!old.isDirectory) fail("Clone does not exist: $old")
-			if (target.exists()) fail("Target already exists: $target")
+			target.requireAbsent("Target")
 			val newBranch = "view/${manifest.timestamp}-$slug"
 			manifest.participants.forEach { p ->
 				val branchGit = if (p.isCloneAdded()) GitRepo(p.worktreeUnder(old)) else p.repoGit()

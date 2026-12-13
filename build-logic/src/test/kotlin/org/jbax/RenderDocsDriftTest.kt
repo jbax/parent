@@ -18,15 +18,15 @@ class RenderDocsDriftTest {
 		File(parent, "gradle/reactor.properties").writeText("reactor.target.jdk=27\n")
 		val mod = root.dir("demo")
 		File(mod, "build.gradle.kts").writeText("// demo\n")
-		val sample = File(mod, "src/main/java/Sample.java").apply { parentFile.mkdirs() }
-		sample.writeText(
+		mod.writeLines(
+			"src/main/java/Sample.java",
 			"""
 			public class Sample {
 				// ##CODE_START:hello
 				String msg = "hello";
 				// ##CODE_END:hello
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		val templatesDir = mod.dir("docs/templates")
 		val template = File(templatesDir, "README.md")
@@ -41,11 +41,14 @@ class RenderDocsDriftTest {
 			Original closing note.
 			""".trimIndent() + "\n"
 		)
-		if (initGit) mod.gitInitAndCommit("init demo", branch = "main")
+		if (initGit) mod.gitInitAndCommit("init demo")
 		return Triple(parent, mod, template)
 	}
 
 	private fun runRender(parent: File, mod: File, checkOnly: Boolean = false) = root.runRenderDocs(parent, mod, checkOnly = checkOnly)
+
+	private fun expectRenderFailure(parent: File, mod: File, vararg expected: String, checkOnly: Boolean = false): GradleException =
+		expectGradleFailure(*expected) { runRender(parent, mod, checkOnly = checkOnly) }
 
 	@Test
 	fun `direct prose edit to rendered README copies non-injected changes back into template and fails build`() {
@@ -63,9 +66,7 @@ class RenderDocsDriftTest {
 		readme.writeText(edited)
 
 		/// render-docs MUST copy non-injected prose into template AND fail the build!
-		val err = assertThrows(GradleException::class.java) { runRender(parent, mod) }
-		assertTrue(err.message!!.contains("Direct edit detected"), err.message)
-		assertTrue(err.message!!.contains("Copied non-injected prose changes back into template"), err.message)
+		expectRenderFailure(parent, mod, "Direct edit detected", "Copied non-injected prose changes back into template")
 
 		val rescuedTemplate = template.readText()
 		assertTrue(rescuedTemplate.contains("# Demo Module [version]"), rescuedTemplate)
@@ -86,8 +87,7 @@ class RenderDocsDriftTest {
 		val (parent, mod, template) = setupDocProject(initGit = true)
 		runRender(parent, mod)
 		val git = GitRepo(mod)
-		git.run("add", ".")
-		git.run("commit", "-m", "commit rendered docs")
+		git.commitAll("commit rendered docs")
 
 		/// Wipe build/render-docs state (simulates fresh clone or after clean).
 		File(mod, "build").deleteRecursively()
@@ -96,8 +96,7 @@ class RenderDocsDriftTest {
 		val readme = File(mod, "README.md")
 		readme.writeText(readme.readText().replace("Original closing note.", "Git-detected direct prose edit."))
 
-		val err = assertThrows(GradleException::class.java) { runRender(parent, mod) }
-		assertTrue(err.message!!.contains("Direct edit detected"), err.message)
+		expectRenderFailure(parent, mod, "Direct edit detected")
 		assertTrue(template.readText().contains("Git-detected direct prose edit."), template.readText())
 		assertTrue(template.readText().contains("@@INCLUDE_SNIPPET(src/main/java/Sample.java, hello)"), template.readText())
 	}
@@ -114,9 +113,7 @@ class RenderDocsDriftTest {
 			.replace("Original closing note.", "Rescued closing despite snippet edit.")
 		readme.writeText(edited)
 
-		val err = assertThrows(GradleException::class.java) { runRender(parent, mod) }
-		assertTrue(err.message!!.contains("Could not backport edits inside injected region"), err.message)
-		assertTrue(err.message!!.contains("@@INCLUDE_SNIPPET"), err.message)
+		expectRenderFailure(parent, mod, "Could not backport edits inside injected region", "@@INCLUDE_SNIPPET")
 
 		val rescuedTemplate = template.readText()
 		assertTrue(rescuedTemplate.contains("Rescued intro despite snippet edit."), rescuedTemplate)
@@ -141,8 +138,7 @@ class RenderDocsDriftTest {
 		template.writeText(template.readText().replace("Original intro paragraph.", "Intentional template update."))
 
 		/// --check MUST fail without reverting the template back to old README prose!
-		val err = assertThrows(GradleException::class.java) { runRender(parent, mod, checkOnly = true) }
-		assertTrue(err.message!!.contains("out of date with template"), err.message)
+		expectRenderFailure(parent, mod, "out of date with template", checkOnly = true)
 		assertTrue(template.readText().contains("Intentional template update."), "check mode must never revert template edits")
 
 		/// Normal render-docs updates README cleanly, then --check passes!
@@ -200,7 +196,7 @@ class RenderDocsDriftTest {
 		modDir.writeStandardGitIgnore()
 		File(modDir, "docs/templates").mkdirs()
 		File(modDir, "docs/templates/README.md").writeText("# Alpha [version]\n\nHello alpha.\n")
-		val modGit = modDir.gitInitAndCommit("init alpha", branch = "main")
+		val modGit = modDir.gitInitAndCommit("init alpha")
 
 		/// 1. publish fails before docs are rendered!
 		val publishMissing = reactor.gradleRunner(":alpha:publish").buildAndFail()
@@ -214,8 +210,7 @@ class RenderDocsDriftTest {
 
 		/// 3. Render docs, commit, and both publish & publicExport succeed!
 		reactor.gradleRunner(":alpha:render-docs").build()
-		modGit.run("add", ".")
-		modGit.run("commit", "-m", "render docs")
+		modGit.commitAll("render docs")
 
 		val publishOk = reactor.gradleRunner(":alpha:publish").build()
 		assertTrue(publishOk.output.contains(":alpha:render-docs"), publishOk.output)
@@ -241,9 +236,7 @@ class RenderDocsDriftTest {
 		assertTrue(exportOptOutDir.isDirectory)
 
 		/// 6. Invalid boolean for reactor.export.check-docs fails loudly instead of defaulting silently.
-		val badBool = GradleRunner.create().withProjectDir(reactor)
-			.withArguments("publicExport", "--module=alpha", "--output=${File(root, "exported-bad").absolutePath}", "-Preactor.export.check-docs=yes", "--stacktrace")
-			.withPluginClasspath().buildAndFail()
+		val badBool = reactor.gradleRunner("publicExport", "--module=alpha", "--output=${File(root, "exported-bad").absolutePath}", "-Preactor.export.check-docs=yes").buildAndFail()
 		assertTrue(badBool.output.contains("Invalid boolean for 'reactor.export.check-docs'"), badBool.output)
 	}
 
@@ -252,8 +245,7 @@ class RenderDocsDriftTest {
 		val (parent, mod, template) = setupDocProject(initGit = true)
 		runRender(parent, mod)
 		val git = GitRepo(mod)
-		git.run("add", ".")
-		git.run("commit", "-m", "initial rendered docs")
+		git.commitAll("initial rendered docs")
 
 		/// Simulate state.properties drifting behind an earlier rendered commit while README.md is clean in git.
 		val stateFile = File(mod, "build/render-docs/state.properties")
@@ -280,16 +272,14 @@ class RenderDocsDriftTest {
 		val (parent, mod, template) = setupDocProject(initGit = true)
 		runRender(parent, mod)
 		val git = GitRepo(mod)
-		git.run("add", ".")
-		git.run("commit", "-m", "commit rendered docs")
+		git.commitAll("commit rendered docs")
 
 		/// Modify BOTH template and rendered README locally.
 		template.writeText(template.readText().replace("Original intro paragraph.", "New template intro."))
 		val readme = File(mod, "README.md")
 		readme.writeText(readme.readText().replace("Original closing note.", "Direct readme closing edit."))
 
-		val err = assertThrows(GradleException::class.java) { runRender(parent, mod) }
-		assertTrue(err.message!!.contains("Conflict detected"), err.message)
+		expectRenderFailure(parent, mod, "Conflict detected")
 		assertTrue(template.readText().contains("New template intro."), "conflict must never overwrite template edits")
 		assertFalse(template.readText().contains("Direct readme closing edit."), "conflict must not blindly merge rendered prose over edited template")
 	}

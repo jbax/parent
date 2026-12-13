@@ -27,7 +27,7 @@ class PublishTagGateTest : WireMockPublishingTest() {
 			${if (missingSecrets) "reactor.secrets.file=${projectDir.path}/missing.properties" else ""}
 			""".trimIndent()
 		)
-		if (view != null) File(projectDir, "gradle.view.properties").writeText(view)
+		view?.let { projectDir.writeFile("gradle.view.properties", it) }
 		return projectDir.gitInitAndCommit()
 	}
 

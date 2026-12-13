@@ -542,7 +542,7 @@ private fun Project.configureBundledLicenseAndTestJar() {
 /// When applied directly to a reactor submodule, marks `isOss = true` and applies full standard module conventions.
 class PublishingConventionsPlugin : Plugin<Project> {
 	override fun apply(project: Project) = with(project) {
-		if (!extensions.extraProperties.has("isOss")) extensions.extraProperties["isOss"] = true
+		markDefaultOss()
 		val standaloneTopLevel = project != rootProject &&
 			rootProject.plugins.hasPlugin("org.jbax.reactor-conventions") &&
 			!extraBoolean(ReactorConfig.EXTRA_STANDARD_CONVENTIONS_APPLIED) &&
@@ -608,7 +608,7 @@ private fun Project.autoPopulateBomConstraints() {
 /// Applies `java-platform`, `maven-publish`, `signing`, versioning, and reactor BOM publishing conventions.
 class BomConventionsPlugin : Plugin<Project> {
 	override fun apply(project: Project) = with(project) {
-		if (!extensions.extraProperties.has("isOss")) extensions.extraProperties["isOss"] = true
+		markDefaultOss()
 		listOf("java-platform", "maven-publish", "signing", "org.jbax.versioning-conventions").forEach(pluginManager::apply)
 		configureReactorPublishing(componentName = "javaPlatform")
 		gradle.projectsEvaluated { autoPopulateBomConstraints() }

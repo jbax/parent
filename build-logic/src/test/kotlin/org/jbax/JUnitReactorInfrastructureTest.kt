@@ -60,8 +60,6 @@ class JUnitReactorInfrastructureTest {
 		return root
 	}
 
-	private fun runGradle(projectDir: File, vararg args: String): GradleRunner = projectDir.gradleRunner(*args)
-
 	@Test
 	fun `junit reactor supports initializeModule, private tests, prepareRelease, and real viewList test-failure plus non-src update detection`() {
 		val viewsDir = tempDir.dir("views")
@@ -119,12 +117,7 @@ class JUnitReactorInfrastructureTest {
 		assertTrue(File(xmlDir, "TEST-org.example.demo.CalcPrivateTest.xml").isFile)
 
 		// 3. prepareRelease works end-to-end on a pure-JUnit module.
-		val git = GitRepo(demoDir)
-		git.run("init")
-		git.run("config", "user.email", "test@example.com")
-		git.run("config", "user.name", "Test")
-		git.run("add", ".")
-		git.run("commit", "-m", "initial")
+		val git = demoDir.gitInitAndCommit("initial")
 		val releaseRes = runGradle(root, ":demo:prepareRelease", "--minor").build()
 		releaseRes.assertSucceeded(":demo:prepareRelease")
 		assertEquals("v1.1.0", git.exactTagsAtHead("v*").singleOrNull())

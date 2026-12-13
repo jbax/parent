@@ -38,22 +38,16 @@ class VersionFormatTest {
 
 	@Test
 	fun `fails fast on unknown token, blank template, malformed braces, or bad date pattern`() {
-		val unknown = assertThrows(GradleException::class.java) {
-			VersionFormat.render("{tag}.{distnace}", mapOf("tag" to { "1.0.0" }), fixedNow)
-		}
-		assertTrue(unknown.message!!.contains("{distnace}"))
-
-		assertThrows(GradleException::class.java) {
-			VersionFormat.render("   ", emptyMap(), fixedNow)
-		}
-		assertThrows(GradleException::class.java) {
-			VersionFormat.render("{tag.{distance}", mapOf("tag" to { "1.0" }, "distance" to { "1" }), fixedNow)
-		}
-		assertThrows(GradleException::class.java) {
-			VersionFormat.render("{tag:yyyy}", mapOf("tag" to { "1.0" }), fixedNow)
-		}
-		assertThrows(GradleException::class.java) {
-			VersionFormat.render("{date:not-a-valid-pattern-ZZZQQQ}", emptyMap(), fixedNow)
+		val cases = listOf(
+			Triple("{tag}.{distnace}", mapOf<String, () -> String>("tag" to { "1.0.0" }), "{distnace}"),
+			Triple("   ", emptyMap(), ""),
+			Triple("{tag.{distance}", mapOf("tag" to { "1.0" }, "distance" to { "1" }), ""),
+			Triple("{tag:yyyy}", mapOf("tag" to { "1.0" }), ""),
+			Triple("{date:not-a-valid-pattern-ZZZQQQ}", emptyMap(), "")
+		)
+		cases.forEach { (template, values, expected) ->
+			val expectedArgs = if (expected.isEmpty()) emptyArray() else arrayOf(expected)
+			expectGradleFailure(*expectedArgs) { VersionFormat.render(template, values, fixedNow) }
 		}
 	}
 }

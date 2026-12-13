@@ -40,10 +40,8 @@ class StrictTestEnforcementTestKitTest {
 		"""
 	}
 
-	private fun runGradle(projectDir: File, vararg args: String): GradleRunner = projectDir.gradleRunner(*args)
-
 	private fun writeCatalog(root: File, content: String) {
-		root.writeFile("gradle/libs.versions.toml", content.trimIndent() + "\n")
+		root.writeLines("gradle/libs.versions.toml", content)
 	}
 
 	private fun writeConventionsBuild(dir: File, extra: String = "") {
@@ -60,10 +58,7 @@ class StrictTestEnforcementTestKitTest {
 	}
 
 	private fun writeTestFile(root: File, relPath: String, content: String): File =
-		File(root, "src/test/java/$relPath").apply {
-			parentFile.mkdirs()
-			writeText(content.trimIndent() + "\n")
-		}
+		root.writeLines("src/test/java/$relPath", content)
 
 	private fun clearTestSources(root: File) {
 		File(root, "src/test/java").deleteRecursively()

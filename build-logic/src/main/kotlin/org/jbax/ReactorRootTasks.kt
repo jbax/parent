@@ -367,7 +367,7 @@ abstract class PublicExportTask : DefaultTask() {
 		val source = reactorModules.files.firstOrNull { it.name == name } ?: fail("Module '$name' is not a reactor module")
 		val stripped = source.strippedBuildSource()
 		if (stripped == null || !IS_OSS_REGEX.containsMatchIn(stripped)) fail("Module '$name' is not marked isOss=true")
-		if (target.exists()) fail("Output already exists: ${target.absolutePath}")
+		target.requireAbsent("Output", target.absolutePath)
 
 		if (checkDocs.isTrue) {
 			val prefix = "publicExport (${ReactorConfig.KEY_EXPORT_CHECK_DOCS}=true)"

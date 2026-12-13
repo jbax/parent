@@ -48,7 +48,7 @@ class ReactorProfilesTest {
 		assertEquals("false", qc.propertyOverrides["reactor.test.reports"])
 
 		File(root, "gradle/profiles.properties").writeText("quickcheck.timout=15s\n")
-		assertThrows(Exception::class.java) { loadReactorProfiles(root, emptyMap(), emptyMap()) }
+		assertThrows(Exception::class.java) { loadReactorProfiles(root) }
 	}
 
 	private fun createSampleReactor(name: String, includeSlowTest: Boolean = false): File {
@@ -156,8 +156,6 @@ class ReactorProfilesTest {
 		}
 		return root
 	}
-
-	private fun runGradle(projectDir: File, vararg args: String): GradleRunner = projectDir.gradleRunner(*args)
 
 	@Test
 	fun `jacoco is disabled by default and enabled only when explicitly requested`() {
@@ -547,7 +545,7 @@ class ReactorProfilesTest {
 
 		// Invalid boolean in <name>.lock fails strictly.
 		File(root, "gradle/profiles.properties").writeText("quickcheck.run=compile\nquickcheck.lock=yes\n")
-		assertThrows(GradleException::class.java) { loadReactorProfiles(root, emptyMap(), emptyMap()) }
+		assertThrows(GradleException::class.java) { loadReactorProfiles(root) }
 	}
 
 	@Test
@@ -655,7 +653,7 @@ class ReactorProfilesTest {
 		)
 		val appDir = parent.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"java\") }\n")
-		appDir.gitInitAndCommit("init app", branch = "main")
+		appDir.gitInitAndCommit("init app")
 		val viewsDir = tempDir.dir("views")
 
 		fun newCreateView(name: String): CreateViewTask {
