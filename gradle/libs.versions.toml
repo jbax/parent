@@ -7,28 +7,24 @@
 #   - [bundles]   -> libs.bundles.<alias>        (groups of libraries added in one line)
 #   - [plugins]   -> alias(libs.plugins.<alias>) (Gradle plugins applied in `plugins { ... }`)
 #
-# Active entries below are the exact toolchain, plugin, and test dependencies required by
-# `build-logic` and the reactor conventions. Commented entries show how to declare your own
-# libraries, BOM-managed dependencies, and multi-library bundles.
+# `build-logic` manages its own plugin and test dependencies in `build-logic/gradle/libs.versions.toml`.
+# Active entries below cover only the build JDK and the default test frameworks wired by
+# `org.jbax.java-conventions`. Commented entries show how to declare your own libraries,
+# BOM-managed dependencies, bundles, and module plugins.
 
 [versions]
-# Build JDK version used by `build-logic`, `java-conventions`, and GitHub release workflows.
+# Build JDK version used by `java-conventions` and GitHub release workflows.
 java = "27"
 
-# Static analysis, coverage, and packaging tool/plugin versions used by `build-logic`.
-jacoco = "0.8.16"
-# Gradle 9.x documents PMD through 7.24.0; CPD uses this PMD tool version.
-pmd = "7.24.0"
-cpd = "4.0.22"
-spotbugs = "6.4.8"
-shadow = "9.3.1"
-foojay = "1.0.0"
-
-# Test frameworks used by `java-conventions` (testng or junit) and `build-logic` tests.
+# Test frameworks wired by `java-conventions` when `reactor.test.framework` is `testng` or `junit`.
 testng = "7.10.2"
 junit5 = "5.10.2"
 junit-platform = "1.10.2"
-wiremock = "3.13.2"
+
+# Optional overrides for static analysis / coverage tools (built-in defaults apply when omitted):
+# jacoco = "0.8.16"
+# pmd = "7.24.0"
+# spotbugs = "6.4.8"
 
 # --- Example application library versions (uncomment and adapt for your modules) ---
 # commons-io = "2.16.1"
@@ -40,14 +36,10 @@ wiremock = "3.13.2"
 
 
 [libraries]
-# Gradle plugins live in [plugins] only: `build-logic/build.gradle.kts` turns each alias into its marker
-# coordinate with `pluginArtifact`, so no `*-gradle-plugin` library entries are needed here.
-
-# Test frameworks wired by `org.jbax.java-conventions` and `build-logic` integration tests.
+# Test frameworks wired by `org.jbax.java-conventions`.
 testng = { group = "org.testng", name = "testng", version.ref = "testng" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
-wiremock-standalone = { group = "org.wiremock", name = "wiremock-standalone", version.ref = "wiremock" }
 
 # --- Example 1: Single libraries ---
 # Reference in a module's build.gradle.kts as `implementation(libs.commons.io)`.
@@ -100,11 +92,6 @@ wiremock-standalone = { group = "org.wiremock", name = "wiremock-standalone", ve
 
 
 [plugins]
-# Plugins for `plugins { alias(libs.plugins.<alias>) }` and the build-logic classpath (`pluginArtifact`).
-foojay = { id = "org.gradle.toolchains.foojay-resolver-convention", version.ref = "foojay" }
-shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
-spotbugs = { id = "com.github.spotbugs", version.ref = "spotbugs" }
-cpd = { id = "org.danilopianini.cpd", version.ref = "cpd" }
-
-# Example plugin with an inline version (no [versions] entry required):
-# bnd = { id = "biz.aQute.bnd.builder", version = "7.1.0" }
+# Module-level plugins applied via `plugins { alias(libs.plugins.<alias>) }`.
+# Example:
+# kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version = "2.2.21" }
