@@ -1,17 +1,19 @@
 # Case study: migrating resilience4j onto parent
 
-This case study documents migrating a real-world 29-module open-source gradle build ([resilience4j/resilience4j](https://github.com/resilience4j/resilience4j)) onto `parent` with zero custom root build scripts, zero custom gradle extension scripts, and full maven/OSGi/JMH publishing parity.
+This case study documents migrating a real-world 29-module open-source gradle build ([resilience4j/resilience4j](https://github.com/resilience4j/resilience4j)) onto `parent` with zero custom root build scripts, zero custom gradle extension scripts, and full maven, OSGi, and JMH publishing parity.
 
 Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 
-- **Upstream repository:** [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) (`87b88b1bcc26f3b89b9804fdf838c0eb42c2158d`)
-- **Forked case-study repository:** [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) (`case-study-resilience4j` branch)
-- **Parent reactor repository:** [jbax/parent](https://github.com/jbax/parent) (`case-study-resilience4j` branch)
-- **Host toolchains:** JDK 27 (`JAVA_HOME`), JDK 25, JDK 24 locally installed; JDK 21 auto-provisioned by `parent` via Foojay for test execution and Groovy/Kotlin compilation.
+| Reference | Location |
+|---|---|
+| Upstream baseline | [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) at commit [87b88b1b](https://github.com/resilience4j/resilience4j/commit/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d) |
+| Migrated fork | [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) on [case-study-resilience4j](https://github.com/jbax/case-study-resilience4j/tree/case-study-resilience4j) at commit [92f49437](https://github.com/jbax/case-study-resilience4j/commit/92f494378fd6b322c1755bcd2a30f6fc3a02e8ad) ([compare diff](https://github.com/jbax/case-study-resilience4j/compare/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d...92f494378fd6b322c1755bcd2a30f6fc3a02e8ad)) |
+| Parent reactor | [jbax/parent](https://github.com/jbax/parent) on [case-study-resilience4j](https://github.com/jbax/parent/tree/case-study-resilience4j) |
+| Host toolchains | JDK 27 (`JAVA_HOME`), JDK 25, and JDK 24 locally installed; JDK 21 auto-provisioned by `parent` via Foojay for test execution and Groovy/Kotlin compilation |
 
 ## Reproduce this case study
 
-Clone [jbax/parent](https://github.com/jbax/parent) and [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) as sibling directories on the `case-study-resilience4j` branch:
+Clone [jbax/parent](https://github.com/jbax/parent/tree/case-study-resilience4j) and [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j/tree/case-study-resilience4j) as sibling directories on the `case-study-resilience4j` branch:
 
 ```bash
 mkdir resilience4j-case-study && cd resilience4j-case-study
@@ -53,9 +55,11 @@ cd parent
 ./gradlew viewDestroy --view=cb-clone
 ```
 
-To compare against the upstream Groovy build, switch `case-study-resilience4j` to `master` (`87b88b1b`) and run `./gradlew` inside `case-study-resilience4j/` on JDK 21 or JDK 24.
+To compare against the upstream Groovy build, switch `case-study-resilience4j` to [master](https://github.com/jbax/case-study-resilience4j/tree/master) ([87b88b1b](https://github.com/jbax/case-study-resilience4j/commit/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d)) and run `./gradlew` inside `case-study-resilience4j/` on JDK 21 or JDK 24, or review the [compare diff](https://github.com/jbax/case-study-resilience4j/compare/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d...92f494378fd6b322c1755bcd2a30f6fc3a02e8ad) against [92f49437](https://github.com/jbax/case-study-resilience4j/commit/92f494378fd6b322c1755bcd2a30f6fc3a02e8ad).
 
 ## Scorecard: upstream vs. `parent`
+
+### Build-script size and structure
 
 | Metric | Upstream (`resilience4j` Groovy) | Migrated (`parent`) | Delta |
 |---|---:|---:|---|
@@ -65,7 +69,7 @@ To compare against the upstream Groovy build, switch `case-study-resilience4j` t
 | Total build-script LOC across repository | 855 | 323 | -532 (-62.2%) |
 | Average LOC per module build file | 19.6 | 11.1 | -8.5 (-43.4%) |
 | BOM module (`resilience4j-bom`) | 80 LOC (24 manual constraints) | 1 LOC (auto-populates all 27 published OSS modules) | -79 (-98.8%) |
-| Core module (`resilience4j-core`) | 28 LOC (manual `java-test-fixtures` + heap `jvmArgs`) | 7 LOC (`testMaxHeap("2g")`, auto `java-test-fixtures`, zero POM leaks) | -21 (-75.0%) |
+| Core module (`resilience4j-core`) | 28 LOC (manual `java-test-fixtures` + heap `jvmArgs`) | 7 LOC (`testMaxHeap("2g")`, auto `java-test-fixtures`, zero pom leaks) | -21 (-75.0%) |
 | Kotlin module (`resilience4j-kotlin`) | 40 LOC | 14 LOC (auto Kotlin toolchain + `optionalModules(...)`) | -26 (-65.0%) |
 | Micronaut module (`resilience4j-micronaut`) | 75 LOC (manual `groovy` + repeated platforms) | 39 LOC (auto `groovy` + `bomPlatform(...)` + `*Modules(...)`) | -36 (-48.0%) |
 | Spring 6 module (`resilience4j-spring6`) | 38 LOC | 15 LOC (`apiModules` + `optionalModules` + variadic `optionalImplementation`) | -23 (-60.5%) |
@@ -73,20 +77,30 @@ To compare against the upstream Groovy build, switch `case-study-resilience4j` t
 | Spring Boot 4 module (`resilience4j-spring-boot4`) | 63 LOC | 39 LOC (auto `processResources` ordering + `*Modules(...)`) | -24 (-38.1%) |
 | Smallest modules (`resilience4j-bom`, `resilience4j-circularbuffer`) | 80 / 4 LOC | 1 / 1 LOC | -98.8% / -75.0% |
 | Imperative constructs (`allprojects`, `subprojects`, `configure(`, `afterEvaluate`, `withXml`, `ext.*`) | 37 | 0 | -37 (-100%) |
+
+### Capabilities, toolchains, and publishing parity
+
+| Metric | Upstream (`resilience4j` Groovy) | Migrated (`parent`) | Delta |
+|---|---|---|---|
 | Dependency catalog ownership | `gradle/libs.versions.toml` (7 plugins) | `case-study-resilience4j/gradle/libs.versions.toml` (1 plugin: `kotlin-jvm`; 6 legacy root plugins pruned) | Preserved in place |
 | JMH benchmarks (`src/jmh`) | Third-party `me.champeau.jmh` plugin | Zero-config `src/jmh` source set + JMH 1.37 annotation processing (`5/5` modules, `29` benchmarks compiled via `compileJmhJava`) | Full JMH parity (zero third-party plugin) |
-| Published Maven artifacts (`publishToMavenLocal`) | 28 (27 JAR + sources + javadoc + OSGi + 1 BOM; `resilience4j-test` skipped) | 28 unsuffixed artifacts (27 reproducible OSGi JAR + sources + javadoc + `LICENSE.txt`/`COPYRIGHT.txt` + 6 POM `<developer>` entries + 1 auto-populated 27-module BOM; `resilience4j-test` skipped; 0 leaked test-fixture POM deps) | Full publishing parity |
-| Default host JDK 27 compatibility | Fails (Gradle 9.4.1 crashes with `Unsupported class file major version 71`) | Passes (Gradle 9.9.3 on JDK 27, `--release 21`, Foojay JDK 21 test/Groovy/Kotlin toolchains) | Fixed |
-| Warm full-reactor config time (`test --dry-run`) | 2.91s wall (`2s` Gradle, JDK 24) | 0.79s wall (`727ms` Gradle, JDK 27) | 3.7x faster |
-| Warm 2-target config time (`circuitbreaker`, `retry` `--dry-run`) | 0.96s wall (`530ms` Gradle, 29 modules configured) | 0.45s wall (`388ms` auto-view) / 0.47s wall (`387ms` `cb-retry` view, 4 modules) | 2.1x faster |
-| Warm 2-target clean test (`circuitbreaker` + `retry`, 386 tests) | 18s (JDK 24, sequential) | 9.95s wall / `9s` Gradle (`cb-retry` partial view, 4/29 modules) | 1.8x faster |
+| Published maven artifacts (`publishToMavenLocal`) | 28 (27 jars + sources + javadoc + OSGi + 1 BOM; `resilience4j-test` skipped) | 28 unsuffixed artifacts (27 reproducible OSGi jars + sources + javadoc + `LICENSE.txt`/`COPYRIGHT.txt` + 6 pom `<developer>` entries + 1 auto-populated 27-module BOM; `resilience4j-test` skipped; 0 leaked test-fixture pom deps) | Full publishing parity |
+| Default host JDK 27 compatibility | Fails (gradle 9.4.1 crashes with `Unsupported class file major version 71`) | Passes (gradle 9.9.3 on JDK 27, `--release 21`, Foojay JDK 21 test/Groovy/Kotlin toolchains) | Fixed |
+
+### Configuration speed and test execution
+
+| Metric | Upstream (`resilience4j` Groovy) | Migrated (`parent`) | Delta |
+|---|---:|---:|---|
+| Warm full-reactor config time (`test --dry-run`) | 2.91s wall (`2s` gradle, JDK 24) | 0.79s wall (`727ms` gradle, JDK 27) | 3.7x faster |
+| Warm 2-target config time (`circuitbreaker`, `retry` `--dry-run`) | 0.96s wall (`530ms` gradle, 29 modules configured) | 0.45s wall (`388ms` auto-view) / 0.47s wall (`387ms` `cb-retry` view, 4 modules) | 2.1x faster |
+| Warm 2-target clean test (`circuitbreaker` + `retry`, 386 tests) | 18s (JDK 24, sequential) | 9.95s wall / `9s` gradle (`cb-retry` partial view, 4/29 modules) | 1.8x faster |
 | Full reactor clean test execution | 4m 46s (JDK 24, 28/29 modules pass; `resilience4j-micronaut` fails `compileTestGroovy`) | 48s (warm cache) / 1m 13s (full tests + `compileJmhJava` + `analyzeCoupling` + `publishToMavenLocal`, 29/29 modules pass) | 3.9x-5.9x faster |
 | Modules passing tests | 28 / 29 | 29 / 29 | +1 (`resilience4j-micronaut` fixed) |
 | Total tests executed / failed / skipped | 2,537 / 0 / 21 | 2,611 / 0 / 21 | +74 passing tests (zero deleted or weakened) |
 
 ### Per-module test verification
 
-| Module | Plugin | Upstream Tests (JDK 24) | Migrated Tests (`parent`) | Failures | Skipped |
+| Module | Plugin | Upstream tests (JDK 24) | Migrated tests (`parent`) | Failures | Skipped |
 |---|---|---:|---:|---:|---:|
 | `resilience4j-all` | `publishing-conventions` | 43 | 43 | 0 | 0 |
 | `resilience4j-annotations` | `publishing-conventions` | 0 | 0 | 0 | 0 |
@@ -117,9 +131,11 @@ To compare against the upstream Groovy build, switch `case-study-resilience4j` t
 | `resilience4j-test` | `internal-conventions` (unpublished) | 0 | 0 | 0 | 0 |
 | `resilience4j-timelimiter` | `publishing-conventions` | 56 | 56 | 0 | 0 |
 | `resilience4j-vavr` | `publishing-conventions` | 87 | 87 | 0 | 0 |
-| **TOTAL** | **27 pub + 1 BOM + 1 internal** | **2,537** | **2,611** | **0** | **21** |
+| **Total** | **27 pub + 1 BOM + 1 internal** | **2,537** | **2,611** | **0** | **21** |
 
 ## Side-by-side before vs. after snippets
+
+All declarative keys and `*Modules(...)` helpers shown below are documented in @@SECTION_LINK(configuration-and-audits.md, Configuration, module DSL, and workspace audits).
 
 ### Root build logic
 
@@ -150,7 +166,7 @@ configure(project.coreProjects) {
 }
 ```
 
-After (0 LOC in `case-study-resilience4j` root, 0 custom extension scripts in `parent`; purely declarative `parent/gradle/reactor.properties` on the `case-study-resilience4j` branch):
+After (0 LOC in `case-study-resilience4j` root, 0 custom extension scripts in `parent`; declarative @@LINK(gradle/reactor.properties) on the [case-study-resilience4j](https://github.com/jbax/parent/tree/case-study-resilience4j) branch):
 
 ```properties
 # parent/gradle/reactor.properties (key settings)
@@ -181,7 +197,7 @@ reactor.jmh.enabled=true
 
 ### Core module: `resilience4j-core`
 
-Before (`resilience4j-core/build.gradle`, 28 LOC) -> after (`resilience4j-core/build.gradle.kts`, 7 LOC -- auto `java-test-fixtures`, auto `src/jmh`, zero pom leaks, `testMaxHeap("2g")`):
+Before (`resilience4j-core/build.gradle`, 28 LOC) -> after (`resilience4j-core/build.gradle.kts`, 7 LOC: auto `java-test-fixtures`, auto `src/jmh`, zero pom leaks, `testMaxHeap("2g")`):
 
 ```kotlin
 plugins { id("org.jbax.publishing-conventions") }
@@ -280,7 +296,7 @@ Verified across all 5 JMH modules (29 benchmark entries generated in `build/clas
 ./gradlew analyzeCoupling --console=plain
 ```
 
-Parses `api`, `implementation`, `optionalApi`, `optionalImplementation`, `compileOnly`, `compileOnlyApi`, and all `*Modules(...)` sibling helpers via shared resolution, skips comment/javadoc tokens, and detects non-JPMS same-package references and `import static <OwnerFqn>.*;` wildcard imports across all 28 source modules.
+`analyzeCoupling` parses `api`, `implementation`, `optionalApi`, `optionalImplementation`, `compileOnly`, `compileOnlyApi`, and all `*Modules(...)` sibling helpers via shared resolution. It skips comment and javadoc tokens, and detects non-JPMS same-package references and `import static <OwnerFqn>.*;` wildcard imports across all 28 source modules.
 
 ### Focused partial view (`createView`) and monorepo worktree clone (`viewClone`)
 
@@ -292,16 +308,16 @@ Parses `api`, `implementation`, `optionalApi`, `optionalImplementation`, `compil
 ```
 
 - Single monorepo Git worktree provisioned at `cb-clone/modules` (`"kind": "monorepo"`), tracing `*Modules(...)` dependencies to configure only 4 of 29 modules (`resilience4j-circuitbreaker`, `resilience4j-core`, `resilience4j-retry`, `resilience4j-test`)
-- `viewDestroy` removes the worktree directory and temporary branch cleanly
+- `viewDestroy` removes the worktree directory and temporary branch cleanly; see @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones)
 
 ## Repository and branch layout
 
-| Repository | Branch | Purpose |
-|---|---|---|
-| [jbax/parent](https://github.com/jbax/parent) | `main` | General-purpose reactor baseline (no project-specific config) |
-| [jbax/parent](https://github.com/jbax/parent) | `case-study-resilience4j` | Identical to `main` except `gradle/reactor.properties` pointing to `../case-study-resilience4j` and removed root `gradle/libs.versions.toml` |
-| [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) | `master` | Unmodified upstream Resilience4j baseline (`87b88b1b`) |
-| [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) | `case-study-resilience4j` | Migrated 29-module declarative build (`build.gradle.kts` + preserved `gradle/libs.versions.toml`) |
+| Repository | Branch | Commit / view | Purpose |
+|---|---|---|---|
+| [jbax/parent](https://github.com/jbax/parent) | [main](https://github.com/jbax/parent/tree/main) | Branch HEAD | General-purpose reactor baseline (no project-specific config) |
+| [jbax/parent](https://github.com/jbax/parent) | [case-study-resilience4j](https://github.com/jbax/parent/tree/case-study-resilience4j) | Branch HEAD | Identical to `main` except `gradle/reactor.properties` pointing to `../case-study-resilience4j` and removed root `gradle/libs.versions.toml` |
+| [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) | [master](https://github.com/jbax/case-study-resilience4j/tree/master) | [87b88b1b](https://github.com/jbax/case-study-resilience4j/commit/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d) ([upstream](https://github.com/resilience4j/resilience4j/commit/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d)) | Unmodified upstream Resilience4j baseline |
+| [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) | [case-study-resilience4j](https://github.com/jbax/case-study-resilience4j/tree/case-study-resilience4j) | [92f49437](https://github.com/jbax/case-study-resilience4j/commit/92f494378fd6b322c1755bcd2a30f6fc3a02e8ad) ([compare diff](https://github.com/jbax/case-study-resilience4j/compare/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d...92f494378fd6b322c1755bcd2a30f6fc3a02e8ad)) | Migrated 29-module declarative build (`build.gradle.kts` + preserved `gradle/libs.versions.toml`) |
 
 Next up: @@SECTION_LINK(migration.md, Migrating existing gradle, maven, and monorepo projects).
 
