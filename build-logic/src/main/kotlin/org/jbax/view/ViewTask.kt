@@ -270,7 +270,7 @@ abstract class ViewRenameTask : TargetViewTask() {
 				val branchGit = if (p.isCloneAdded()) GitRepo(p.worktreeUnder(old)) else p.repoGit()
 				if (branchGit.branchExists(newBranch)) fail("Branch $newBranch already exists in ${branchGit.dir}")
 			}
-			target.modulesDir.ensureDir()
+			if (!manifest.isMonorepo()) target.modulesDir.ensureDir() else target.ensureDir()
 			if (manifest.participants.any { it.kind == ViewParticipant.KIND_PRIVATE_TESTS }) target.testsDir.ensureDir()
 			val moved = mutableListOf<Triple<ViewParticipant, File, File>>()
 			try {
@@ -282,15 +282,19 @@ abstract class ViewRenameTask : TargetViewTask() {
 					GitRepo(newWorktree).renameCurrentBranch(newBranch)
 				}
 				copyParentScaffoldLink(old, target, taskConfig.buildDir)
+				val targetModulesDir = manifest.modulesDir?.let { oldMods ->
+					val rel = oldMods.canonicalFile.invariantRelativePath(old.canonicalFile)
+					if (rel != oldMods.canonicalFile.unixPath) target / rel else target.modulesDir
+				} ?: target.modulesDir
 				Files.list(old.toPath()).use { stream ->
-					stream.filter { it.fileName.toString() !in setOf(ReactorConfig.DIR_MODULES, ReactorConfig.DIR_TESTS) }.forEach { path ->
+					stream.filter { it.fileName.toString() !in setOf(ReactorConfig.DIR_MODULES, ReactorConfig.DIR_TESTS, "repo") }.forEach { path ->
 						val dest = target / old.toPath().relativize(path).toString()
 						if (Files.isDirectory(path)) copyTree(path.toFile(), dest) else path.toFile().copyFileTo(dest)
 					}
 				}
 				target.viewPropsFile.ifFile()?.let { props ->
 					PropertiesFile.read(props)
-						.set(ReactorConfig.KEY_MODULES_DIR, target.modulesDir.unixPath)
+						.set(ReactorConfig.KEY_MODULES_DIR, targetModulesDir.unixPath)
 						.set(ReactorConfig.KEY_VIEW_BRANCH, newBranch)
 						.set(ReactorConfig.KEY_VERSION_QUALIFIER, "${manifest.timestamp}-$slug")
 						.set(ReactorConfig.KEY_NAME, "$slug-view")
@@ -299,7 +303,7 @@ abstract class ViewRenameTask : TargetViewTask() {
 				manifest.save(target) {
 					set(FIELD_VIEW, slug)
 					set(FIELD_BRANCH, newBranch)
-					set(FIELD_MODULES_DIR, target.modulesDir.path)
+					set(FIELD_MODULES_DIR, targetModulesDir.path)
 					set(FIELD_PARTICIPANTS, manifest.participants.map { p -> JsonDocument.of(p.raw).set(FIELD_WORKTREE, p.worktreeUnder(target).path).set(FIELD_BRANCH, newBranch) })
 				}
 				manifest.participants.forEach { p ->

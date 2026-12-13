@@ -135,9 +135,12 @@ abstract class ViewListTask : ViewTask() {
 					}
 				}
 
-				val (testFailures, testLastMod) = scanTestResults(participantDir)
-				failedTests += testFailures
-				latestMillis = maxOf(latestMillis, testLastMod, scanWorkspaceLastModified(participantDir))
+				val scanDirs = if (p.isMonorepo) manifest.modules.map { (manifest.modulesDir ?: participantDir) / it }.filter { it.isDirectory } else listOf(participantDir)
+				scanDirs.forEach { scanDir ->
+					val (testFailures, testLastMod) = scanTestResults(scanDir)
+					failedTests += testFailures
+					latestMillis = maxOf(latestMillis, testLastMod, scanWorkspaceLastModified(scanDir))
+				}
 			}
 
 			if (failedTests > 0) states += "failing-tests($failedTests)"

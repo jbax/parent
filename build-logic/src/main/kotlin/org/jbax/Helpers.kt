@@ -95,10 +95,19 @@ fun formatReactorDuration(duration: Duration): String {
 }
 
 /// Reactor configuration loaded from reactor property layers, overridable with -D / -P.
-class ReactorConfig(private val values: Map<String, String>) {
+class ReactorConfig(
+	private val values: Map<String, String>,
+	private val fileValues: Map<String, String> = values,
+	private val baseValues: Map<String, String> = fileValues
+) {
 	fun value(key: String, default: String = ""): String = values[key] ?: default
 
 	fun rawValue(key: String): String? = values[key]
+
+	fun fileValue(key: String): String? = fileValues[key].trimmedOrNull()
+
+	/// Reactor name before any `gradle.view.properties` `<slug>-view` override.
+	val baseReactorName: String? get() = baseValues[KEY_NAME].trimmedOrNull() ?: this[KEY_NAME]
 
 	operator fun get(key: String): String? = values[key].trimmedOrNull()
 
@@ -158,8 +167,21 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_VIEW_AUTO = "reactor.view.auto"
 		const val KEY_IGNORED_DIRS = "reactor.ignored.dirs"
 		const val KEY_NESTED_BUILDS = "reactor.nested.builds"
+		const val KEY_CATALOG_FILE = "reactor.catalog.file"
 		const val KEY_TARGET_JDK = "reactor.target.jdk"
+		const val KEY_BASELINE_JDK = "reactor.baseline.jdk"
 		const val KEY_JAVA_COMPILER_ARGS = "reactor.java.compiler.args"
+		const val KEY_JAVA_AUTOMATIC_MODULE_NAME = "reactor.java.automatic-module-name"
+		const val KEY_JAVADOC_STRICT = "reactor.javadoc.strict"
+		const val KEY_OSGI_ENABLED = "reactor.osgi.enabled"
+		const val KEY_OSGI_EXPORT = "reactor.osgi.export"
+		const val KEY_OSGI_IMPORT = "reactor.osgi.import"
+		const val KEY_OSGI_DESCRIPTION = "reactor.osgi.description"
+		const val KEY_DEPS_API = "reactor.dependencies.api"
+		const val KEY_DEPS_IMPLEMENTATION = "reactor.dependencies.implementation"
+		const val KEY_DEPS_COMPILE_ONLY = "reactor.dependencies.compile-only"
+		const val KEY_DEPS_TEST_IMPLEMENTATION = "reactor.dependencies.test-implementation"
+		const val KEY_DEPS_TEST_RUNTIME_ONLY = "reactor.dependencies.test-runtime-only"
 		const val KEY_VERSION_QUALIFIER = "reactor.version.qualifier"
 		const val KEY_VERSION_TAG_BASED = "reactor.version.tag-based"
 		const val KEY_VERSION_INITIAL = "reactor.version.initial"
@@ -177,12 +199,14 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_SCM_URL = "reactor.scm.url"
 		const val KEY_SCM_CONNECTION = "reactor.scm.connection"
 		const val KEY_SCM_DEV_CONNECTION = "reactor.scm.developer.connection"
+		const val KEY_SCM_MONOREPO = "reactor.scm.monorepo"
 		const val KEY_VENDOR_URL = "reactor.vendor.url"
 		const val KEY_VENDOR_NAME = "reactor.vendor.name"
 		const val KEY_LICENSE_NAME = "reactor.license.name"
 		const val KEY_LICENSE_URL = "reactor.license.url"
 		const val KEY_DEVELOPER_ID = "reactor.developer.id"
 		const val KEY_DEVELOPER_NAME = "reactor.developer.name"
+		const val KEY_DEVELOPERS = "reactor.developers"
 		const val KEY_DESCRIPTION_PREFIX = "reactor.description.prefix"
 		const val KEY_MANIFEST_DIR = "reactor.publish.manifest.dir"
 		const val KEY_PUBLISH_TASKS = "reactor.publish.tasks"
@@ -191,6 +215,10 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_PUBLISH_ALLOW_PRERELEASE = "reactor.publish.allow-prerelease"
 		const val KEY_PUBLISH_RECORD_MANIFEST = "reactor.publish.record-manifest"
 		const val KEY_PUBLISH_SIGN = "reactor.publish.sign"
+		const val KEY_PUBLISH_TEST_FIXTURES = "reactor.publish.test-fixtures"
+		const val KEY_PUBLISH_INTERNAL_LOCAL = "reactor.publish.internal-local"
+		const val KEY_PUBLISH_POM_OPTIONAL = "reactor.publish.pom-optional"
+		const val KEY_BOM_AUTO_INCLUDE = "reactor.bom.auto-include"
 		const val KEY_EXPORT_CHECK_DOCS = "reactor.export.check-docs"
 		const val KEY_TEST_FRAMEWORK = "reactor.test.framework"
 		const val KEY_TEST_SUITE = "reactor.test.suite"
@@ -205,6 +233,10 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val KEY_TEST_STRICT = "reactor.test.strict"
 		const val KEY_TEST_REQUIRE_EXECUTED = "reactor.test.require-executed"
 		const val KEY_TEST_FORWARD_PROPERTIES = "reactor.test.forward-properties"
+		const val KEY_TEST_JVM_ARGS = "reactor.test.jvm-args"
+		const val KEY_TEST_MAX_HEAP = "reactor.test.max-heap"
+		const val KEY_JMH_ENABLED = "reactor.jmh.enabled"
+		const val KEY_JMH_EXTEND_TEST_CLASSPATH = "reactor.jmh.extend-test-classpath"
 		const val KEY_CPD_MIN_TOKENS = "reactor.cpd.min-tokens"
 		const val KEY_COUPLING_UI_PORT = "reactor.coupling.ui.port"
 		const val KEY_NOTIFY_TIMEOUT = "reactor.notify.timeout"
@@ -232,8 +264,19 @@ class ReactorConfig(private val values: Map<String, String>) {
 		const val DEFAULT_DOCS_LINK_MODE = "relative"
 		const val DEFAULT_DOCS_SCM_BRANCH = "main"
 		const val DEFAULT_MANIFEST_DIR = "manifests"
+		const val DEFAULT_JACOCO_VERSION = "0.8.16"
+		const val DEFAULT_PMD_VERSION = "7.24.0"
+		const val DEFAULT_SPOTBUGS_VERSION = "6.4.8"
+		const val DEFAULT_JMH_VERSION = "1.37"
+		const val DEFAULT_JAVA_VERSION = 27
 		const val CATALOG_LIBS = "libs"
 		const val CATALOG_RELEASE = "release"
+		const val CONFIG_OPTIONAL_IMPLEMENTATION = "reactorOptionalImplementation"
+		const val CONFIG_OPTIONAL_API = "reactorOptionalApi"
+		const val CONFIG_BOM_PLATFORM = "reactorBomPlatform"
+		const val EXTRA_BOM_EXCLUDES = "reactor.bom.excludes"
+		const val EXTRA_STANDARD_CONVENTIONS_APPLIED = "org.jbax.standardConventions.applied"
+		const val EXTRA_PUBLISHING_CONFIGURED = "org.jbax.reactorPublishing.configured"
 		const val TASK_RENDER_DOCS = "render-docs"
 		const val HEAD = "HEAD"
 		const val DIR_GIT = ".git"
@@ -595,13 +638,40 @@ fun Project.isExplicitStaticAnalysisRequested(keyword: String): Boolean {
 	return activeProfile.expandedRunTasks().any { it.contains(keyword, ignoreCase = true) }
 }
 
-/// Locates the `gradle/` directory containing `libs.versions.toml` for this build or its sibling reactor.
-fun Settings.resolveCatalogDirectory(): File {
+/// Resolves the `libs.versions.toml` file from explicit `reactor.catalog.file`, this build's `gradle/`, `<modulesDir>/gradle/`, or a sibling reactor.
+fun Settings.resolveLibsCatalogFile(): File {
+	getReactorSetting(ReactorConfig.KEY_CATALOG_FILE)?.let { explicit ->
+		val file = resolvePath(rootDir, explicit)
+		if (file.isFile) return file
+		fail("Configured ${ReactorConfig.KEY_CATALOG_FILE} does not exist: ${file.canonicalPath}")
+	}
 	val reactorBuildDirectory = reactorBuildDirectoryName()
-	val searchDirs = listOf(rootDir.gradleDir, rootDir / "../${ReactorConfig.DIR_GRADLE}", rootDir / "../$reactorBuildDirectory/${ReactorConfig.DIR_GRADLE}")
-	return searchDirs.firstOrNull { (it / "libs.versions.toml").isFile }
-		?: fail("org.jbax.shared-catalogs could not find libs.versions.toml. Searched: ${searchDirs.joinToString { it.canonicalPath }}. Set ${ReactorConfig.KEY_BUILD_DIR} to the reactor build directory name in gradle/reactor.properties or pass -P${ReactorConfig.KEY_BUILD_DIR}=<dir>.")
+	val modulesDir = getReactorSetting(ReactorConfig.KEY_MODULES_DIR)?.let { resolvePath(rootDir, it) }
+	val searchDirs = buildList {
+		add(rootDir.gradleDir)
+		if (modulesDir != null) add(modulesDir.gradleDir)
+		add(rootDir / "../${ReactorConfig.DIR_GRADLE}")
+		add(rootDir / "../$reactorBuildDirectory/${ReactorConfig.DIR_GRADLE}")
+	}.distinctBy { it.canonicalPath }
+	return searchDirs.map { it / "libs.versions.toml" }.firstOrNull { it.isFile }
+		?: fail("org.jbax.shared-catalogs could not find libs.versions.toml. Searched: ${searchDirs.joinToString { it.canonicalPath }}. Set ${ReactorConfig.KEY_CATALOG_FILE} or ${ReactorConfig.KEY_BUILD_DIR} in gradle/reactor.properties or pass -P${ReactorConfig.KEY_BUILD_DIR}=<dir>.")
 }
+
+/// Resolves `release.versions.toml` from this build's `gradle/`, `<modulesDir>/gradle/`, or a sibling reactor, or null when absent.
+fun Settings.resolveReleaseCatalogFile(): File? {
+	val reactorBuildDirectory = reactorBuildDirectoryName()
+	val modulesDir = getReactorSetting(ReactorConfig.KEY_MODULES_DIR)?.let { resolvePath(rootDir, it) }
+	val searchDirs = buildList {
+		add(rootDir.gradleDir)
+		if (modulesDir != null) add(modulesDir.gradleDir)
+		add(rootDir / "../${ReactorConfig.DIR_GRADLE}")
+		add(rootDir / "../$reactorBuildDirectory/${ReactorConfig.DIR_GRADLE}")
+	}.distinctBy { it.canonicalPath }
+	return searchDirs.map { it / "release.versions.toml" }.firstOrNull { it.isFile }
+}
+
+/// Locates the `gradle/` directory containing `libs.versions.toml` for this build or its sibling reactor.
+fun Settings.resolveCatalogDirectory(): File = resolveLibsCatalogFile().parentFile
 
 /// Discovers Git-backed private test directories for all modules in `plan`.
 internal fun discoverPrivateTestRepos(rootDir: File, config: ReactorConfig, moduleDirs: Map<String, File>, logger: Logger): Map<String, File> = buildMap {
@@ -619,7 +689,7 @@ internal fun readPropertiesFile(file: File): Map<String, String> {
 	return Properties().apply { file.reader(Charsets.UTF_8).use { load(it) } }.entries.associate { (k, v) -> k.toString() to v.toString() }
 }
 
-private fun readReactorPropertyFiles(rootDir: File, buildDir: String? = null): MutableMap<String, String> {
+private fun readReactorPropertyLayers(rootDir: File, buildDir: String? = null): Pair<MutableMap<String, String>, Map<String, String>> {
 	val values = LinkedHashMap<String, String>()
 	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { base -> inheritedReactorPropertyFileNames.forEach { values.putAll(readPropertiesFile(base / it)) } }
 	reactorPropertyFileNames.take(3).forEach { values.putAll(readPropertiesFile(rootDir / it)) }
@@ -628,9 +698,13 @@ private fun readReactorPropertyFiles(rootDir: File, buildDir: String? = null): M
 	val extDirsLookup = LinkedHashMap(values).apply { putAll(gradleProps); putAll(viewProps) }
 	mergeExtensionSettings(extensionLocalSettingsFiles(rootDir, extDirsLookup, localReactorPropertyFileName), values, "reactor")
 	values.putAll(gradleProps)
+	val baseValues = LinkedHashMap(values)
 	values.putAll(viewProps)
-	return values
+	return values to baseValues
 }
+
+private fun readReactorPropertyFiles(rootDir: File, buildDir: String? = null): MutableMap<String, String> =
+	readReactorPropertyLayers(rootDir, buildDir).first
 
 /// `reactor.extensions.dir` entries resolved against the build root: declaration order, duplicates dropped, paths normalized so log and conflict messages are readable.
 internal fun extensionDirectories(rootDir: File, values: Map<String, String>): List<File> =
@@ -689,7 +763,7 @@ private fun loadReactorConfig(
 	projectProperties: Map<String, String>,
 	requestedTasks: List<String> = emptyList()
 ): ReactorConfig {
-	val values = readReactorPropertyFiles(rootDir, cliReactorValue(projectProperties, ReactorConfig.KEY_BUILD_DIR))
+	val (values, baseValues) = readReactorPropertyLayers(rootDir, cliReactorValue(projectProperties, ReactorConfig.KEY_BUILD_DIR))
 	val fileProfileName = values.trimmed(ReactorConfig.KEY_PROFILE).orEmpty()
 	val fileProfileLocked = values.optionalBoolean(ReactorConfig.KEY_PROFILE_LOCK)
 	if (fileProfileLocked && fileProfileName.isEmpty()) {
@@ -719,6 +793,7 @@ private fun loadReactorConfig(
 		}
 	}
 
+	val fileValues = LinkedHashMap(values)
 	val knownKeys = values.keys.toSet()
 	applyCliOverrides(values, knownKeys, projectProperties)
 
@@ -737,7 +812,7 @@ private fun loadReactorConfig(
 			applyCliOverrides(values, knownKeys, projectProperties, skipKeys)
 		}
 	}
-	return ReactorConfig(values)
+	return ReactorConfig(values, fileValues, baseValues)
 }
 
 private const val REACTOR_CACHE_KEY = "org.jbax.reactor.cache"
@@ -805,6 +880,18 @@ fun Project.cpdMinimumTokenCountOrNull(): Int? {
 	return parseBoundedInt(raw, "CPD minimum token count", min = 1)
 }
 
+fun Project.versionStrOrNull(catalogName: String, versionName: String): String? =
+	extensions.findByType(VersionCatalogsExtension::class.java)
+		?.find(catalogName)
+		?.orElse(null)
+		?.findVersion(versionName)
+		?.orElse(null)
+		?.requiredVersion
+		.trimmedOrNull()
+
+fun Project.versionStrOrDefault(catalogName: String, versionName: String, default: String): String =
+	versionStrOrNull(catalogName, versionName) ?: default
+
 fun Project.versionStr(catalogName: String, versionName: String): String =
 	getCatalog(catalogName).findVersion(versionName).orElseThrow { GradleException("Build Error: Version '$versionName' is missing from catalog '$catalogName'") }.requiredVersion
 
@@ -837,8 +924,85 @@ fun Project.privateTestSuite(): File? {
 	return privateTestDirectory()?.resolve(defaultSuite)?.ifFile()
 }
 
-/// Latest JDK supported by this build.
-fun Project.latestJdk(): Int = versionStr(ReactorConfig.CATALOG_LIBS, "java").toInt()
+/// Latest JDK supported by this build (at least the max of `libs.versions.java` / runtime JVM, configured `reactor.target.jdk`, and `reactor.baseline.jdk`).
+fun Project.latestJdk(): Int {
+	val config = getReactorConfig()
+	val runtimeOrCatalogJdk = versionStrOrNull(ReactorConfig.CATALOG_LIBS, "java")?.toIntOrNull()
+		?: JavaVersion.current().majorVersion.toIntOrNull()
+		?: ReactorConfig.DEFAULT_JAVA_VERSION
+	val configuredTarget = config.fileValue(ReactorConfig.KEY_TARGET_JDK)?.toIntOrNull() ?: 0
+	val configuredBaseline = config[ReactorConfig.KEY_BASELINE_JDK]?.toIntOrNull() ?: 0
+	return maxOf(runtimeOrCatalogJdk, configuredTarget, configuredBaseline)
+}
+
+private val NON_ALNUM_REGEX = Regex("[^A-Za-z0-9]")
+
+private val JAVA_MODULE_KEYWORDS = setOf(
+	"abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue",
+	"default", "do", "double", "else", "enum", "extends", "final", "finally", "float", "for", "goto", "if",
+	"implements", "import", "instanceof", "int", "interface", "long", "native", "new", "package", "private",
+	"protected", "public", "return", "short", "static", "strictfp", "super", "switch", "synchronized", "this",
+	"throw", "throws", "transient", "try", "void", "volatile", "while", "true", "false", "null", "_"
+)
+
+/// Validates `reactor.java.automatic-module-name` (`none` or `auto`, default `none`).
+internal fun ReactorConfig.automaticModuleNameMode(): String = when (val raw = this[ReactorConfig.KEY_JAVA_AUTOMATIC_MODULE_NAME]?.lowercase() ?: "none") {
+	"none", "auto" -> raw
+	else -> fail("Invalid ${ReactorConfig.KEY_JAVA_AUTOMATIC_MODULE_NAME} '$raw'; expected none or auto.")
+}
+
+private fun sanitizeJavaModuleSegment(segment: String): String {
+	val cleaned = NON_ALNUM_REGEX.replace(segment, "")
+	if (cleaned.isEmpty()) return ""
+	val nonDigitStart = if (cleaned[0].isDigit()) "_$cleaned" else cleaned
+	return if (nonDigitStart in JAVA_MODULE_KEYWORDS) "${nonDigitStart}_" else nonDigitStart
+}
+
+/// Computes valid Java module identifier `<reactor.base.package>.<sanitizedSuffix>` by stripping `<reactor.name>-`
+/// and sanitizing dot-separated segments (prefixing leading digits with `_` and suffixing Java keywords with `_`).
+internal fun deriveAutomaticModuleName(config: ReactorConfig, moduleName: String): String {
+	val reactorName = config.baseReactorName
+	val stripped = if (!reactorName.isNullOrBlank()) moduleName.removePrefix("$reactorName-") else moduleName
+	val baseSegments = config.basePackage.split('.').map(::sanitizeJavaModuleSegment).filter { it.isNotEmpty() }
+	val suffixSegments = stripped.split('.').map(::sanitizeJavaModuleSegment).filter { it.isNotEmpty() }
+	return (baseSegments + suffixSegments).joinToString(".")
+}
+
+/// Resolves and adds comma-separated catalog aliases (`alias`, `bundle:<name>`, `platform:<name>`) from `configKey` to `targetConfigs`.
+internal fun Project.applyConfiguredDependencies(configKey: String, vararg targetConfigs: String) {
+	val entries = getReactorConfig().csvList(configKey)
+	if (entries.isEmpty()) return
+	val catalog = getCatalog(ReactorConfig.CATALOG_LIBS)
+	entries.forEach { entry ->
+		when {
+			entry.startsWith("bundle:") -> {
+				val alias = entry.removePrefix("bundle:").trim()
+				val bundle = catalog.findBundle(alias).orElseThrow { GradleException("Build Error: Bundle '$alias' (from $configKey) is missing from libs.versions.toml") }
+				targetConfigs.forEach { dependencies.addProvider(it, bundle) }
+			}
+			entry.startsWith("platform:") -> {
+				val alias = entry.removePrefix("platform:").trim()
+				val lib = catalog.findLibrary(alias).orElseThrow { GradleException("Build Error: Library '$alias' (from $configKey) is missing from libs.versions.toml") }
+				val plat = dependencies.platform(lib)
+				targetConfigs.forEach { dependencies.addProvider(it, plat) }
+			}
+			else -> {
+				val lib = catalog.findLibrary(entry).orElseThrow { GradleException("Build Error: Library '$entry' (from $configKey) is missing from libs.versions.toml") }
+				targetConfigs.forEach { dependencies.addProvider(it, lib) }
+			}
+		}
+	}
+}
+
+private val OSS_DECLARATION_REGEX = Regex("""(?:org\.jbax\.publishing-conventions|isOss"?]?\s*=\s*true\b)""")
+
+/// True when `dir` is a flat published OSS library module (applies `publishing-conventions` or sets `isOss = true`, excluding BOM modules).
+internal fun isPublishedOssModuleDir(dir: File): Boolean {
+	if (dir.isNestedBuild()) return false
+	val source = dir.strippedBuildSource() ?: return false
+	if (source.contains("org.jbax.bom-conventions")) return false
+	return OSS_DECLARATION_REGEX.containsMatchIn(source)
+}
 
 /// Validates and parses a target JDK value against `latest`.
 internal fun parseTargetJdk(raw: String, latest: Int): Int {
@@ -848,6 +1012,17 @@ internal fun parseTargetJdk(raw: String, latest: Int): Int {
 	return parsed
 }
 
+/// Primary baseline JDK for published artifacts (`reactor.baseline.jdk`, defaulting to file-configured `reactor.target.jdk`, else `libs.versions.java` / `latestJdk`).
+fun Project.baselineJdk(): Int {
+	val latest = latestJdk()
+	val config = getReactorConfig()
+	val raw = config[ReactorConfig.KEY_BASELINE_JDK]
+		?: config.fileValue(ReactorConfig.KEY_TARGET_JDK)
+		?: versionStrOrNull(ReactorConfig.CATALOG_LIBS, "java")
+		?: latest.toString()
+	return parseTargetJdk(raw, latest)
+}
+
 /// Target bytecode/API level (overridable via `-PtargetJdk=<N>` or `reactor.target.jdk`).
 fun Project.targetJdk(): Int {
 	val latest = latestJdk()
@@ -855,7 +1030,7 @@ fun Project.targetJdk(): Int {
 	return parseTargetJdk(raw, latest)
 }
 
-fun Project.isBackportBuild(): Boolean = targetJdk() < latestJdk()
+fun Project.isBackportBuild(): Boolean = targetJdk() < baselineJdk()
 
 fun Project.artifactIdSuffix(): String = if (isBackportBuild()) "-jdk${targetJdk()}" else ""
 
@@ -893,17 +1068,25 @@ fun Project.reactorModulesRoot(): File = resolvePath(rootDir, getReactorConfig()
 fun Project.reactorIgnoredDirs(): Set<String> = getReactorConfig().ignoredDirs()
 
 /// Builds a deterministic [ReactorViewPlan] from discovered module directories.
-fun planReactorModules(moduleDirs: List<File>, view: String, targets: List<String>, mode: String, dependencyExtractor: (File) -> List<String> = { it.declaredProjectDependencies() }): ReactorViewPlan {
+fun planReactorModules(
+	moduleDirs: List<File>,
+	view: String,
+	targets: List<String>,
+	mode: String,
+	reactorName: String? = null,
+	dependencyExtractor: ((File) -> List<String>)? = null
+): ReactorViewPlan {
 	val sorted = moduleDirs.sortedBy { it.name }
 	val names = sorted.names().toSet()
 	val modules = sorted.map { PlanModule(name = it.name, repo = it, nestedBuild = it.isNestedBuild(), hasGit = GitRepo(it).isGitRepo()) }
-	val dependencies = sorted.associate { dir -> dir.name to dependencyExtractor(dir).filter { it in names }.toSet() }
+	val extractor = dependencyExtractor ?: { dir -> dir.declaredProjectDependencies(names, reactorName) }
+	val dependencies = sorted.associate { dir -> dir.name to extractor(dir).filter { it in names }.toSet() }
 	return ReactorViewPlanner.plan(view, targets, mode, modules, dependencies)
 }
 
 /// Returns missing `project(":...")` references formatted as `:from -> :missing`.
-fun missingProjectDependencies(modules: Iterable<File>, known: Set<String>): List<String> =
-	modules.flatMap { dir -> dir.declaredProjectDependencies().filter { it !in known }.map { ":${dir.name} -> :$it" } }
+fun missingProjectDependencies(modules: Iterable<File>, known: Set<String>, reactorName: String? = null): List<String> =
+	modules.flatMap { dir -> dir.declaredProjectDependencies(known, reactorName).filter { it !in known }.map { ":${dir.name} -> :$it" } }
 
 /// Health classification for a discovered reactor module's settings file.
 enum class ModuleSettingsHealth { NESTED, OK, MISSING_SETTINGS, MISSING_ROOT_NAME }
@@ -1036,20 +1219,94 @@ fun Settings.isReactorFlagSet(name: String): Boolean {
 }
 
 private val projectDependencyPattern = Regex("(?:project|testArtifacts)\\(\\s*(?:path\\s*=\\s*)?[\"'](:[A-Za-z0-9_.-]+)[\"']")
+private val moduleHelperCallPattern = Regex("""\b(apiModules|implementationModules|compileOnlyModules|optionalModules|optionalApiModules|testModules|testFixturesModules|jmhModules)\s*\(([^)]*)\)""")
+private val quotedStringPattern = Regex("""["']([^"']+)["']""")
 private val blockCommentPattern = Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)
 private val lineCommentPattern = Regex("//.*")
-private val testConfigPattern = Regex("(testImplementation|testRuntimeOnly|testCompile|testFixtures|testApi)\\s*\\(?")
+private val testConfigPattern = Regex("(testImplementation|testRuntimeOnly|testCompile|testFixtures|testApi|testModules|testFixturesModules|jmhModules)\\s*\\(?")
 
 internal fun File.strippedBuildSource(): String? = buildFile.ifFile()?.let { stripJavaComments(it.readUtf8()) }
 
-private fun extractProjectDeps(source: String): List<String> = projectDependencyPattern.findAll(source).map { it.groupValues[1].removePrefix(":") }.toList()
+/// Parses `*Modules(...)` calls from comment-stripped build script source into `(helperName, rawToken)` pairs.
+internal fun parseModuleHelperCalls(strippedSource: String): List<Pair<String, String>> =
+	moduleHelperCallPattern.findAll(strippedSource).flatMap { match ->
+		val helper = match.groupValues[1]
+		quotedStringPattern.findAll(match.groupValues[2]).map { helper to it.groupValues[1] }
+	}.toList()
 
-/// Project dependencies declared in this module's build.gradle.kts (comments ignored).
-fun File.declaredProjectDependencies(): List<String> = strippedBuildSource()?.let(::extractProjectDeps).orEmpty()
+/// Deterministically resolves sibling module token `raw` against `knownModules` using exact match first,
+/// then `<reactorName>-<raw>`, then `<callerPrefix>-<raw>` when `reactorName` is omitted.
+internal fun resolveSiblingModuleNameOrNull(
+	raw: String,
+	knownModules: Collection<String>,
+	reactorName: String? = null,
+	callerName: String? = null
+): String? {
+	val clean = raw.trim().removePrefix(":")
+	if (clean.isEmpty()) return null
+	if (clean in knownModules) return clean
+	val configuredPrefix = reactorName.trimmedOrNull()
+	if (configuredPrefix != null) {
+		val prefixed = "$configuredPrefix-$clean"
+		if (prefixed in knownModules) return prefixed
+	}
+	if (configuredPrefix == null && callerName != null && '-' in callerName) {
+		val inferredPrefix = callerName.substringBefore('-')
+		val prefixed = "$inferredPrefix-$clean"
+		if (prefixed in knownModules) return prefixed
+	}
+	return null
+}
 
-/// Production project dependencies only (excludes test configurations).
-fun File.declaredMainProjectDependencies(): List<String> =
-	strippedBuildSource()?.lineSequence()?.filterNot { testConfigPattern.containsMatchIn(it) }?.joinToString("\n")?.let(::extractProjectDeps)?.distinct().orEmpty()
+/// Resolves a sibling module token for this Gradle [Project], failing fast when neither exact nor prefixed sibling exists.
+internal fun Project.resolveSiblingModuleName(raw: String): String {
+	val clean = raw.trim().removePrefix(":")
+	val config = getReactorConfig()
+	val modulesRoot = reactorModulesRoot()
+	val activeNames = rootProject.subprojects.map { it.name }.toSet()
+	fun existsAsModule(candidate: String): Boolean {
+		if (candidate in activeNames) return true
+		val dir = modulesRoot / candidate
+		return dir.isDirectory && (dir.buildFile.isFile || dir.isNestedBuild())
+	}
+	if (clean.isNotEmpty() && existsAsModule(clean)) return clean
+	val prefixes = listOfNotNull(
+		config.baseReactorName,
+		config[ReactorConfig.KEY_NAME],
+		name.takeIf { '-' in it }?.substringBefore('-')
+	).distinct()
+	if (clean.isNotEmpty()) {
+		prefixes.forEach { prefix ->
+			val prefixed = "$prefix-$clean"
+			if (existsAsModule(prefixed)) return prefixed
+		}
+	}
+	val checked = (listOf(clean) + prefixes.map { "$it-$clean" }).distinct().joinToString(" or ") { "'$it'" }
+	fail("Unknown sibling module '$raw' in :$name (checked $checked under ${modulesRoot.path}).")
+}
+
+private fun File.extractProjectDeps(source: String, knownModules: Collection<String>?, reactorName: String?, includeTestHelpers: Boolean): List<String> {
+	val direct = projectDependencyPattern.findAll(source).map { it.groupValues[1].removePrefix(":") }.toList()
+	val helperCalls = parseModuleHelperCalls(source)
+	if (helperCalls.isEmpty()) return direct
+	val effectiveKnown = knownModules ?: parentFile?.childDirs?.map { it.name }.orEmpty()
+	val fromHelpers = helperCalls
+		.filter { (helper, _) -> includeTestHelpers || helper !in setOf("testModules", "testFixturesModules", "jmhModules") }
+		.mapNotNull { (_, token) ->
+			val clean = token.trim().removePrefix(":")
+			resolveSiblingModuleNameOrNull(clean, effectiveKnown, reactorName, callerName = name) ?: clean.takeIf { it.isNotEmpty() }
+		}
+	return (direct + fromHelpers).distinct()
+}
+
+/// Project dependencies declared in this module's build.gradle.kts (comments ignored), including `*Modules(...)` helpers.
+fun File.declaredProjectDependencies(knownModules: Collection<String>? = null, reactorName: String? = null): List<String> =
+	strippedBuildSource()?.let { extractProjectDeps(it, knownModules, reactorName, includeTestHelpers = true) }.orEmpty()
+
+/// Production project dependencies only (excludes test configurations and test module helpers).
+fun File.declaredMainProjectDependencies(knownModules: Collection<String>? = null, reactorName: String? = null): List<String> =
+	strippedBuildSource()?.lineSequence()?.filterNot { testConfigPattern.containsMatchIn(it) }?.joinToString("\n")
+		?.let { extractProjectDeps(it, knownModules, reactorName, includeTestHelpers = false) }?.distinct().orEmpty()
 
 private val wholeReactorBuildPattern = Regex("""\b(subprojects|allprojects)\b""")
 
@@ -1060,7 +1317,8 @@ internal fun resolveAutoViewSeeds(
 	excludedTaskNames: Collection<String>,
 	reactorModules: Map<String, File>,
 	systemPropertiesArgs: Map<String, String>,
-	systemPropertyLookup: (String) -> String? = System::getProperty
+	systemPropertyLookup: (String) -> String? = System::getProperty,
+	reactorName: String? = null
 ): List<String> {
 	if (taskNames.isEmpty() || isIdeSyncInvocation(taskNames, systemPropertiesArgs, systemPropertyLookup)) return emptyList()
 	val seeds = LinkedHashSet<String>()
@@ -1078,7 +1336,7 @@ internal fun resolveAutoViewSeeds(
 	}
 	if (seeds.isEmpty()) return emptyList()
 	if (excludedTaskNames.any { it.trim().startsWith(":") && modulePrefixOf(it.trim()) !in seeds }) return emptyList()
-	val closure = reactorViewModules(reactorModules, seeds.toList(), dependents = false)
+	val closure = reactorViewModules(reactorModules, seeds.toList(), dependents = false, reactorName = reactorName)
 	if (closure.any { wholeReactorBuildPattern.containsMatchIn(reactorModules[it]?.strippedBuildSource().orEmpty()) }) return emptyList()
 	return seeds.toList()
 }
@@ -1093,7 +1351,8 @@ internal fun modulePrefixOf(taskPath: String): String? {
 fun reactorViewModules(
 	allModules: Map<String, File>,
 	seeds: List<String>,
-	dependents: Boolean = false
+	dependents: Boolean = false,
+	reactorName: String? = null
 ): List<String> {
 	val validSeeds = seeds.filter { it in allModules }
 	if (validSeeds.isEmpty()) return emptyList()
@@ -1104,7 +1363,7 @@ fun reactorViewModules(
 			val module = pending.removeFirst()
 			if (!visited.add(module)) continue
 			val dir = allModules[module] ?: continue
-			dir.declaredProjectDependencies()
+			dir.declaredProjectDependencies(allModules.keys, reactorName)
 				.asSequence()
 				.filter { it in allModules && it != module && it !in visited }
 				.sorted()
@@ -1112,7 +1371,7 @@ fun reactorViewModules(
 		}
 		return visited.sorted()
 	}
-	return planReactorModules(allModules.values.toList(), "view", validSeeds, ReactorViewPlanner.MODE_DEPENDENTS).modules
+	return planReactorModules(allModules.values.toList(), "view", validSeeds, ReactorViewPlanner.MODE_DEPENDENTS, reactorName = reactorName).modules
 }
 
 /// Resolves `reactor.view` or auto-view selection and links modules/nested builds into `Settings`.
@@ -1155,6 +1414,7 @@ internal fun Settings.linkReactorView() {
 		emptyList()
 	}
 
+	val reactorName = reactorConfig.baseReactorName
 	val includeNestedBuilds = reactorConfig.boolean(ReactorConfig.KEY_NESTED_BUILDS, true)
 	val autoViewSeeds = if (viewSeeds.isEmpty() && worktreeManifestModules.isEmpty() && gradle.parent == null &&
 		!isReactorFlagSet(ReactorConfig.KEY_VIEW_DEPENDENTS) && reactorConfig.boolean(ReactorConfig.KEY_VIEW_AUTO, true)
@@ -1163,7 +1423,8 @@ internal fun Settings.linkReactorView() {
 			taskNames = gradle.startParameter.taskNames,
 			excludedTaskNames = gradle.startParameter.excludedTaskNames,
 			reactorModules = reactorModules,
-			systemPropertiesArgs = gradle.startParameter.systemPropertiesArgs
+			systemPropertiesArgs = gradle.startParameter.systemPropertiesArgs,
+			reactorName = reactorName
 		)
 	} else {
 		emptyList()
@@ -1177,7 +1438,7 @@ internal fun Settings.linkReactorView() {
 	}
 
 	fun linkSelectedModules(modules: List<String>, summary: String, quiet: Boolean) {
-		missingProjectDependencies(reactorModules.values.filter { it.name in modules }, modules.toSet())
+		missingProjectDependencies(reactorModules.values.filter { it.name in modules }, modules.toSet(), reactorName)
 			.forEach { println("Reactor view: warning - $it, which is not present next to the build root") }
 		if (quiet) log.info(summary) else println(summary)
 		includeFlatModules(modules)
@@ -1198,7 +1459,7 @@ internal fun Settings.linkReactorView() {
 			includeFlatModules(reactorModules.keys)
 		}
 		autoViewSeeds.isNotEmpty() -> {
-			val viewModules = reactorViewModules(reactorModules, autoViewSeeds, dependents = false)
+			val viewModules = reactorViewModules(reactorModules, autoViewSeeds, dependents = false, reactorName = reactorName)
 			val label = autoViewSeeds.joinToString(", ") { ":$it" }
 			linkSelectedModules(viewModules, "Reactor auto-view: dependencies of $label -> ${viewModules.size} module(s): ${viewModules.csv()}", quiet = true)
 		}
@@ -1214,7 +1475,7 @@ internal fun Settings.linkReactorView() {
 				if (nestedSeeds.isEmpty()) throw missingViewException(viewSeeds, reactorModules.keys + nestedByName.keys)
 			} else {
 				val dependents = isReactorFlagSet(ReactorConfig.KEY_VIEW_DEPENDENTS)
-				val viewModules = (reactorViewModules(reactorModules, topSeeds, dependents) + worktreeManifestModules).distinct()
+				val viewModules = (reactorViewModules(reactorModules, topSeeds, dependents, reactorName = reactorName) + worktreeManifestModules).distinct()
 				topSeeds.filter { it !in reactorModules }.forEach {
 					println("Reactor view: warning - '$it' has no ${ReactorConfig.FILE_BUILD} in the reactor, skipping")
 				}
@@ -1276,38 +1537,52 @@ class ReactorViewSettingsPlugin : Plugin<Settings> {
 	override fun apply(settings: Settings) = settings.linkReactorView()
 }
 
-/// Registers Java toolchain downloads and wires shared `libs` and `release` catalogs from the nearest reactor `gradle/` directory.
+/// Registers Java toolchain downloads and wires shared `libs` and `release` catalogs from the nearest reactor or modules `gradle/` directory.
 class SharedCatalogsSettingsPlugin @javax.inject.Inject constructor(private val objects: ObjectFactory) : Plugin<Settings> {
 	override fun apply(settings: Settings) = with(settings) {
 		pluginManager.apply("org.gradle.toolchains.foojay-resolver-convention")
 		propagateStrictTestsSetting()
-		val catalogDir = resolveCatalogDirectory()
+		val libsFile = resolveLibsCatalogFile()
+		val releaseFile = resolveReleaseCatalogFile()
+		val defaultLibsFile = rootDir.gradleDir / "libs.versions.toml"
 		dependencyResolutionManagement {
 			repositories.mavenCentral()
 			repositories.gradlePluginPortal()
 			versionCatalogs {
-				if (catalogDir.canonicalFile != rootDir.gradleDir.canonicalFile) {
-					create(ReactorConfig.CATALOG_LIBS) { from(objects.fileCollection().from(catalogDir / "libs.versions.toml")) }
+				if (libsFile.canonicalFile != defaultLibsFile.canonicalFile) {
+					create(ReactorConfig.CATALOG_LIBS) { from(objects.fileCollection().from(libsFile)) }
 				}
-				create(ReactorConfig.CATALOG_RELEASE) { from(objects.fileCollection().from(catalogDir / "release.versions.toml")) }
+				if (releaseFile != null) {
+					create(ReactorConfig.CATALOG_RELEASE) { from(objects.fileCollection().from(releaseFile)) }
+				}
 			}
 		}
 	}
 }
 
+/// Shared standard module conventions applied by both `org.jbax.internal-conventions` and top-level `org.jbax.publishing-conventions`.
+internal fun Project.applyStandardModuleConventions(defaultIsOss: Boolean) {
+	if (defaultIsOss && !extensions.extraProperties.has("isOss")) {
+		extensions.extraProperties["isOss"] = true
+	}
+	if (extraBoolean(ReactorConfig.EXTRA_STANDARD_CONVENTIONS_APPLIED)) return
+	extensions.extraProperties[ReactorConfig.EXTRA_STANDARD_CONVENTIONS_APPLIED] = true
+	listOf(
+		"org.jbax.java-conventions",
+		"maven-publish",
+		"signing",
+		"org.jbax.shading-conventions",
+		"org.jbax.static-analysis-conventions",
+		"org.jbax.testing-conventions",
+		"org.jbax.versioning-conventions"
+	).forEach(pluginManager::apply)
+	configureReactorPublishing()
+	applyReactorExtensions("modules")
+	registerReactorProfiles(isRoot = path == ":")
+	configureModuleBinaryMetadata()
+}
+
 /// Standard module convention plugin aggregating Java, publishing, shading, static analysis, testing, versioning, extensions, and profiles.
 class InternalConventionsPlugin : Plugin<Project> {
-	override fun apply(project: Project) = with(project) {
-		listOf(
-			"org.jbax.java-conventions",
-			"org.jbax.publishing-conventions",
-			"org.jbax.shading-conventions",
-			"org.jbax.static-analysis-conventions",
-			"org.jbax.testing-conventions",
-			"org.jbax.versioning-conventions"
-		).forEach(pluginManager::apply)
-		applyReactorExtensions("modules")
-		registerReactorProfiles(isRoot = path == ":")
-		configureModuleBinaryMetadata()
-	}
+	override fun apply(project: Project) = project.applyStandardModuleConventions(defaultIsOss = false)
 }

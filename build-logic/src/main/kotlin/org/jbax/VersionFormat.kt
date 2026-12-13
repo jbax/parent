@@ -2,6 +2,7 @@ package org.jbax
 
 import org.gradle.api.*
 import org.gradle.jvm.tasks.*
+import java.io.*
 import java.time.*
 import java.time.format.*
 
@@ -86,19 +87,25 @@ internal fun compareReactorVersions(a: String, b: String): Int {
 	}
 }
 
-/// Computes and prints the resolved module version from Git tags/commits and configured format templates.
-internal fun Project.resolveModuleVersion(): String {
+/// Resolves the version of `moduleName` at `moduleDir` using reactor config, `release` catalog, and Git metadata.
+internal fun Project.resolveModuleVersionFor(
+	moduleName: String,
+	moduleDir: File,
+	isOss: Boolean,
+	revisionOverride: String? = null,
+	versionFormatOverride: String? = null,
+	log: Boolean = false
+): String {
 	val config = getReactorConfig()
-	val isOss = extraBoolean("isOss")
-	val revision = extraString("revision") ?: versionStr(ReactorConfig.CATALOG_RELEASE, "revision")
+	val revision = revisionOverride ?: versionStr(ReactorConfig.CATALOG_RELEASE, "revision")
 	val initial = config.value(ReactorConfig.KEY_VERSION_INITIAL, "$revision.0")
 	val qualifier = config.versionQualifier
 	val tagBased = config.boolean(ReactorConfig.KEY_VERSION_TAG_BASED)
 	val configuredTagFormat = configuredReleaseTagFormat()
-	val git = gitRepo()
-	val releaseInfo by lazy { releaseInfo() }
+	val git = gitRepo(moduleDir)
+	val releaseInfo by lazy { git.releaseInfo(moduleName, targetJdk(), configuredTagFormat) }
 
-	val baseTemplate = extraString("versionFormat") ?: if (isOss) {
+	val baseTemplate = versionFormatOverride ?: if (isOss) {
 		if (tagBased) {
 			if (releaseInfo.exactTag != null) config.value(ReactorConfig.KEY_VERSION_FORMAT_TAG, "{tag}")
 			else config.value(ReactorConfig.KEY_VERSION_FORMAT_UNTAGGED, "{tag}.{distance}")
@@ -112,9 +119,9 @@ internal fun Project.resolveModuleVersion(): String {
 		"revision" to { revision },
 		"initial" to { initial },
 		"jdk" to { targetJdk().toString() },
-		"module" to { name },
+		"module" to { moduleName },
 		"qualifier" to { qualifier },
-		"tag" to { (releaseInfo.exactTag ?: releaseInfo.nearestTag)?.let { GitRepo.versionFromTag(it, name, targetJdk(), configuredTagFormat) } ?: initial },
+		"tag" to { (releaseInfo.exactTag ?: releaseInfo.nearestTag)?.let { GitRepo.versionFromTag(it, moduleName, targetJdk(), configuredTagFormat) } ?: initial },
 		"distance" to {
 			if (tagBased) {
 				val info = releaseInfo
@@ -134,14 +141,20 @@ internal fun Project.resolveModuleVersion(): String {
 	val effectiveQualifier = if (reactorViewKind() == ReactorViewKind.WORKTREE && releaseInfo.exactTag != null) "" else qualifier
 	val resolved = if (effectiveQualifier.isBlank()) baseVersion
 	else VersionFormat.render(config.value(ReactorConfig.KEY_VERSION_FORMAT_QUALIFIED, "{base}-{qualifier}"), tokens + ("base" to { baseVersion }) + ("qualifier" to { effectiveQualifier }))
-	val channel = when {
-		!isOss -> "internal"
-		isBackportBuild() -> "backport-jdk${targetJdk()}"
-		else -> "latest-jdk${targetJdk()}"
+	if (log) {
+		val channel = when {
+			!isOss -> "internal"
+			isBackportBuild() -> "backport-jdk${targetJdk()}"
+			else -> "latest-jdk${targetJdk()}"
+		}
+		println("$moduleName (v$resolved) -> ${if (isOss) "Open-Source" else "Internal"} $channel")
 	}
-	println("$name (v$resolved) -> ${if (isOss) "Open-Source" else "Internal"} $channel")
 	return resolved
 }
+
+/// Computes and prints the resolved module version from Git tags/commits and configured format templates.
+internal fun Project.resolveModuleVersion(): String =
+	resolveModuleVersionFor(name, projectDir, extraBoolean("isOss"), extraString("revision"), extraString("versionFormat"), log = true)
 
 /// Computes module versions from Git metadata and stamps `Jar` manifest version/build attributes.
 class VersioningConventionsPlugin : Plugin<Project> {

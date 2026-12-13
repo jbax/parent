@@ -19,6 +19,7 @@ dependencies {
 	implementation(pluginArtifact(libs.plugins.shadow))
 	implementation(pluginArtifact(libs.plugins.spotbugs))
 	implementation(pluginArtifact(libs.plugins.cpd))
+	implementation(pluginArtifact(libs.plugins.bnd))
 
 	testImplementation(libs.junit.jupiter)
 	testImplementation(libs.testng)
@@ -61,6 +62,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 gradlePlugin {
 	plugins {
+		register("bomConventions") { id = "org.jbax.bom-conventions"; implementationClass = "org.jbax.BomConventionsPlugin" }
 		register("internalConventions") { id = "org.jbax.internal-conventions"; implementationClass = "org.jbax.InternalConventionsPlugin" }
 		register("publishingConventions") { id = "org.jbax.publishing-conventions"; implementationClass = "org.jbax.PublishingConventionsPlugin" }
 		register("reactorView") { id = "org.jbax.reactor-view"; implementationClass = "org.jbax.ReactorViewSettingsPlugin" }

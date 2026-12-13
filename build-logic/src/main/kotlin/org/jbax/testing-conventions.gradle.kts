@@ -7,7 +7,7 @@ plugins {
 	jacoco
 }
 
-jacoco { toolVersion = versionStr(ReactorConfig.CATALOG_LIBS, "jacoco") }
+jacoco { toolVersion = versionStrOrDefault(ReactorConfig.CATALOG_LIBS, "jacoco", ReactorConfig.DEFAULT_JACOCO_VERSION) }
 
 val reactorConfig = getReactorConfig()
 val configuredTestFramework = project.testFrameworkKind()
@@ -17,6 +17,8 @@ val useBuildJdkForTests = reactorConfig.boolean(ReactorConfig.KEY_TEST_USE_BUILD
 val configuredTestTimeout = reactorConfig.optionalDuration(ReactorConfig.KEY_TEST_TIMEOUT)
 val testReportsEnabled = reactorConfig.boolean(ReactorConfig.KEY_TEST_REPORTS, true)
 val forwardedTestProperties = reactorConfig.csvList(ReactorConfig.KEY_TEST_FORWARD_PROPERTIES)
+val configuredTestJvmArgs = parseWhitespaceArgs(reactorConfig.value(ReactorConfig.KEY_TEST_JVM_ARGS))
+val configuredTestMaxHeap = reactorConfig[ReactorConfig.KEY_TEST_MAX_HEAP]
 val jacocoExplicitlyRequested = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("jacoco", ignoreCase = true) }
 
 val privateTestDir = project.privateTestDirectory()
@@ -29,9 +31,9 @@ if (privateTestDir != null) {
 	logger.lifecycle("Private tests for :${project.name}: ${privateTestDir.absolutePath}")
 }
 
-val useBackportTestLauncher = project.isBackportBuild() && !useBuildJdkForTests
+val useTargetTestLauncher = project.targetJdk() < project.latestJdk() && !useBuildJdkForTests
 tasks.withType<Test>().configureEach {
-	if (useBackportTestLauncher) javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(project.targetJdk()) })
+	if (useTargetTestLauncher) javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(project.targetJdk()) })
 	reports.html.required.set(testReportsEnabled)
 	reports.junitXml.required.set(true)
 	when (configuredTestFramework) {
@@ -55,6 +57,8 @@ tasks.withType<Test>().configureEach {
 		TestFramework.NONE -> {}
 	}
 	configuredTestTimeout?.let { timeout.set(it) }
+	configuredTestMaxHeap?.let { maxHeapSize = it }
+	if (configuredTestJvmArgs.isNotEmpty()) jvmArgs(configuredTestJvmArgs)
 	forwardedTestProperties.forEach { forwardConfiguredProperty(it) }
 }
 

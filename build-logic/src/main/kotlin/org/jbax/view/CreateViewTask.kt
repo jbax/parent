@@ -36,13 +36,16 @@ abstract class CreateViewTask : ViewTask() {
 	fun createView() {
 		val discoveredModules = reactorModules(taskRootDir, taskModulesRoot, taskConfig.ignoredDirs())
 		val availableModules = if (taskConfig.view != null) taskSubprojectNames else discoveredModules.names().sorted()
-		val moduleName = module.requireText("${viewUsage("createView", "--module=<name> [--view-name=<slug>] [--dependents] [--profile=<name>] [--lock-profile]")}\nAvailable modules: ${availableModules.csv()}")
-		validateSlug(moduleName)
+		val rawModules = module.requireText("${viewUsage("createView", "--module=<name[,name]> [--view-name=<slug>] [--dependents] [--profile=<name>] [--lock-profile]")}\nAvailable modules: ${availableModules.csv()}")
+		val targetModules = parseCsvList(rawModules).map { it.removePrefix(":") }.distinct()
+		if (targetModules.isEmpty()) fail("${viewUsage("createView", "--module=<name[,name]> [--view-name=<slug>] [--dependents] [--profile=<name>] [--lock-profile]")}\nAvailable modules: ${availableModules.csv()}")
+		targetModules.forEach { mod ->
+			validateSlug(mod)
+			val targetModule = taskModulesRoot / mod
+			if (!targetModule.buildFile.isFile && !targetModule.isNestedBuild()) fail("'$mod' is not a reactor module.\nAvailable modules: ${availableModules.csv()}")
+		}
 
-		val targetModule = taskModulesRoot / moduleName
-		if (!targetModule.buildFile.isFile && !targetModule.isNestedBuild()) fail("'$moduleName' is not a reactor module.\nAvailable modules: ${availableModules.csv()}")
-
-		val name = viewName.textOr(moduleName).also(::validateSlug)
+		val name = viewName.textOr(targetModules.joinToString("-")).also(::validateSlug)
 		val viewsDir = resolvedViewsRoot()
 		val viewDir = viewsDir / name
 		if (Files.isSymbolicLink(viewDir.toPath())) fail("Refusing to replace symlinked view directory: ${viewDir.absolutePath}")
@@ -55,7 +58,7 @@ abstract class CreateViewTask : ViewTask() {
 		val profileSelection = resolveProfileOptions(profile, lockProfile, preservedProps)
 
 		val isDependents = dependents.isTrue
-		val plan = planReactorModules(discoveredModules, name, listOf(moduleName), if (isDependents) ReactorViewPlanner.MODE_DEPENDENTS else ReactorViewPlanner.MODE_DEPENDENCIES)
+		val plan = planReactorModules(discoveredModules, name, targetModules, if (isDependents) ReactorViewPlanner.MODE_DEPENDENTS else ReactorViewPlanner.MODE_DEPENDENCIES, reactorName = taskConfig.baseReactorName)
 		val heap = jvmArgs.textOr(readPropertiesFile(taskRootDir.gradlePropsFile).trimmed("org.gradle.jvmargs").orEmpty())
 
 		(viewDir / taskConfig.buildDir).ifDir()?.let { it.deleteRecursively(); (viewDir / ".idea").deleteRecursively() }
@@ -64,14 +67,15 @@ abstract class CreateViewTask : ViewTask() {
 
 		copyBuildDefinition(taskRootDir, viewDir)
 		if (!(viewDir / "gradlew").isFile) fail("Failed to copy gradlew into ${viewDir.absolutePath}")
-		writeViewProperties(viewDir, moduleName, name, isDependents, preservedProps, profileSelection)
+		writeViewProperties(viewDir, targetModules.csv(","), name, isDependents, preservedProps, profileSelection)
 		PropertiesFile.read(taskRootDir.gradlePropsFile).removeIf { it.startsWith("reactor.") || it == "org.gradle.jvmargs" }.setIfNotBlank("org.gradle.jvmargs", heap).save(viewDir.gradlePropsFile)
 		viewDir.settingsFile.writeUtf8("${taskRootDir.settingsFile.readUtf8().trimEnd()}\napply(from = \"../${ReactorConfig.DIR_VIEW_REFRESH}/$name.${ReactorConfig.FILE_SETTINGS}\")\n")
 		writeRefreshHook(viewsDir.refreshHookFile(name), viewDir, heap)
 		writeManifest(viewDir, plan, discoveredModules)
 		(viewDir / ".view-build.sha256").delete()
 
-		logger.lifecycle("View ready for module: $moduleName")
+		val targetSummary = if (targetModules.size == 1) "module: ${targetModules.single()}" else "modules: ${targetModules.csv()}"
+		logger.lifecycle("View ready for $targetSummary")
 		logger.lifecycle("Open this folder as a project in IntelliJ: ${viewDir.absolutePath}")
 	}
 
@@ -95,6 +99,7 @@ abstract class CreateViewTask : ViewTask() {
 			if (dependents) put(ReactorConfig.KEY_VIEW_DEPENDENTS, "true")
 			val extDirs = extensionDirectories(taskRootDir, taskConfig.allValues())
 			if (extDirs.isNotEmpty()) put(ReactorConfig.KEY_EXTENSIONS_DIR, extDirs.map { it.canonicalFile.unixPath }.csv(","))
+			taskConfig[ReactorConfig.KEY_CATALOG_FILE]?.let { put(ReactorConfig.KEY_CATALOG_FILE, resolvePath(taskRootDir, it).canonicalFile.unixPath) }
 			putAll(preserved)
 			if (profileSelection.profile != null) put(ReactorConfig.KEY_PROFILE, profileSelection.profile) else remove(ReactorConfig.KEY_PROFILE)
 			if (profileSelection.locked) put(ReactorConfig.KEY_PROFILE_LOCK, "true") else remove(ReactorConfig.KEY_PROFILE_LOCK)

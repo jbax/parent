@@ -1,8 +1,12 @@
 package org.jbax
 
+import aQute.bnd.gradle.*
 import groovy.util.*
 import org.gradle.api.*
+import org.gradle.api.artifacts.*
+import org.gradle.api.artifacts.component.*
 import org.gradle.api.artifacts.repositories.*
+import org.gradle.api.component.*
 import org.gradle.api.file.*
 import org.gradle.api.logging.*
 import org.gradle.api.provider.*
@@ -15,6 +19,7 @@ import org.gradle.jvm.tasks.*
 import org.gradle.plugins.signing.*
 import java.io.*
 import java.time.*
+import java.util.*
 import java.util.concurrent.*
 
 /// External credentials loaded once from a properties file outside every Git worktree.
@@ -121,7 +126,9 @@ internal fun isRemotePublishTask(task: Task): Boolean = task is PublishToMavenRe
 /// Wires POM metadata, remote publish gates, in-memory PGP signing, repositories, test jars, and manifest recording.
 private fun Project.publishingExtension(): PublishingExtension = extensions.getByType(PublishingExtension::class.java)
 
-internal fun Project.configureReactorPublishing() {
+internal fun Project.configureReactorPublishing(componentName: String = "java") {
+	if (extraBoolean(ReactorConfig.EXTRA_PUBLISHING_CONFIGURED)) return
+	extensions.extraProperties[ReactorConfig.EXTRA_PUBLISHING_CONFIGURED] = true
 	val config = getReactorConfig()
 	config.group?.let { project.group = it }
 
@@ -187,6 +194,30 @@ internal fun Project.configureReactorPublishing() {
 		}
 	}
 
+	val publishInternalLocal = config.boolean(ReactorConfig.KEY_PUBLISH_INTERNAL_LOCAL, true)
+	val publishTestFixtures = config.boolean(ReactorConfig.KEY_PUBLISH_TEST_FIXTURES, false)
+	val publishPomOptional = config.boolean(ReactorConfig.KEY_PUBLISH_POM_OPTIONAL, false)
+	val osgiEnabled = config.boolean(ReactorConfig.KEY_OSGI_ENABLED, false)
+
+	if (componentName == "java" && !publishTestFixtures) {
+		plugins.withId("java-test-fixtures") {
+			(components.findByName("java") as? AdhocComponentWithVariants)?.let { javaComponent ->
+				listOf("testFixturesApiElements", "testFixturesRuntimeElements").forEach { configName ->
+					configurations.findByName(configName)?.let { cfg ->
+						javaComponent.withVariantsFromConfiguration(cfg) { skip() }
+					}
+				}
+			}
+		}
+	}
+
+	tasks.withType(PublishToMavenRepository::class.java).configureEach {
+		onlyIf { isOssProp.get() }
+	}
+	tasks.withType(PublishToMavenLocal::class.java).configureEach {
+		onlyIf { isOssProp.get() || publishInternalLocal }
+	}
+
 	val remoteCredentialConfigurators = linkedMapOf<String, () -> Unit>()
 	tasks.matching(::isRemotePublishTask).configureEach {
 		doFirst {
@@ -197,18 +228,29 @@ internal fun Project.configureReactorPublishing() {
 
 	afterEvaluate {
 		forEachExistingGateTask(publishGateTasks) { gateName -> tasks.matching(::isRemotePublishTask).configureEach { dependsOn(gateName) } }
-		configureBundledLicenseAndTestJar()
+		if (componentName == "java") {
+			configureBundledLicenseAndTestJar()
+			if (osgiEnabled && extraBoolean("isOss")) configureOsgiBundle(config)
+		}
 	}
 
 	val publishing = publishingExtension()
-	publishing.publications.create("maven", MavenPublication::class.java) {
+	publishing.publications.maybeCreate("maven", MavenPublication::class.java).apply {
 		artifactId = publishedArtifactId
-		from(components.getByName("java"))
-		versionMapping {
-			usage("java-api") { fromResolutionOf("runtimeClasspath") }
-			usage("java-runtime") { fromResolutionResult() }
+		from(components.getByName(componentName))
+		if (componentName == "java") {
+			versionMapping {
+				usage("java-api") { fromResolutionOf("runtimeClasspath") }
+				usage("java-runtime") { fromResolutionResult() }
+			}
 		}
 		configureStandardPom(this@configureReactorPublishing, config, pom)
+		if (componentName == "java" && publishPomOptional) {
+			pom.withXml {
+				val optionalCoords = collectOptionalPomDependencies(currentGroupProp.get(), currentVersionProp.get())
+				if (optionalCoords.isNotEmpty()) injectOptionalPomDependencies(asNode(), optionalCoords)
+			}
+		}
 		if (artifactSuffix.isNotEmpty()) pom.withXml { rewriteBackportDependencies(asNode(), currentGroupProp.get(), artifactSuffix) }
 	}
 
@@ -274,41 +316,161 @@ private fun verifyRemotePublishGates(config: ReactorConfig, moduleName: String, 
 	}
 }
 
-private fun configureStandardPom(project: Project, config: ReactorConfig, pom: MavenPom) {
-	val vendorUrl = config.value(ReactorConfig.KEY_VENDOR_URL, "https://example.com").trimEnd('/')
-	val licenseName = config.value(ReactorConfig.KEY_LICENSE_NAME, "MIT")
-	val licenseUrl = config.value(ReactorConfig.KEY_LICENSE_URL, "https://opensource.org/licenses/MIT")
+internal fun Project.isMonorepoModule(config: ReactorConfig): Boolean = when (val raw = config[ReactorConfig.KEY_SCM_MONOREPO]?.lowercase() ?: "auto") {
+	"true" -> true
+	"false" -> false
+	"auto" -> !projectDir.gitDir.exists() && GitRepo.findEnclosingRepo(projectDir) != null
+	else -> fail("Invalid ${ReactorConfig.KEY_SCM_MONOREPO} '$raw'; expected auto, true, or false.")
+}
+
+internal data class PomDeveloper(val id: String, val name: String, val email: String)
+
+internal fun parseConfiguredDevelopers(config: ReactorConfig): List<PomDeveloper> {
+	val multi = config[ReactorConfig.KEY_DEVELOPERS]
+	if (multi != null) {
+		return multi.split(';').mapNotNull { entry ->
+			val trimmed = entry.trim()
+			if (trimmed.isEmpty()) return@mapNotNull null
+			val parts = trimmed.split(':', limit = 3).map { it.trim() }
+			if (parts.size < 2 || parts[0].isEmpty() || parts[1].isEmpty()) {
+				fail("Invalid ${ReactorConfig.KEY_DEVELOPERS} entry '$trimmed'; expected 'id:Name' or 'id:Name:email'.")
+			}
+			PomDeveloper(id = parts[0], name = parts[1], email = parts.getOrElse(2) { "" })
+		}
+	}
 	val developerId = config.value(ReactorConfig.KEY_DEVELOPER_ID, config.value("reactor.vendor.id"))
 	val developerName = config.value(ReactorConfig.KEY_DEVELOPER_NAME, config.value(ReactorConfig.KEY_VENDOR_NAME))
 	val developerEmail = config.value("reactor.developer.email", config.value("reactor.vendor.email"))
+	return listOf(PomDeveloper(developerId, developerName, developerEmail))
+}
+
+private fun configureStandardPom(project: Project, config: ReactorConfig, pom: MavenPom) {
+	val monorepo = project.isMonorepoModule(config)
+	val vendorUrl = config.value(ReactorConfig.KEY_VENDOR_URL, "https://example.com").trimEnd('/')
+	val licenseName = config.value(ReactorConfig.KEY_LICENSE_NAME, "MIT")
+	val licenseUrl = config.value(ReactorConfig.KEY_LICENSE_URL, "https://opensource.org/licenses/MIT")
 	val descriptionPrefix = config.value(ReactorConfig.KEY_DESCRIPTION_PREFIX)
+	val hasMultiDevelopers = config[ReactorConfig.KEY_DEVELOPERS] != null
 
 	fun moduleScmSetting(baseKey: String, suffix: String, fallback: String): String {
 		val base = config.value(baseKey).trimEnd('/')
-		return config.value("$baseKey.${project.name}", if (base.isBlank()) fallback else "$base/${project.name}$suffix")
+		val defaultVal = when {
+			base.isBlank() -> fallback
+			monorepo -> if (suffix.isNotEmpty() && !base.endsWith(suffix)) "$base$suffix" else base
+			else -> "$base/${project.name}$suffix"
+		}
+		return config.value("$baseKey.${project.name}", defaultVal)
 	}
 
-	val moduleScm = moduleScmSetting(ReactorConfig.KEY_SCM_URL, "", "$vendorUrl/${project.name}")
+	val defaultProjectUrl = if (monorepo) vendorUrl else "$vendorUrl/${project.name}"
+	val moduleScm = moduleScmSetting(ReactorConfig.KEY_SCM_URL, "", defaultProjectUrl)
+	val scmFallbackGit = if (moduleScm.endsWith(".git")) "scm:git:$moduleScm" else "scm:git:$moduleScm.git"
 	pom.name.set(project.name)
 	pom.description.set(project.description ?: "$descriptionPrefix${project.name}")
-	pom.url.set("$vendorUrl/${project.name}")
+	pom.url.set(config.value("${ReactorConfig.KEY_VENDOR_URL}.${project.name}", defaultProjectUrl))
 	pom.licenses { license { name.set(licenseName); url.set(licenseUrl) } }
-	pom.developers { developer { id.set(developerId); name.set(developerName); email.set(developerEmail) } }
+	pom.developers {
+		parseConfiguredDevelopers(config).forEach { dev ->
+			developer {
+				id.set(dev.id)
+				name.set(dev.name)
+				if (dev.email.isNotEmpty() || !hasMultiDevelopers) email.set(dev.email)
+			}
+		}
+	}
 	pom.scm {
 		url.set(moduleScm)
-		connection.set(moduleScmSetting(ReactorConfig.KEY_SCM_CONNECTION, ".git", "scm:git:$moduleScm.git"))
-		developerConnection.set(moduleScmSetting(ReactorConfig.KEY_SCM_DEV_CONNECTION, ".git", "scm:git:$moduleScm.git"))
+		connection.set(moduleScmSetting(ReactorConfig.KEY_SCM_CONNECTION, ".git", scmFallbackGit))
+		developerConnection.set(moduleScmSetting(ReactorConfig.KEY_SCM_DEV_CONNECTION, ".git", scmFallbackGit))
+	}
+}
+
+private fun Project.configureOsgiBundle(config: ReactorConfig) {
+	pluginManager.apply("biz.aQute.bnd.builder")
+	val exportContents = config[ReactorConfig.KEY_OSGI_EXPORT] ?: "!*.internal,!*.internal.*,*;-noimport:=true"
+	val importPackage = config[ReactorConfig.KEY_OSGI_IMPORT] ?: "*"
+	val bundleDescription = config[ReactorConfig.KEY_OSGI_DESCRIPTION]
+		?: project.description
+		?: "${config.value(ReactorConfig.KEY_DESCRIPTION_PREFIX)}${project.name}"
+	val docUrl = config[ReactorConfig.KEY_SCM_URL] ?: config[ReactorConfig.KEY_VENDOR_URL]
+	val bndProps = linkedMapOf(
+		"-exportcontents" to exportContents,
+		"Import-Package" to importPackage,
+		"Bundle-Description" to bundleDescription,
+		"Bundle-Name" to project.name,
+		"Bundle-SymbolicName" to "${project.group}.${project.name}",
+		"-reproducible" to "true",
+		"-noextraheaders" to "true"
+	).apply {
+		if (!docUrl.isNullOrBlank()) put("Bundle-DocURL", docUrl)
+	}
+	tasks.named("jar", Jar::class.java).configure {
+		extensions.getByType(BundleTaskExtension::class.java).bnd(bndProps)
+	}
+}
+
+private fun Project.collectOptionalPomDependencies(currentGroup: String, currentVersion: String): List<Triple<String, String, String>> {
+	val optionalDeps = listOf(ReactorConfig.CONFIG_OPTIONAL_IMPLEMENTATION, ReactorConfig.CONFIG_OPTIONAL_API)
+		.mapNotNull { configurations.findByName(it) }
+		.flatMap { it.dependencies }
+	if (optionalDeps.isEmpty()) return emptyList()
+	val resolvedVersions = linkedMapOf<Pair<String, String>, String>()
+	configurations.findByName("compileClasspath")?.incoming?.resolutionResult?.allComponents?.forEach { component ->
+		val id = component.id as? ModuleComponentIdentifier ?: return@forEach
+		resolvedVersions[id.group to id.module] = id.version
+	}
+	val seen = linkedSetOf<Pair<String, String>>()
+	return buildList {
+		optionalDeps.forEach { dep ->
+			val groupId = when (dep) {
+				is ProjectDependency -> dep.group.trimmedOrNull() ?: currentGroup
+				else -> dep.group.trimmedOrNull()
+			} ?: return@forEach
+			val artifactId = dep.name
+			if (!seen.add(groupId to artifactId)) return@forEach
+			val resolvedVersion = when (dep) {
+				is ProjectDependency -> dep.version.trimmedOrNull() ?: currentVersion
+				else -> dep.version.trimmedOrNull() ?: resolvedVersions[groupId to artifactId]
+			} ?: return@forEach
+			add(Triple(groupId, artifactId, resolvedVersion))
+		}
+	}
+}
+
+private fun injectOptionalPomDependencies(rootNode: Node, optionalCoords: List<Triple<String, String, String>>) {
+	val depsNode = rootNode.childNodes("dependencies").firstOrNull() ?: rootNode.appendNode("dependencies")
+	optionalCoords.forEach { (groupId, artifactId, version) ->
+		val existing = depsNode.childNodes("dependency").firstOrNull { dep ->
+			dep.childNodes("groupId").firstOrNull()?.text() == groupId &&
+				dep.childNodes("artifactId").firstOrNull()?.text() == artifactId
+		}
+		if (existing != null) {
+			if (existing.childNodes("optional").isEmpty()) existing.appendNode("optional", "true")
+		} else {
+			depsNode.appendNode("dependency").apply {
+				appendNode("groupId", groupId)
+				appendNode("artifactId", artifactId)
+				appendNode("version", version)
+				appendNode("scope", "compile")
+				appendNode("optional", "true")
+			}
+		}
 	}
 }
 
 private fun Node.childNodes(name: String): List<Node> = (get(name) as? NodeList)?.filterIsInstance<Node>().orEmpty()
 
 private fun rewriteBackportDependencies(rootNode: Node, currentGroup: String, artifactSuffix: String) {
-	val dependencies = rootNode.childNodes("dependencies").firstOrNull() ?: return
-	dependencies.childNodes("dependency").forEach { dependency ->
-		val group = dependency.childNodes("groupId").firstOrNull()?.text()
-		val artifact = dependency.childNodes("artifactId").firstOrNull()
-		if (group == currentGroup && artifact != null && !artifact.text().endsWith(artifactSuffix)) artifact.setValue("${artifact.text()}$artifactSuffix")
+	fun rewriteList(dependenciesNode: Node?) {
+		dependenciesNode?.childNodes("dependency")?.forEach { dependency ->
+			val group = dependency.childNodes("groupId").firstOrNull()?.text()
+			val artifact = dependency.childNodes("artifactId").firstOrNull()
+			if (group == currentGroup && artifact != null && !artifact.text().endsWith(artifactSuffix)) artifact.setValue("${artifact.text()}$artifactSuffix")
+		}
+	}
+	rewriteList(rootNode.childNodes("dependencies").firstOrNull())
+	rootNode.childNodes("dependencyManagement").forEach { dm ->
+		rewriteList(dm.childNodes("dependencies").firstOrNull())
 	}
 }
 
@@ -332,7 +494,30 @@ private fun Project.configureInMemorySigning(signingExt: SigningExtension, remot
 	}
 }
 
+private val LICENSE_FILE_PREFIXES = listOf("LICENSE", "COPYRIGHT", "NOTICE")
+
+private fun findLicenseFiles(dirs: List<File>): List<File> {
+	val seen = linkedSetOf<String>()
+	val found = mutableListOf<File>()
+	dirs.map { it.canonicalFile }.distinct().forEach { dir ->
+		if (!dir.isDirectory) return@forEach
+		dir.childFiles.filter { file ->
+			val upper = file.name.uppercase(Locale.ROOT)
+			LICENSE_FILE_PREFIXES.any { prefix -> upper == prefix || upper.startsWith("$prefix.") || upper.startsWith("$prefix-") || upper.startsWith("${prefix}_") }
+		}.forEach { file ->
+			if (seen.add(file.name.lowercase(Locale.ROOT))) found += file
+		}
+	}
+	return found
+}
+
 private fun Project.configureBundledLicenseAndTestJar() {
+	val licenseFiles = findLicenseFiles(listOf(projectDir, reactorModulesRoot(), rootDir))
+	if (licenseFiles.isNotEmpty()) {
+		tasks.named("jar", Jar::class.java).configure {
+			from(licenseFiles) { duplicatesStrategy = DuplicatesStrategy.EXCLUDE }
+		}
+	}
 	val extraName = extraString("bundledLicenseName")
 	val extraUrl = extraString("bundledLicenseUrl")
 	if (extraName != null && extraUrl != null) {
@@ -354,9 +539,79 @@ private fun Project.configureBundledLicenseAndTestJar() {
 }
 
 /// Applies `java-library`, `maven-publish`, `signing`, and reactor publishing conventions.
+/// When applied directly to a reactor submodule, marks `isOss = true` and applies full standard module conventions.
 class PublishingConventionsPlugin : Plugin<Project> {
 	override fun apply(project: Project) = with(project) {
-		listOf("java-library", "maven-publish", "signing").forEach(pluginManager::apply)
-		configureReactorPublishing()
+		if (!extensions.extraProperties.has("isOss")) extensions.extraProperties["isOss"] = true
+		val standaloneTopLevel = project != rootProject &&
+			rootProject.plugins.hasPlugin("org.jbax.reactor-conventions") &&
+			!extraBoolean(ReactorConfig.EXTRA_STANDARD_CONVENTIONS_APPLIED) &&
+			!plugins.hasPlugin("org.jbax.java-conventions") &&
+			!plugins.hasPlugin("org.jbax.versioning-conventions")
+		if (standaloneTopLevel) {
+			applyStandardModuleConventions(defaultIsOss = true)
+		} else {
+			listOf("java-library", "maven-publish", "signing").forEach(pluginManager::apply)
+			configureReactorPublishing()
+		}
+	}
+}
+
+@Suppress("UNCHECKED_CAST")
+private fun Project.bomExcludedModules(): Set<String> =
+	(extraPropertyOrNull(ReactorConfig.EXTRA_BOM_EXCLUDES) as? Set<String>).orEmpty()
+
+private fun Project.resolveSiblingBomVersion(modDir: File, bomGitRoot: File?, bomVersion: String): String {
+	val modGitRoot = gitRepo(modDir).showTopLevel()
+	val sharesGitRepo = bomGitRoot != null && modGitRoot != null && bomGitRoot.canonicalFile == modGitRoot.canonicalFile
+	if (sharesGitRepo) return bomVersion
+	if (modGitRoot != null && versionStrOrNull(ReactorConfig.CATALOG_RELEASE, "revision") != null) {
+		return resolveModuleVersionFor(moduleName = modDir.name, moduleDir = modDir, isOss = true, log = false)
+	}
+	return bomVersion
+}
+
+private fun Project.autoPopulateBomConstraints() {
+	val config = getReactorConfig()
+	if (!config.boolean(ReactorConfig.KEY_BOM_AUTO_INCLUDE, true)) return
+	val reactorModules = getReactorModules()
+	val allModuleNames = reactorModules.map { it.name }.toSet()
+	val excluded = bomExcludedModules().mapTo(linkedSetOf()) { token ->
+		resolveSiblingModuleNameOrNull(token, allModuleNames, config.baseReactorName, callerName = name) ?: token
+	} + name
+	val activeSubprojects = rootProject.subprojects.associateBy { it.name }
+	val existingNames = configurations.findByName("api")?.dependencyConstraints?.map { it.name }?.toSet().orEmpty()
+	val artifactSuffix = artifactIdSuffix()
+	val groupStr = group.toString()
+	val bomVersion = version.toString()
+	val bomGitRoot by lazy { gitRepo(projectDir).showTopLevel() }
+	reactorModules
+		.asSequence()
+		.filter { it.name !in excluded }
+		.forEach { modDir ->
+			val modName = modDir.name
+			if (modName in existingNames || "$modName$artifactSuffix" in existingNames) return@forEach
+			val activeSub = activeSubprojects[modName]
+			if (activeSub != null) {
+				if (activeSub.extraBoolean("isOss") && !activeSub.plugins.hasPlugin("org.jbax.bom-conventions")) {
+					dependencies.constraints.add("api", dependencies.project(mapOf("path" to ":$modName")))
+				}
+			} else if (isPublishedOssModuleDir(modDir)) {
+				val modVersion = resolveSiblingBomVersion(modDir, bomGitRoot, bomVersion)
+				if (groupStr.isNotBlank() && modVersion.isNotBlank() && modVersion != Project.DEFAULT_VERSION) {
+					dependencies.constraints.add("api", "$groupStr:$modName$artifactSuffix:$modVersion")
+				}
+			}
+		}
+}
+
+/// Applies `java-platform`, `maven-publish`, `signing`, versioning, and reactor BOM publishing conventions.
+class BomConventionsPlugin : Plugin<Project> {
+	override fun apply(project: Project) = with(project) {
+		if (!extensions.extraProperties.has("isOss")) extensions.extraProperties["isOss"] = true
+		listOf("java-platform", "maven-publish", "signing", "org.jbax.versioning-conventions").forEach(pluginManager::apply)
+		configureReactorPublishing(componentName = "javaPlatform")
+		gradle.projectsEvaluated { autoPopulateBomConstraints() }
+		registerReactorProfiles(isRoot = path == ":")
 	}
 }
