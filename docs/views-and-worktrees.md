@@ -164,6 +164,8 @@ Here's what `viewClone` just did:
 3. Wired `gradle.view.properties` to point at `<clone>/modules`, record the branch name, and add a timestamp suffix like `2611251430` to local build versions
 4. Cleaned up automatically if anything failed, such as a folder missing `.git`, removing any half-created worktrees and branches
 
+Single-repo monorepos are handled automatically too: when `sourceModules` resolves to one shared Git repository instead of per-module `.git` repos, `viewClone` creates one Git worktree for that monorepo while keeping `reactor.view=<targets>` in `gradle.view.properties` so gradle inside the clone only configures and tests the sliced view modules, and `viewVerify`, `viewSync`, `viewMerge`, `viewRename`, and `viewDestroy` manage that single worktree cleanly.
+
 Your clone folder looks like this:
 
 ```text
@@ -581,5 +583,37 @@ How [viewSync](../build-logic/src/main/kotlin/org/jbax/view/ViewSyncTask.kt) han
    ```bash
    ./gradlew viewSync --view=feature-x --prune-removed --force
    ```
+
+## Part 5: Standalone Git worktree sessions
+
+You can also use `parent`'s Git worktree engine on any Git repository, nested subdirectory, or plain multi-repo directory outside gradle using [bin/view-clone](../bin/view-clone) (POSIX `sh`, safe to symlink onto `PATH`) or [bin/view-clone.cmd](../bin/view-clone.cmd) (Windows):
+
+```bash
+# Optional default root directory for generated sessions
+export GIT_VIEW_ROOT="$HOME/git-views"
+
+# From any Git repo, nested subdirectory, or multi-repo folder:
+view-clone clone --session wave-1 --count 3
+view-clone status
+view-clone verify
+view-clone sync --fetch
+view-clone merge --verify
+view-clone list
+view-clone destroy --session wave-1 --force
+```
+
+Each subcommand delegates directly to the gradle tasks (`viewClone`, `viewVerify`, `viewSync`, `viewMerge`, `viewStatus`, `viewList`, `viewDestroy`) in [WorktreeSessionEngine.kt](../build-logic/src/main/kotlin/org/jbax/view/WorktreeSessionEngine.kt) and accepts the same flags or `-P` properties (`-PviewTarget`, `-PviewSession`, `-PviewBatch`, `-PviewBatches`, `-PviewCount`, `-PviewRepos`, `-PviewsRoot`, `-PviewCallerDir`). When `--session` and `--target` are omitted, `view-clone` resolves the active session from the caller's working directory (defaulting `--batch` to the enclosing slot for `verify` and `status`).
+
+By default `viewVerify` checks pure Git integrity (clean working tree, uniform branch, zero conflicts or in-progress operations) with zero external shell processes and records `verifiedCommit` in `session.properties`. External tools can opt into lifecycle commands via `--setup-cmd`, `--verify-cmd`, and `--pre-merge-cmd` (pass `none` to bypass a file-configured hook for one run), or via `.gitview.properties` (at the repo root or nested subpath) and uncommitted local hooks in `<gitCommonDir>/gitview.properties`:
+
+```properties
+# .gitview.properties or <gitCommonDir>/gitview.properties (all keys optional)
+setup.command=...
+verify.command=...
+pre-merge.command=...
+env.MY_FLAG=1
+```
+
+Hook commands receive `GIT_VIEW_SESSION`, `GIT_VIEW_SLOT`, `GIT_VIEW_REPO`, `GIT_VIEW_BRANCH`, `GIT_VIEW_BASE_BRANCH`, `GIT_VIEW_ROOT`, `GIT_VIEW_WORKDIR`, `GIT_VIEW_TARGET_REPO`, and `GIT_VIEW_SCRATCH_DIR` (outside the worktree).
 
 Next up: [Versioning, releases, backports, and publishing](releases-and-backports.md#versioning-releases-backports-and-publishing).
