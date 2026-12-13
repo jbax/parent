@@ -7,7 +7,9 @@ plugins {
 }
 
 dependencies {
-	subprojects.forEach { jacocoAggregation(project(it.path)) }
+	subprojects.forEach { sub ->
+		sub.plugins.withId("java") { jacocoAggregation(project(sub.path)) }
+	}
 }
 
 extensions.configure<ReportingExtension> {
@@ -37,6 +39,7 @@ tasks.register<CouplingReportTask>("analyzeCoupling") {
 	modulesDir = modulesRoot
 	ignoredDirs = ignored
 	basePackage = config.basePackage
+	reactorNameValue = config.baseReactorName
 }
 
 tasks.register<CouplingUiTask>("couplingUi") {

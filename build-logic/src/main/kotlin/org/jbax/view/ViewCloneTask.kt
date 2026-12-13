@@ -109,7 +109,7 @@ abstract class ViewCloneTask : ViewTask() {
 		val manifest = ViewManifest.read(source)
 		manifest.requireKind(ReactorViewKind.SHARED, source)
 		val sourceModules = manifest.modulesDir?.ifDir() ?: fail("Source modulesDir missing: ${manifest.modulesDir}")
-		val plan = planReactorModules(discoverReactorModules(sourceModules, taskConfig.ignoredDirs()), slugValue, manifest.targets, manifest.mode ?: ReactorViewPlanner.MODE_DEPENDENCIES)
+		val plan = planReactorModules(discoverReactorModules(sourceModules, taskConfig.ignoredDirs()), slugValue, manifest.targets, manifest.mode ?: ReactorViewPlanner.MODE_DEPENDENCIES, reactorName = taskConfig.baseReactorName)
 		val planKind = plan.participants.associate { it.name to it.kind }
 		val privateSources = discoverPrivateTestRepos(taskRootDir, taskConfig, plan.modules.associateWith { sourceModules / it }, logger)
 		val stamp = LocalDateTime.now().format(CLONE_STAMP_FORMAT)
@@ -136,18 +136,34 @@ abstract class ViewCloneTask : ViewTask() {
 			cloneParticipants += participantJson(name, kind, repo, worktree, base = participantBase, branch = targetBranch, module = module)
 		}
 
+		val monorepoRoot = if (plan.modules.none { (sourceModules / it).gitDir.exists() }) GitRepo(sourceModules).showTopLevel() else null
+		val monorepoSubpath = monorepoRoot?.let { repoRoot ->
+			if (sourceModules.canonicalFile == repoRoot) "" else sourceModules.canonicalFile.invariantRelativePath(repoRoot)
+		}.orEmpty()
+		val effectiveModulesDir = when {
+			monorepoRoot == null -> targetDir.modulesDir
+			monorepoSubpath.isEmpty() -> targetDir.modulesDir
+			else -> targetDir / "repo/$monorepoSubpath"
+		}
+
 		try {
 			copyBuildDefinition(source, targetDir, BUILD_DEF_FILES)
-			targetDir.modulesDir.ensureDir()
-			plan.modules.forEach { module ->
-				val sourceParticipant = sourceParticipants[module]
-				addParticipantWorktree(module, planKind[module] ?: sourceParticipant?.kind ?: ViewParticipant.KIND_MODULE, sourceParticipant?.repo ?: (sourceModules / module), targetDir.modulesDir / module, "Participant")
+			if (monorepoRoot != null) {
+				val worktreeDir = if (monorepoSubpath.isEmpty()) targetDir.modulesDir else targetDir / "repo"
+				worktreeDir.parentFile.ensureDir()
+				addParticipantWorktree(monorepoRoot.name, ViewParticipant.KIND_MONOREPO, monorepoRoot, worktreeDir, "Monorepo")
+			} else {
+				targetDir.modulesDir.ensureDir()
+				plan.modules.forEach { module ->
+					val sourceParticipant = sourceParticipants[module]
+					addParticipantWorktree(module, planKind[module] ?: sourceParticipant?.kind ?: ViewParticipant.KIND_MODULE, sourceParticipant?.repo ?: (sourceModules / module), targetDir.modulesDir / module, "Participant")
+				}
 			}
 			if (privateSources.isNotEmpty()) targetDir.testsDir.ensureDir()
 			privateSources.forEach { (module, tests) ->
 				addParticipantWorktree(tests.name, ViewParticipant.KIND_PRIVATE_TESTS, tests, targetDir.testsDir / tests.name, "Private test participant", module)
 			}
-			writeProperties(sourceViewProps, targetDir, manifest, slugValue, stamp, targetBranch, privateSources.isNotEmpty(), profileSelection)
+			writeProperties(sourceViewProps, targetDir, effectiveModulesDir, manifest, slugValue, stamp, targetBranch, privateSources.isNotEmpty(), profileSelection)
 			rewriteRefreshHook(root, source, targetDir, slugValue)
 			if (hasNestedBuild) wireNestedBuildScaffold(targetDir, taskConfig.buildDir, copyFromTarget = true)
 			writeManifest(targetDir, JsonDocument.create()
@@ -157,7 +173,7 @@ abstract class ViewCloneTask : ViewTask() {
 				.set(FIELD_SOURCE_VIEW, manifest.view)
 				.set(FIELD_TARGETS, manifest.targets)
 				.set(FIELD_MODE, manifest.mode)
-				.set(FIELD_MODULES_DIR, targetDir.modulesDir.path)
+				.set(FIELD_MODULES_DIR, effectiveModulesDir.path)
 				.set(FIELD_REACTOR_MODULES_DIR, sourceModules.path)
 				.set(FIELD_MODULES, plan.modules)
 				.set(FIELD_ORDER, plan.order)
@@ -177,12 +193,12 @@ abstract class ViewCloneTask : ViewTask() {
 		}
 	}
 
-	private fun writeProperties(sourceViewProps: Map<String, String>, targetDir: File, manifest: ViewManifest, slugValue: String, stamp: String, branch: String, hasPrivateTests: Boolean, profileSelection: ViewProfileSelection) {
+	private fun writeProperties(sourceViewProps: Map<String, String>, targetDir: File, effectiveModulesDir: File, manifest: ViewManifest, slugValue: String, stamp: String, branch: String, hasPrivateTests: Boolean, profileSelection: ViewProfileSelection) {
 		val props = linkedMapOf(
 			ReactorConfig.KEY_NAME to "$slugValue-view",
 			ReactorConfig.KEY_VIEW to manifest.targets.csv(","),
 			ReactorConfig.KEY_VIEW_KIND to ReactorViewKind.WORKTREE.id,
-			ReactorConfig.KEY_MODULES_DIR to targetDir.modulesDir.unixPath,
+			ReactorConfig.KEY_MODULES_DIR to effectiveModulesDir.unixPath,
 			ReactorConfig.KEY_VIEW_BRANCH to branch,
 			ReactorConfig.KEY_VERSION_QUALIFIER to "$stamp-$slugValue"
 		).apply {
@@ -190,6 +206,9 @@ abstract class ViewCloneTask : ViewTask() {
 			if (hasPrivateTests) put(ReactorConfig.KEY_PRIVATE_TEST_ROOT, ReactorConfig.DIR_TESTS)
 			val extDirs = extensionDirectories(taskRootDir, taskConfig.allValues()).map { it.canonicalFile.unixPath }.ifEmpty { parseCsvList(sourceViewProps[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty()) }
 			if (extDirs.isNotEmpty()) put(ReactorConfig.KEY_EXTENSIONS_DIR, extDirs.csv(","))
+			val explicitCatalog = taskConfig[ReactorConfig.KEY_CATALOG_FILE]?.let { resolvePath(taskRootDir, it).canonicalFile.unixPath }
+				?: sourceViewProps.trimmed(ReactorConfig.KEY_CATALOG_FILE)
+			if (explicitCatalog != null) put(ReactorConfig.KEY_CATALOG_FILE, explicitCatalog)
 			if (profileSelection.profile != null) put(ReactorConfig.KEY_PROFILE, profileSelection.profile)
 			if (profileSelection.locked) put(ReactorConfig.KEY_PROFILE_LOCK, "true")
 		}

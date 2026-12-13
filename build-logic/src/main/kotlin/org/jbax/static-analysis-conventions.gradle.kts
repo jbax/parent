@@ -24,7 +24,7 @@ val cpdClasspath = configurations.create("cpd") {
 	isCanBeConsumed = false
 	isCanBeResolved = true
 	defaultDependencies {
-		add(project.dependencies.create("net.sourceforge.pmd:pmd-dist:${versionStr(ReactorConfig.CATALOG_LIBS, "pmd")}"))
+		add(project.dependencies.create("net.sourceforge.pmd:pmd-dist:${versionStrOrDefault(ReactorConfig.CATALOG_LIBS, "pmd", ReactorConfig.DEFAULT_PMD_VERSION)}"))
 	}
 }
 

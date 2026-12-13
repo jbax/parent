@@ -18,6 +18,7 @@ abstract class CouplingReportTask : DefaultTask() {
 	@get:Internal var modulesDir: File? = null
 	@get:Internal var ignoredDirs: Set<String>? = null
 	@get:Input var basePackage: String = ReactorConfig.DEFAULT_BASE_PACKAGE
+	@get:Input @get:Optional var reactorNameValue: String? = null
 
 	@Option(option = "max-weak-types", description = "Maximum type usages for a weak dependency.")
 	fun setMaxWeakTypes(value: String) { maxWeakTypesValue = value }
@@ -37,6 +38,8 @@ abstract class CouplingReportTask : DefaultTask() {
 		val api: MutableSet<String> = linkedSetOf(),
 		val implementation: MutableSet<String> = linkedSetOf()
 	)
+
+	private data class SourceFile(val module: Module, val relative: String, val ownPkg: String, val text: String)
 
 	private data class ActionEdge(
 		val from: String,
@@ -62,7 +65,8 @@ abstract class CouplingReportTask : DefaultTask() {
 			consumerLimit = maxConsumersValue?.toIntOrNull() ?: 1,
 			keywords = parseCsvList(baseKeywordsValue ?: "base,common,core,util").map { it.lowercase() },
 			basePkg = basePackage,
-			skipDirs = (ignoredDirs ?: reactorIgnoredDirectories) + "_archive"
+			skipDirs = (ignoredDirs ?: reactorIgnoredDirectories) + "_archive",
+			reactorName = reactorNameValue
 		).execute()
 		logger.lifecycle("coupling report: {}", report.absolutePath)
 	}
@@ -76,7 +80,8 @@ abstract class CouplingReportTask : DefaultTask() {
 		private val consumerLimit: Int,
 		private val keywords: List<String>,
 		private val basePkg: String,
-		private val skipDirs: Set<String>
+		private val skipDirs: Set<String>,
+		private val reactorName: String?
 	) {
 		private val modules = discover()
 		private val sortedModules = modules.sortedBy { it.name }
@@ -89,7 +94,7 @@ abstract class CouplingReportTask : DefaultTask() {
 		private val lowConsumerTypes = sortedMapOf<String, MutableMap<List<String>, MutableList<String>>>()
 
 		init {
-			if (modules.isEmpty()) fail("No JPMS modules found under $reactor")
+			if (modules.isEmpty()) fail("No modules found under $reactor")
 			val byDir = modules.associateBy { it.dirName }
 			fun normalize(target: MutableSet<String>) { val mapped = target.map { byDir[it]?.name ?: it }; target.clear(); target.addAll(mapped) }
 			modules.forEach { m -> normalize(m.api); normalize(m.implementation) }
@@ -133,42 +138,65 @@ abstract class CouplingReportTask : DefaultTask() {
 		private fun scanJavaUsages() {
 			val packageTypes = mutableMapOf<String, MutableSet<String>>()
 			val packageModule = linkedMapOf<String, String>()
+			val typeModule = linkedMapOf<String, String>()
 			val baseModules = modules.filter { isBaseModule(it.name) }.map { it.name }.toSet()
-			val sources = mutableListOf<Triple<Module, String, String>>()
+			val sources = mutableListOf<SourceFile>()
 			sortedModules.forEach { module ->
 				val java = (module.dir / "src/main/java").ifDir() ?: return@forEach
 				java.walkTopDown().filter { it.isFile && it.name.endsWith(".java") && it.name != "module-info.java" }.sortedBy { it.path }.forEach { file ->
 					val text = file.readUtf8()
 					val pkg = PACKAGE_REGEX.find(text)?.groupValues?.get(1).orEmpty()
 					if (pkg.isNotEmpty()) {
-						packageModule[pkg] = module.name
-						packageTypes.getOrPut(pkg) { linkedSetOf() }.addAll(TYPE_DECL_REGEX.findAll(stripJavaComments(text)).map { it.groupValues[1] }.filter { it !in JAVA_KEYWORDS })
+						packageModule.putIfAbsent(pkg, module.name)
+						val declared = TYPE_DECL_REGEX.findAll(stripJavaComments(text)).map { it.groupValues[1] }.filter { it !in JAVA_KEYWORDS }.toList()
+						packageTypes.getOrPut(pkg) { linkedSetOf() }.addAll(declared)
+						declared.forEach { t -> typeModule["$pkg.$t"] = module.name }
 					}
-					sources += Triple(module, file.relativeTo(java).path.removeSuffix(".java").replace(File.separatorChar, '.'), text)
+					sources += SourceFile(module, file.relativeTo(java).path.removeSuffix(".java").replace(File.separatorChar, '.'), pkg, text)
 				}
 			}
 			val sortedPkgs = packageModule.keys.sortedByDescending { it.length }
+			fun resolveTargetModule(prefix: String, target: String): String? {
+				typeModule["$prefix.$target"]?.let { return it }
+				typeModule[prefix]?.let { return it }
+				val matchedPkg = sortedPkgs.firstOrNull { prefix == it || prefix.startsWith("$it.") } ?: return null
+				return packageModule[matchedPkg]
+			}
 			fun record(sourceMod: String, targetMod: String, fqn: String, relativeFile: String) {
 				typeUsage.getOrPut(sourceMod) { linkedMapOf() }.getOrPut(targetMod) { linkedSetOf() }.add(fqn)
 				fileUsage.getOrPut(sourceMod) { linkedMapOf() }.getOrPut(targetMod) { linkedSetOf() }.add(relativeFile)
 				if (targetMod in baseModules) baseConsumers.getOrPut("$targetMod:$fqn") { linkedSetOf() }.add(sourceMod)
 			}
-			sources.forEach { (module, relative, text) ->
+			sources.forEach { (module, relative, ownPkg, text) ->
 				val imports = IMPORT_REGEX.findAll(text).toList()
-				if (imports.isEmpty()) return@forEach
-				val bodyTokens by lazy { TOKEN_REGEX.findAll(text).map { it.value }.toSet() }
+				val bodyTokens by lazy { TOKEN_REGEX.findAll(stripJavaComments(text)).map { it.value }.toSet() }
 				imports.forEach { match ->
 					val prefix = match.groupValues[1]
 					val target = match.groupValues[2]
 					if (target == "*") {
-						val knownTypes = packageTypes[prefix] ?: return@forEach
-						val targetModule = packageModule[prefix] ?: return@forEach
-						if (targetModule == module.name) return@forEach
-						knownTypes.forEach { t -> if (t in bodyTokens && t !in JAVA_KEYWORDS) record(module.name, targetModule, "$prefix.$t", relative) }
+						val staticOwner = typeModule[prefix]
+						if (staticOwner != null) {
+							if (staticOwner != module.name) record(module.name, staticOwner, prefix, relative)
+						} else {
+							val knownTypes = packageTypes[prefix] ?: return@forEach
+							knownTypes.forEach { t ->
+								if (t in bodyTokens && t !in JAVA_KEYWORDS) {
+									val targetModule = typeModule["$prefix.$t"] ?: packageModule[prefix] ?: return@forEach
+									if (targetModule != module.name) record(module.name, targetModule, "$prefix.$t", relative)
+								}
+							}
+						}
 					} else if (target !in JAVA_KEYWORDS) {
-						val matchedPkg = sortedPkgs.firstOrNull { prefix == it || prefix.startsWith("$it.") } ?: return@forEach
-						val targetModule = packageModule[matchedPkg] ?: return@forEach
+						val targetModule = resolveTargetModule(prefix, target) ?: return@forEach
 						if (targetModule != module.name) record(module.name, targetModule, "$prefix.$target", relative)
+					}
+				}
+				if (ownPkg.isNotEmpty()) {
+					packageTypes[ownPkg]?.forEach { t ->
+						if (t in bodyTokens && t !in JAVA_KEYWORDS) {
+							val ownerMod = typeModule["$ownPkg.$t"]
+							if (ownerMod != null && ownerMod != module.name) record(module.name, ownerMod, "$ownPkg.$t", relative)
+						}
 					}
 				}
 			}
@@ -215,32 +243,49 @@ abstract class CouplingReportTask : DefaultTask() {
 			}
 		}
 
-		private fun discover(): List<Module> = reactor.childDirs.filter { it.name !in skipDirs }.mapNotNull { dir ->
-			val name = jpmsModuleName(dir) ?: return@mapNotNull null
-			val text = dir.moduleInfoFile.readUtf8()
-			val module = Module(dir.name, dir, name)
-			fun addRequires(regex: Regex, isTransitive: Boolean) {
-				regex.findAll(text).forEach { match ->
-					val target = match.groupValues[1]
-					if (!target.startsWith("java.") && !target.startsWith("jdk.")) {
-						module.requires += target
-						if (isTransitive) module.transitive += target
+		private fun discover(): List<Module> {
+			val candidateDirs = reactor.childDirs.filter { it.name !in skipDirs }
+			val allDirNames = candidateDirs.map { it.name }.toSet()
+			return candidateDirs.mapNotNull { dir ->
+				val jpmsName = jpmsModuleName(dir)
+				val hasBuildFile = dir.buildFile.isFile || (dir / "build.gradle").isFile
+				val hasSources = (dir / "src/main/java").isDirectory || (dir / "src/main/kotlin").isDirectory
+				if (jpmsName == null && !(hasBuildFile && hasSources)) return@mapNotNull null
+				val module = Module(dir.name, dir, jpmsName ?: dir.name)
+				if (jpmsName != null) {
+					val text = dir.moduleInfoFile.readUtf8()
+					fun addRequires(regex: Regex, isTransitive: Boolean) {
+						regex.findAll(text).forEach { match ->
+							val target = match.groupValues[1]
+							if (!target.startsWith("java.") && !target.startsWith("jdk.")) {
+								module.requires += target
+								if (isTransitive) module.transitive += target
+							}
+						}
 					}
+					addRequires(REQ_TRANS_REGEX, isTransitive = true)
+					addRequires(REQ_PLAIN_REGEX, isTransitive = false)
 				}
-			}
-			addRequires(REQ_TRANS_REGEX, isTransitive = true)
-			addRequires(REQ_PLAIN_REGEX, isTransitive = false)
-			listOf(ReactorConfig.FILE_BUILD, "build.gradle").forEach { fileName ->
-				(dir / fileName).ifFile()?.let { buildFile ->
-					stripJavaComments(buildFile.readUtf8()).lineSequence().forEach { line ->
-						GRADLE_DEP_REGEX.findAll(line).forEach { match ->
-							val target = match.groupValues[2].trimStart(':')
-							if (match.groupValues[1] == "api") module.api += target else module.implementation += target
+				listOf(ReactorConfig.FILE_BUILD, "build.gradle").forEach { fileName ->
+					(dir / fileName).ifFile()?.let { buildFile ->
+						val stripped = stripJavaComments(buildFile.readUtf8())
+						stripped.lineSequence().forEach { line ->
+							GRADLE_DEP_REGEX.findAll(line).forEach { match ->
+								val target = match.groupValues[2].trimStart(':')
+								if (match.groupValues[1] in setOf("api", "optionalApi", "compileOnlyApi")) module.api += target else module.implementation += target
+							}
+						}
+						parseModuleHelperCalls(stripped).forEach { (helper, token) ->
+							val resolved = resolveSiblingModuleNameOrNull(token, allDirNames, reactorName, callerName = dir.name) ?: return@forEach
+							when (helper) {
+								"apiModules", "optionalApiModules" -> module.api += resolved
+								"implementationModules", "compileOnlyModules", "optionalModules" -> module.implementation += resolved
+							}
 						}
 					}
 				}
+				module
 			}
-			module
 		}
 
 		private fun walkReachable(seeds: Collection<String>, includeSeeds: Boolean, next: (String) -> Collection<String>): Set<String> {
@@ -400,7 +445,7 @@ abstract class CouplingReportTask : DefaultTask() {
 		private val JAVA_KEYWORDS = setOf("class", "for", "while", "if", "else", "switch", "case", "default", "break", "continue", "return", "try", "catch", "finally", "throw", "throws", "new", "this", "super", "instanceof", "package", "import", "public", "protected", "private", "abstract", "static", "final", "native", "strictfp", "transient", "volatile", "synchronized", "interface", "void", "enum", "record", "permits", "sealed", "non-sealed", "yield", "var")
 		private val REQ_TRANS_REGEX = Regex("""(?m)^\s*requires\s+transitive\s+([a-zA-Z0-9_.-]+);""")
 		private val REQ_PLAIN_REGEX = Regex("""(?m)^\s*requires\s+(?:static\s+)?([a-zA-Z0-9_.-]+);""")
-		private val GRADLE_DEP_REGEX = Regex("""(api|implementation)\s*(?:\(\s*)?(?:project\s*\(\s*(?:path\s*=\s*)?)?['"](?::)?([a-zA-Z0-9_.-]+)['"]""")
+		private val GRADLE_DEP_REGEX = Regex("""\b(api|implementation|optionalApi|optionalImplementation|compileOnly|compileOnlyApi)\s*(?:\(\s*)?(?:project\s*\(\s*(?:path\s*=\s*)?)?['"](?::)?([a-zA-Z0-9_.-]+)['"]""")
 		private val PACKAGE_REGEX = Regex("""(?m)^\s*package\s+([a-zA-Z0-9_.]+);""")
 		private val TYPE_DECL_REGEX = Regex("""\b(?:class|interface|enum|record|@interface)\s+([A-Z][A-Za-z0-9_]*)\b""")
 		private val IMPORT_REGEX = Regex("""(?m)^\s*import\s+(?:static\s+)?([a-zA-Z0-9_.]+)\.([A-Za-z0-9_*]+);""")

@@ -339,7 +339,9 @@ internal fun ProviderFactory.gitExecRunner(): (File, List<String>) -> Pair<Int, 
 	exitCode to out
 }
 
-fun Project.gitRepo(): GitRepo = GitRepo(projectDir, providers.gitExecRunner(), useVersionCache = true)
+fun Project.gitRepo(dir: File): GitRepo = GitRepo(dir, providers.gitExecRunner(), useVersionCache = true)
+
+fun Project.gitRepo(): GitRepo = gitRepo(projectDir)
 
 fun Project.configuredReleaseTagFormat(): String? = getReactorConfig().configuredReleaseTagFormat()
 

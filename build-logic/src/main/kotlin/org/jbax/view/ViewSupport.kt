@@ -60,8 +60,13 @@ internal data class ViewParticipant(
 ) {
 	fun isCloneAdded(): Boolean = origin == ORIGIN_CLONE_ADDED
 	val isPrivateTests: Boolean get() = kind == KIND_PRIVATE_TESTS
+	val isMonorepo: Boolean get() = kind == KIND_MONOREPO
 	fun effectiveDir(): File = worktree ?: repo
-	fun worktreeUnder(viewDir: File): File = viewDir / "${if (isPrivateTests) ReactorConfig.DIR_TESTS else ReactorConfig.DIR_MODULES}/$name"
+	fun worktreeUnder(viewDir: File): File = when {
+		isMonorepo -> if (worktree?.name == "repo") viewDir / "repo" else viewDir.modulesDir
+		isPrivateTests -> viewDir / "${ReactorConfig.DIR_TESTS}/$name"
+		else -> viewDir / "${ReactorConfig.DIR_MODULES}/$name"
+	}
 	fun repoGit(): GitRepo = GitRepo(repo)
 	fun worktreeGit(): GitRepo = GitRepo(worktree ?: fail("Missing worktree for $name"))
 
@@ -80,6 +85,7 @@ internal data class ViewParticipant(
 
 	companion object {
 		const val KIND_MODULE = "module"
+		const val KIND_MONOREPO = "monorepo"
 		const val KIND_NESTED_BUILD = "nested-build"
 		const val KIND_PRIVATE_TESTS = "private-tests"
 		const val ORIGIN_CLONE_ADDED = "clone-added"
@@ -135,6 +141,8 @@ internal data class ViewManifest(
 	val retiredParticipants: List<ViewParticipant>,
 	val raw: Map<String, Any?>
 ) {
+	fun isMonorepo(): Boolean = participants.any { it.isMonorepo }
+
 	fun requireKind(expected: ReactorViewKind, target: File) {
 		if (kind != expected) fail("Expected ${expected.id} view at $target, found '$rawKind'")
 	}
@@ -251,11 +259,14 @@ internal fun inspectRemovedRepo(manifest: ViewManifest, p: ViewParticipant): Pai
 /// Inspects structural drift between a worktree clone and its backing reactor
 /// (new modules added in clone, retired modules, modules deleted in reactor, and newly required reactor deps).
 internal fun inspectTopology(viewDir: File, manifest: ViewManifest, ignoredDirs: Set<String> = reactorIgnoredDirectories): ViewTopologyReport {
+	val cloneAdded = manifest.participants.filter { it.isCloneAdded() }
+	val removedInReactor = manifest.participants.filter { !it.isCloneAdded() && !it.repo.isDirectory }
+	if (manifest.isMonorepo()) {
+		return ViewTopologyReport(emptyList(), cloneAdded, manifest.retired, removedInReactor, emptyList())
+	}
 	val knownNames = manifest.participants.names().toSet()
 	val modulesDir = manifest.modulesDir ?: viewDir.modulesDir
 	val untrackedClone = modulesDir.ifDir()?.let { discoverReactorModules(it, ignoredDirs).filter { dir -> dir.name !in knownNames && !Files.isSymbolicLink(dir.toPath()) } }.orEmpty()
-	val cloneAdded = manifest.participants.filter { it.isCloneAdded() }
-	val removedInReactor = manifest.participants.filter { !it.isCloneAdded() && !it.repo.isDirectory }
 	val reactorRoot = manifest.resolvedReactorModulesDir()
 	val plannableMode = manifest.mode == null || manifest.mode in setOf(ReactorViewPlanner.MODE_DEPENDENCIES, ReactorViewPlanner.MODE_DEPENDENTS)
 	val addedInReactor = if (manifest.kind == ReactorViewKind.WORKTREE && plannableMode && reactorRoot?.isDirectory == true && manifest.targets.isNotEmpty()) {
@@ -294,13 +305,15 @@ internal fun validateWorktreeTree(viewDir: File, manifest: ViewManifest, require
 
 	manifest.orderedParticipants().filterNot { it.name in manifest.retired }.forEach { checkWorktree(it.name, it.worktree) }
 
-	manifest.modulesDir?.ifDir()?.childDirs
-		?.filter { it.canonicalFile !in checkedDirs && !Files.isSymbolicLink(it.toPath()) }
-		?.forEach { extra ->
-			if ((extra.buildFile.exists() || extra.isNestedBuild()) && extra.name !in knownNames && extra.name !in reactorIgnoredDirectories) {
-				violations += "${extra.name} ($extra): unregistered module directory in clone (register with ./gradlew viewAddModule --view=${manifest.view} --module=${extra.name})"
-			} else if (GitRepo(extra, execRunner).isGitRepo()) checkWorktree(extra.name, extra)
-		}
+	if (!manifest.isMonorepo()) {
+		manifest.modulesDir?.ifDir()?.childDirs
+			?.filter { it.canonicalFile !in checkedDirs && !Files.isSymbolicLink(it.toPath()) }
+			?.forEach { extra ->
+				if ((extra.buildFile.exists() || extra.isNestedBuild()) && extra.name !in knownNames && extra.name !in reactorIgnoredDirectories) {
+					violations += "${extra.name} ($extra): unregistered module directory in clone (register with ./gradlew viewAddModule --view=${manifest.view} --module=${extra.name})"
+				} else if (GitRepo(extra, execRunner).isGitRepo()) checkWorktree(extra.name, extra)
+			}
+	}
 
 	if (violations.isNotEmpty()) fail("Worktree branch-uniformity invariant violated in view '${manifest.view}' (required branch: $expectedBranch):\n" + violations.joinToString("\n") { " - $it" })
 }
