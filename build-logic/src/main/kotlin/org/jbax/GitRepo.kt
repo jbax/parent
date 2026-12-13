@@ -25,6 +25,10 @@ class GitRepo(
 
 	fun isGitRepo(): Boolean = dir.isDirectory && dir.gitDir.exists()
 
+	fun requireGitRepo(message: String) {
+		if (!isGitRepo()) fail(message)
+	}
+
 	private fun execute(args: Array<out String>): Pair<Int, String> {
 		val command = listOf("git") + args
 		execRunner?.let { return it(dir, command) }
@@ -90,8 +94,9 @@ class GitRepo(
 	fun totalCommits(): String = cachedVersionValue("totalCommits") { runNonBlankOrNull("rev-list", "--count", ReactorConfig.HEAD) ?: "0" }
 	fun commitCountOrNull(range: String): Int? = runOrNull("rev-list", "--count", range)?.toIntOrNull()
 	fun commitCount(range: String): Int = commitCountOrNull(range) ?: 0
-	fun tagExists(tag: String): Boolean = runOrNull("rev-parse", "--verify", "refs/tags/$tag") != null
-	fun branchExists(branch: String): Boolean = runOrNull("rev-parse", "--verify", "refs/heads/$branch") != null
+	private fun refExists(ref: String): Boolean = runOrNull("rev-parse", "--verify", ref) != null
+	fun tagExists(tag: String): Boolean = refExists("refs/tags/$tag")
+	fun branchExists(branch: String): Boolean = refExists("refs/heads/$branch")
 
 	/// Switches to (or creates) `branch`, handling both unborn and committed `HEAD` repositories.
 	fun switchOrCreateBranch(branch: String) {
@@ -159,6 +164,7 @@ class GitRepo(
 	}
 
 	fun deleteBranch(branch: String) { if (branchExists(branch)) run("branch", "-D", branch) }
+	fun deleteBranchSafely(branch: String) { if (branch.isNotBlank()) runCatching { deleteBranch(branch) } }
 	fun isAncestor(ancestor: String, descendant: String): Boolean = runOrNull("merge-base", "--is-ancestor", ancestor, descendant) != null
 	fun mergeBase(refA: String, refB: String): String? = runNonBlankOrNull("merge-base", refA, refB)
 

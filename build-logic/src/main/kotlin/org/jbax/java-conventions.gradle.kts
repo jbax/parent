@@ -13,31 +13,33 @@ val latestJdk = project.latestJdk()
 val targetJdk = project.targetJdk()
 val currentJvmMajor = JavaVersion.current().majorVersion.toIntOrNull() ?: latestJdk
 
+val latestToolchainSpec: JavaToolchainSpec.() -> Unit = { languageVersion = JavaLanguageVersion.of(latestJdk) }
+
 java {
-	toolchain { languageVersion = JavaLanguageVersion.of(latestJdk) }
+	toolchain(latestToolchainSpec)
 	withSourcesJar()
 	withJavadocJar()
 	modularity.inferModulePath = true
 }
 
-val optionalImplCfg = configurations.maybeCreate(ReactorConfig.CONFIG_OPTIONAL_IMPLEMENTATION).apply {
+fun declarableConfig(name: String): Configuration = configurations.maybeCreate(name).apply {
 	isCanBeResolved = false
 	isCanBeConsumed = false
 }
-val optionalApiCfg = configurations.maybeCreate(ReactorConfig.CONFIG_OPTIONAL_API).apply {
-	isCanBeResolved = false
-	isCanBeConsumed = false
+
+fun extendConfig(name: String, vararg parents: Configuration) {
+	configurations.named(name) { extendsFrom(*parents) }
 }
-val bomPlatformCfg = configurations.maybeCreate(ReactorConfig.CONFIG_BOM_PLATFORM).apply {
-	isCanBeResolved = false
-	isCanBeConsumed = false
-}
-configurations.named("compileOnly") { extendsFrom(optionalImplCfg, bomPlatformCfg) }
-configurations.named("compileOnlyApi") { extendsFrom(optionalApiCfg) }
-configurations.named("implementation") { extendsFrom(bomPlatformCfg) }
-configurations.named("testImplementation") { extendsFrom(optionalImplCfg, optionalApiCfg, bomPlatformCfg) }
-configurations.named("annotationProcessor") { extendsFrom(bomPlatformCfg) }
-configurations.named("testAnnotationProcessor") { extendsFrom(bomPlatformCfg) }
+
+fun javaLauncherFor(jdk: Int) = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(jdk) }
+
+val optionalImplCfg = declarableConfig(ReactorConfig.CONFIG_OPTIONAL_IMPLEMENTATION)
+val optionalApiCfg = declarableConfig(ReactorConfig.CONFIG_OPTIONAL_API)
+val bomPlatformCfg = declarableConfig(ReactorConfig.CONFIG_BOM_PLATFORM)
+extendConfig("compileOnly", optionalImplCfg, bomPlatformCfg)
+extendConfig("compileOnlyApi", optionalApiCfg)
+extendConfig("testImplementation", optionalImplCfg, optionalApiCfg, bomPlatformCfg)
+listOf("implementation", "annotationProcessor", "testAnnotationProcessor").forEach { extendConfig(it, bomPlatformCfg) }
 
 fun wireTestFrameworkDependencies(implConfig: String, runtimeConfig: String?) {
 	when (project.testFrameworkKind()) {
@@ -62,7 +64,7 @@ if (file("src/testFixtures").isDirectory) pluginManager.apply("java-test-fixture
 if (file("src/main/groovy").isDirectory || file("src/test/groovy").isDirectory) pluginManager.apply("groovy")
 
 plugins.withId("java-test-fixtures") {
-	configurations.named("testFixturesImplementation") { extendsFrom(bomPlatformCfg) }
+	extendConfig("testFixturesImplementation", bomPlatformCfg)
 	wireTestFrameworkDependencies("testFixturesImplementation", null)
 	applyConfiguredDependencies(ReactorConfig.KEY_DEPS_IMPLEMENTATION, "testFixturesImplementation")
 	applyConfiguredDependencies(ReactorConfig.KEY_DEPS_COMPILE_ONLY, "testFixturesCompileOnly")
@@ -82,17 +84,12 @@ if (file("src/jmh").isDirectory && getReactorConfig().boolean(ReactorConfig.KEY_
 			runtimeClasspath += testSourceSet.output
 		}
 	}
-	configurations.named("jmhImplementation") {
-		extendsFrom(configurations.getByName("implementation"))
-		if (extendTestClasspath) extendsFrom(configurations.getByName("testImplementation"))
+	listOf("implementation" to "testImplementation", "runtimeOnly" to "testRuntimeOnly").forEach { (mainCfg, testCfg) ->
+		val targetCfg = "jmh${mainCfg.replaceFirstChar { it.uppercase() }}"
+		val parents = if (extendTestClasspath) arrayOf(configurations.getByName(mainCfg), configurations.getByName(testCfg)) else arrayOf(configurations.getByName(mainCfg))
+		extendConfig(targetCfg, *parents)
 	}
-	configurations.named("jmhRuntimeOnly") {
-		extendsFrom(configurations.getByName("runtimeOnly"))
-		if (extendTestClasspath) extendsFrom(configurations.getByName("testRuntimeOnly"))
-	}
-	configurations.named("jmhCompileOnly") {
-		extendsFrom(configurations.getByName("compileOnly"))
-	}
+	extendConfig("jmhCompileOnly", configurations.getByName("compileOnly"))
 	val jmhVersion = versionStrOrDefault(ReactorConfig.CATALOG_LIBS, "jmh", ReactorConfig.DEFAULT_JMH_VERSION)
 	dependencies.add("jmhImplementation", "org.openjdk.jmh:jmh-core:$jmhVersion")
 	dependencies.add("jmhAnnotationProcessor", "org.openjdk.jmh:jmh-generator-annprocess:$jmhVersion")
@@ -101,9 +98,7 @@ if (file("src/jmh").isDirectory && getReactorConfig().boolean(ReactorConfig.KEY_
 		description = "Runs JMH benchmarks from src/jmh (-PjmhIncludes=<regex>, -PjmhArgs=<args>)."
 		mainClass.set("org.openjdk.jmh.Main")
 		classpath = jmhSourceSet.runtimeClasspath
-		if (targetJdk < latestJdk) {
-			javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(targetJdk) })
-		}
+		if (targetJdk < latestJdk) javaLauncher.set(javaLauncherFor(targetJdk))
 		val includes = prop("jmhIncludes")
 		val extraArgs = parseWhitespaceArgs(prop("jmhArgs").orEmpty())
 		args(buildList {
@@ -127,7 +122,7 @@ plugins.withId("groovy") {
 		sourceCompatibility = targetJdk.toString()
 		targetCompatibility = targetJdk.toString()
 		if (targetJdk != currentJvmMajor || targetJdk < latestJdk) {
-			javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(targetJdk) })
+			javaLauncher.set(javaLauncherFor(targetJdk))
 		}
 	}
 }
@@ -143,7 +138,7 @@ plugins.withId("org.jetbrains.kotlin.jvm") {
 
 tasks.withType<Javadoc>().configureEach {
 	isFailOnError = javadocStrict
-	javadocTool.set(javaToolchains.javadocToolFor { languageVersion = JavaLanguageVersion.of(latestJdk) })
+	javadocTool.set(javaToolchains.javadocToolFor(latestToolchainSpec))
 	val snippetDir = file(ReactorConfig.DIR_TEST_JAVA)
 	val doc = options as StandardJavadocDocletOptions
 	doc.addStringOption("Xdoclint:none", "-quiet")

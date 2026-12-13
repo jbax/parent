@@ -28,7 +28,7 @@ abstract class ViewFromTagTask : ViewTask() {
 		val tagValue = tag.requireText("${viewUsage("viewFromTag", TAG_USAGE)}\n${availableTagsLine(root, reactorRoot)}")
 		val slugValue = requireSlugOption(slug, "viewFromTag", TAG_USAGE)
 		val target = root / slugValue
-		if (target.exists()) fail("View already exists: $target")
+		target.requireAbsent("View")
 
 		val match = TAG_REGEX.find(tagValue)
 		val moduleName = match?.groupValues?.get(1) ?: module.requireText("Not a module release tag: $tagValue (pass --module=<name> for non-<module>_jdk<N>.<version> tags)\n${availableTagsLine(root, reactorRoot)}")

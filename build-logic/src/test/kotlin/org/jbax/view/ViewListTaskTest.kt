@@ -41,11 +41,11 @@ class ViewListTaskTest {
 	fun `sorts views from most recently updated to oldest and classifies static states without subprocesses`() {
 		val reactor = root.dir("reactor")
 		val repoClean = File(reactor, "mod-clean").apply { mkdirs(); File(this, "build.gradle.kts").writeText("// clean\n") }
-		repoClean.gitInitAndCommit("init clean", branch = "main")
+		repoClean.gitInitAndCommit("init clean")
 		val repoFail = File(reactor, "mod-fail").apply { mkdirs(); File(this, "build.gradle.kts").writeText("// fail\n") }
-		repoFail.gitInitAndCommit("init fail", branch = "main")
+		repoFail.gitInitAndCommit("init fail")
 		val repoConflict = File(reactor, "mod-conflict").apply { mkdirs(); File(this, "build.gradle.kts").writeText("// conflict\n") }
-		repoConflict.gitInitAndCommit("init conflict", branch = "main")
+		repoConflict.gitInitAndCommit("init conflict")
 
 		val views = root.dir("views")
 		val tOld = Instant.parse("2026-11-20T10:00:00Z")

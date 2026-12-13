@@ -100,7 +100,7 @@ class ReleaseAutomationIntegrationTest {
 		File(base, "src/main/java/org/jbax/base/Core.java").writeText(
 			"package org.jbax.base;\npublic class Core { public static String id() { return \"core\"; } }\n"
 		)
-		if (baseGit) base.gitInitAndCommit("base init", branch = "main").run("tag", "base_jdk27.0.9.0")
+		if (baseGit) base.gitInitAndCommit("base init").run("tag", "base_jdk27.0.9.0")
 
 		val text = root.dir("text")
 		text.writeStandardGitIgnore()
@@ -139,7 +139,7 @@ class ReleaseAutomationIntegrationTest {
 			}
 			""".trimIndent()
 		)
-		text.gitInitAndCommit("text init", branch = "main")
+		text.gitInitAndCommit("text init")
 
 		val result = mutableMapOf("parent" to parent, "base" to base, "text" to text)
 		if (includeBenchmark) {
@@ -160,19 +160,15 @@ class ReleaseAutomationIntegrationTest {
 			File(bench, "src/main/java/org/jbax/benchmark/BenchHelper.java").writeText(
 				"package org.jbax.benchmark;\nimport org.jbax.text.Formatter;\npublic class BenchHelper { public static String measure(String s) { return \"bench:\" + Formatter.format(s); } }\n"
 			)
-			if (benchmarkGit) bench.gitInitAndCommit("bench init", branch = "main").run("tag", "benchmark_jdk27.0.5.0")
+			if (benchmarkGit) bench.gitInitAndCommit("bench init").run("tag", "benchmark_jdk27.0.5.0")
 			result["benchmark"] = bench
 		}
 
-		parent.gitInitAndCommit("parent init", branch = "main")
+		parent.gitInitAndCommit("parent init")
 		return result
 	}
 
-	private fun runGradle(dir: File, vararg args: String): BuildResult =
-		dir.gradleRunner(*args, "--warning-mode=all").build()
-
-	private fun runGradleFail(dir: File, vararg args: String): BuildResult =
-		dir.gradleRunner(*args, "--warning-mode=all").buildAndFail()
+	private fun runGradle(dir: File, vararg args: String, fail: Boolean = false): BuildResult = dir.runGradleResult(*args, "--warning-mode=all", expectFailure = fail)
 
 	@Test
 	fun `full automated release train with test cycle, tag reuse, detached build, status, publish, and cleanup`() {
@@ -245,17 +241,17 @@ class ReleaseAutomationIntegrationTest {
 		val repos = setupReactor(includeBenchmark = true, benchmarkGit = false)
 		val parent = repos.getValue("parent")
 
-		val unversionedBench = runGradleFail(parent, "releaseManifest", "-Preactor.release.module=text", "-Preactor.release.version=1.0.0")
+		val unversionedBench = runGradle(parent, "releaseManifest", "-Preactor.release.module=text", "-Preactor.release.version=1.0.0", fail = true)
 		assertTrue(unversionedBench.output.contains("unversioned modules"), unversionedBench.output)
 
 		val bench = repos.getValue("benchmark")
-		bench.gitInitAndCommit("now versioned", branch = "main").run("tag", "benchmark_jdk21.0.5.0")
+		bench.gitInitAndCommit("now versioned").run("tag", "benchmark_jdk21.0.5.0")
 
 		val qualifiedReuse = File(root, "qualified-reuse.properties").apply { writeText("base=base_jdk21.1.0.0-rc.1\n") }
-		val qualifiedLeak = runGradleFail(
+		val qualifiedLeak = runGradle(
 			parent, "releaseManifest",
 			"-Preactor.release.module=text", "-Preactor.release.version=1.0.0",
-			"-PtargetJdk=21", "-Preactor.release.tags.file=${qualifiedReuse.path}"
+			"-PtargetJdk=21", "-Preactor.release.tags.file=${qualifiedReuse.path}", fail = true
 		)
 		assertTrue(qualifiedLeak.output.contains("cannot reuse qualified tag"), qualifiedLeak.output)
 
@@ -297,7 +293,7 @@ class ReleaseAutomationIntegrationTest {
 			"missing test dep ref"
 		)
 		GitRepo(text).run("tag", "text_jdk27.1.0.1")
-		runGradleFail(parent, "viewFromTag", "--tag=text_jdk27.1.0.1", "--slug=rollback-test", "--views-root=${viewsDir.path}")
+		runGradle(parent, "viewFromTag", "--tag=text_jdk27.1.0.1", "--slug=rollback-test", "--views-root=${viewsDir.path}", fail = true)
 		assertFalse(File(viewsDir, "rollback-test").exists())
 		listOf(parent, base, text).forEach { repo ->
 			val wt = GitRepo(repo).worktreeList()
@@ -324,7 +320,7 @@ class ReleaseAutomationIntegrationTest {
 		)
 		proj.gitInitAndCommit("prerelease version").run("tag", "text_jdk21.1.0.0-rc.1")
 
-		val qualifierAttempt = runGradleFail(proj, "publishMavenPublicationToBackportRepository", "-PtargetJdk=21")
+		val qualifierAttempt = runGradle(proj, "publishMavenPublicationToBackportRepository", "-PtargetJdk=21", fail = true)
 		assertTrue(qualifierAttempt.output.contains("has a qualifier"), qualifierAttempt.output)
 
 		File(proj, "build.gradle.kts").writeText(
@@ -333,14 +329,14 @@ class ReleaseAutomationIntegrationTest {
 		GitRepo(proj).commitAll("release version")
 		GitRepo(proj).run("tag", "text_jdk21.1.0.1")
 
-		val blankEnv = runGradleFail(proj, "publishMavenPublicationToBackportRepository", "-PtargetJdk=21", "-Preactor.secrets.file=env:")
+		val blankEnv = runGradle(proj, "publishMavenPublicationToBackportRepository", "-PtargetJdk=21", "-Preactor.secrets.file=env:", fail = true)
 		assertTrue(blankEnv.output.contains("names no environment variable"), blankEnv.output)
 
-		val unsetEnv = runGradleFail(proj, "publishMavenPublicationToBackportRepository", "-PtargetJdk=21", "-Preactor.secrets.file=env:JBAX_UNSET_SECRET_PATH_XYZ")
+		val unsetEnv = runGradle(proj, "publishMavenPublicationToBackportRepository", "-PtargetJdk=21", "-Preactor.secrets.file=env:JBAX_UNSET_SECRET_PATH_XYZ", fail = true)
 		assertTrue(unsetEnv.output.contains("is not set"), unsetEnv.output)
 
 		val blankCreds = File(root, "blank-creds.properties").apply { writeText("reactor.publish.backport.username=\nreactor.publish.backport.password=\n") }
-		val missingCreds = runGradleFail(proj, "publishMavenPublicationToBackportRepository", "-PtargetJdk=21", "-Preactor.secrets.file=${blankCreds.path}")
+		val missingCreds = runGradle(proj, "publishMavenPublicationToBackportRepository", "-PtargetJdk=21", "-Preactor.secrets.file=${blankCreds.path}", fail = true)
 		assertTrue(missingCreds.output.contains("username/password are not set"), missingCreds.output)
 	}
 
@@ -377,13 +373,13 @@ class ReleaseAutomationIntegrationTest {
 		val viewsDir = File(root, "views")
 
 		GitRepo(text).run("tag", "text_jdk27.0.1.0")
-		val noManifest = runGradleFail(parent, "viewFromTag", "--tag=text_jdk27.0.1.0", "--slug=no-manifest", "--views-root=${viewsDir.path}")
+		val noManifest = runGradle(parent, "viewFromTag", "--tag=text_jdk27.0.1.0", "--slug=no-manifest", "--views-root=${viewsDir.path}", fail = true)
 		assertTrue(noManifest.output.contains("has no release-dependencies.toml"), noManifest.output)
 		assertFalse(File(viewsDir, "no-manifest").exists())
 
 		val existing = viewsDir.dir("already-here")
 		val sentinel = File(existing, "keep.txt").apply { writeText("do-not-delete\n") }
-		val collision = runGradleFail(parent, "viewFromTag", "--tag=text_jdk27.0.1.0", "--slug=already-here", "--views-root=${viewsDir.path}")
+		val collision = runGradle(parent, "viewFromTag", "--tag=text_jdk27.0.1.0", "--slug=already-here", "--views-root=${viewsDir.path}", fail = true)
 		assertTrue(collision.output.contains("View already exists"), collision.output)
 		assertTrue(sentinel.isFile)
 
@@ -404,7 +400,7 @@ class ReleaseAutomationIntegrationTest {
 		)
 		GitRepo(text).run("tag", "text_jdk27.0.2.0")
 
-		val noScm = runGradleFail(parent, "viewFromTag", "--tag=text_jdk27.0.2.0", "--slug=missing-ghost", "--views-root=${viewsDir.path}")
+		val noScm = runGradle(parent, "viewFromTag", "--tag=text_jdk27.0.2.0", "--slug=missing-ghost", "--views-root=${viewsDir.path}", fail = true)
 		assertTrue(noScm.output.contains("absent locally and reactor.scm.url is unset"), noScm.output)
 		assertFalse(File(viewsDir, "missing-ghost").exists())
 		assertFalse(GitRepo(parent).worktreeList().contains("missing-ghost"))

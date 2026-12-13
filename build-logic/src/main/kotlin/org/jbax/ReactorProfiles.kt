@@ -39,10 +39,11 @@ internal data class ReactorProfile(
 	fun hasTestChoice(): Boolean = choose.any { it is ProfileChoice.FilteredTests || it is ProfileChoice.AllTests }
 	fun allowsAllTests(): Boolean = choose.isEmpty() || choose.any { it is ProfileChoice.AllTests }
 	fun allowsFilteredTests(): Boolean = choose.isEmpty() || hasTestChoice()
-	fun rejectedFlags(): List<String> = reject.filter { it.startsWith("--") }
-	fun rejectedTaskPatterns(): List<String> = reject.filterNot { it.startsWith("--") }
-	fun requiredFlags(): List<String> = require.filter { it.startsWith("--") }
-	fun requiredTaskPatterns(): List<String> = require.filterNot { it.startsWith("--") }
+	private fun List<String>.splitFlags(flags: Boolean): List<String> = filter { it.startsWith("--") == flags }
+	fun rejectedFlags(): List<String> = reject.splitFlags(true)
+	fun rejectedTaskPatterns(): List<String> = reject.splitFlags(false)
+	fun requiredFlags(): List<String> = require.splitFlags(true)
+	fun requiredTaskPatterns(): List<String> = require.splitFlags(false)
 }
 
 internal const val PROFILE_LOCKED_PREFIX = "PROFILE_LOCKED"
@@ -182,7 +183,7 @@ internal fun siblingLocalProfilesFile(mainFile: File): File =
 
 /// Loads all profiles from `profiles.properties` (plus local overlays and `-D`/`-P` overrides). Profile entries
 /// coming from `reactor.extensions.dir` folders merge in declaration order and fail when two folders disagree.
-internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String>, projectProperties: Map<String, String>, applyCli: Boolean = true): Map<String, ReactorProfile> {
+internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String> = emptyMap(), projectProperties: Map<String, String> = emptyMap(), applyCli: Boolean = true): Map<String, ReactorProfile> {
 	val (baseFiles, extFiles) = resolveBaseAndExtensionProfilesFiles(rootDir, configValues)
 	val allFiles = baseFiles + extFiles
 	if (allFiles.isEmpty()) return emptyMap()

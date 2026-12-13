@@ -61,7 +61,7 @@ class MonorepoAndHardeningTest {
 			}
 			"""
 		)
-		monoDir.gitInitAndCommit("init monorepo", branch = "main")
+		monoDir.gitInitAndCommit("init monorepo")
 
 		parentDir.writeLines(
 			"settings.gradle.kts",
@@ -207,7 +207,7 @@ class MonorepoAndHardeningTest {
 		modC.writeFile("build.gradle.kts", "plugins { id(\"java\") }\n")
 		modC.writeFile("src/main/java/C.java", "public class C {}\n")
 
-		val monoGit = mono.gitInitAndCommit("initial monorepo", branch = "main")
+		val monoGit = mono.gitInitAndCommit("initial monorepo")
 
 		val views = workspace.dir("views")
 		val parentDir = workspace.dir("parent")
@@ -239,7 +239,7 @@ class MonorepoAndHardeningTest {
 		assertEquals(File(cloneDir, "modules").canonicalPath, cloneManifest.participants.single().worktree?.canonicalPath)
 		assertTrue(File(cloneDir, "modules/mod-a/build.gradle.kts").isFile)
 
-		val cloneProps = readPropertiesFile(File(cloneDir, "gradle.view.properties"))
+		val cloneProps = readPropertiesFile(cloneDir.viewPropsFile)
 		assertEquals("mod-a,mod-b", cloneProps[ReactorConfig.KEY_VIEW])
 
 		// Commit a change inside the monorepo worktree
@@ -368,7 +368,7 @@ class MonorepoAndHardeningTest {
 			bomExcludes("acme-skip")
 			"""
 		)
-		monoDir.gitInitAndCommit("init oss monorepo", branch = "main")
+		monoDir.gitInitAndCommit("init oss monorepo")
 
 		parentDir.writeLines(
 			"settings.gradle.kts",
@@ -495,7 +495,7 @@ class MonorepoAndHardeningTest {
 			writeFile("build.gradle.kts", "plugins { id(\"java\") }\n")
 			writeFile("src/main/java/A.java", "public class A {}\n")
 		}
-		repo.gitInitAndCommit("init nested monorepo", branch = "main")
+		repo.gitInitAndCommit("init nested monorepo")
 		val views = ws.dir("views")
 		val parentDir = ws.dir("parent")
 		parentDir.writeFakeWrapper("#!/bin/sh\nexit 0\n")
@@ -536,7 +536,7 @@ class MonorepoAndHardeningTest {
 		val modA = ws.dir("mod-a")
 		modA.writeStandardGitIgnore()
 		modA.writeLines("build.gradle.kts", "plugins { id(\"org.jbax.publishing-conventions\") }\n")
-		val gitA = modA.gitInitAndCommit("c1", branch = "main")
+		val gitA = modA.gitInitAndCommit("c1")
 		gitA.commitFile("src/main/java/com/acme/a/A1.java", "package com.acme.a;\npublic final class A1 {}\n", "c2")
 		gitA.commitFile("src/main/java/com/acme/a/A2.java", "package com.acme.a;\npublic final class A2 {}\n", "c3")
 
@@ -544,12 +544,12 @@ class MonorepoAndHardeningTest {
 		modB.writeStandardGitIgnore()
 		modB.writeLines("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\next[\"isOss\"] = true\n")
 		modB.writeFile("src/main/java/com/acme/b/B.java", "package com.acme.b;\npublic final class B {}\n")
-		modB.gitInitAndCommit("b1", branch = "main")
+		modB.gitInitAndCommit("b1")
 
 		val bom = ws.dir("bom")
 		bom.writeStandardGitIgnore()
 		bom.writeLines("build.gradle.kts", "plugins { id(\"org.jbax.bom-conventions\") }\n")
-		bom.gitInitAndCommit("bom1", branch = "main")
+		bom.gitInitAndCommit("bom1")
 
 		parentDir.writeLines(
 			"settings.gradle.kts",
@@ -1126,7 +1126,7 @@ class MonorepoAndHardeningTest {
 			bomExcludes("skip")
 			"""
 		)
-		mono.gitInitAndCommit("init guards monorepo", branch = "main")
+		mono.gitInitAndCommit("init guards monorepo")
 
 		parentDir.writeLines(
 			"settings.gradle.kts",

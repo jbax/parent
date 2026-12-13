@@ -122,7 +122,7 @@ abstract class ViewCloneTask : ViewTask() {
 
 		fun addParticipantWorktree(name: String, kind: String, repo: File, worktree: File, label: String, module: String? = null) {
 			val git = GitRepo(repo)
-			if (!git.isGitRepo()) fail("$label is not a Git repository: $repo")
+			git.requireGitRepo("$label is not a Git repository: $repo")
 			val participantBase = git.resolveBase(base.orNull)
 			if (explicitBranch != null && git.branchExists(targetBranch)) {
 				git.addWorktree(worktree, targetBranch)

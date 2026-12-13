@@ -65,7 +65,7 @@ abstract class PrepareReleaseTask : DefaultTask() {
 
 	private fun requireCleanReleaseRepo(dir: File): GitRepo {
 		val git = GitRepo(dir)
-		if (!git.isGitRepo()) fail("prepareRelease requires a Git repository at ${dir.absolutePath}")
+		git.requireGitRepo("prepareRelease requires a Git repository at ${dir.absolutePath}")
 		git.inProgressOperation()?.let { fail("Refusing to prepare release in ${dir.name}: Git operation '$it' is in progress.") }
 		if (!git.isClean()) fail("Refusing to prepare release in ${dir.name}: working tree is not clean.\n${git.runOrNull("status", "--short").orEmpty()}")
 		return git

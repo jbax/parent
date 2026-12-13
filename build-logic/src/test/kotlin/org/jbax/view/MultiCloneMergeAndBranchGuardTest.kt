@@ -25,14 +25,14 @@ class MultiCloneMergeAndBranchGuardTest {
 		File(base, "build.gradle.kts").writeText("plugins { id(\"java\") }\n")
 		File(base, "src/main/java").mkdirs()
 		File(base, "src/main/java/Base.java").writeText("public class Base {}\n")
-		base.gitInitAndCommit("base init", branch = "main")
+		base.gitInitAndCommit("base init")
 
 		val text = reactor.dir("text")
 		File(text, "settings.gradle.kts").writeText("rootProject.name = \"text\"\n")
 		File(text, "build.gradle.kts").writeText("plugins { id(\"java\") }\ndependencies { implementation(project(\":base\")) }\n")
 		File(text, "src/main/java").mkdirs()
 		File(text, "src/main/java/Text.java").writeText("public class Text { Base b; }\n")
-		text.gitInitAndCommit("text init", branch = "main")
+		text.gitInitAndCommit("text init")
 
 		val views = root.dir("views")
 		val source = views.dir("source")
@@ -72,14 +72,14 @@ class MultiCloneMergeAndBranchGuardTest {
 	fun `worktree clone build fails immediately when any single module switches branch or detaches HEAD`() {
 		val (parent, views, _) = setupReactor()
 		val cloneDir = clone(parent, views, "branch-guard")
-		val expectedBranch = ViewManifest.read(cloneDir).branch
+		val expectedBranch = cloneDir.viewBranch()
 
 		/// 1. Clean uniform tree builds normally.
 		val ok = cloneDir.gradleRunner(":text:compileJava", "--warning-mode=all").buildOk()
 		assertFalse(ok.output.contains("Starting an external process at configuration time"), ok.output)
 
 		/// 2. Switching ONE module in the cloned tree to a rogue branch fails the build immediately.
-		val textWt = GitRepo(File(cloneDir, "modules/text"))
+		val textWt = cloneDir.moduleGit("text")
 		textWt.run("checkout", "-qb", "rogue-branch")
 		val switchedFail = cloneDir.gradleRunner(":text:compileJava").buildAndFail()
 		assertTrue(switchedFail.output.contains("Worktree branch-uniformity invariant violated"), switchedFail.output)
@@ -141,9 +141,7 @@ class MultiCloneMergeAndBranchGuardTest {
 	}
 
 	@Test
-	fun `conflicting parallel clones preserve zero split-brain, emit conflict report, fire inbox and webhook, and clear after resolution`() {
-		val server = startDynamicWireMock()
-		try {
+	fun `conflicting parallel clones preserve zero split-brain, emit conflict report, fire inbox and webhook, and clear after resolution`() = withDynamicWireMock { server ->
 			server.stubFor(post(urlEqualTo("/webhook")).willReturn(aResponse().withStatus(200)))
 
 			val inboxDir = File(root, "escalation-inbox")
@@ -209,9 +207,6 @@ class MultiCloneMergeAndBranchGuardTest {
 			assertTrue(File(base, "clean-base.txt").isFile)
 			assertTrue(File(text, "shared.txt").readText().contains("line-from-B"))
 			assertFalse(reportFile.exists(), "Stale conflict report should be removed after clean merge")
-		} finally {
-			server.stop()
-		}
 	}
 
 	@Test
@@ -247,9 +242,7 @@ class MultiCloneMergeAndBranchGuardTest {
 	}
 
 	@Test
-	fun `phase 2 mid-merge conflict rolls back already-merged repo and survives notification server outage`() {
-		val server = startDynamicWireMock()
-		try {
+	fun `phase 2 mid-merge conflict rolls back already-merged repo and survives notification server outage`() = withDynamicWireMock { server ->
 			/// Notification server is completely broken (503) - must NEVER mask the real Git error!
 			server.stubFor(post(urlEqualTo("/webhook")).willReturn(aResponse().withStatus(503)))
 			val (parent, views, repos) = setupReactor(
@@ -280,8 +273,5 @@ class MultiCloneMergeAndBranchGuardTest {
 			assertEquals(baseShaBefore, GitRepo(base).requireHeadSha())
 			assertFalse(File(base, "base-phase2.txt").exists())
 			assertTrue(File(cloneDir, ViewEscalationNotifier.FILE_CONFLICT_REPORT).isFile)
-		} finally {
-			server.stop()
-		}
 	}
 }

@@ -111,7 +111,7 @@ class ExtensionDirConfigTest {
 		val parent = workspace()
 		File(parent, "gradle/profiles.local.properties").writeText("local.run=help\nlocal.choose=help\n")
 
-		val profiles = loadReactorProfiles(parent, emptyMap(), emptyMap())
+		val profiles = loadReactorProfiles(parent)
 
 		assertTrue(profiles.containsKey("tracked"), profiles.keys.toString())
 		assertTrue(profiles.containsKey("local"), profiles.keys.toString())

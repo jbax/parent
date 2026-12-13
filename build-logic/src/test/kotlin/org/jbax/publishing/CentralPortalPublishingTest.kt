@@ -67,7 +67,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 		)
 		if (signingKey != null) lines += "signing.key=${escapeProperty(signingKey)}"
 		if (signingPassword != null) lines += "signing.password=${escapeProperty(signingPassword)}"
-		writeText(lines.joinToString("\n") + "\n")
+		writeText(lines.joinToString("\n", postfix = "\n"))
 	}
 
 	private fun createModuleFixture(
@@ -114,7 +114,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 			$centralBlock$secretsLine
 			""".trimIndent()
 		)
-		if (viewProps != null) File(dir, "gradle.view.properties").writeText(viewProps)
+		viewProps?.let { dir.writeFile("gradle.view.properties", it) }
 		File(dir, "src/main/java/org/jbax/demo").mkdirs()
 		File(dir, "src/main/java/org/jbax/demo/Demo.java").writeText(
 			"package org.jbax.demo;\n/// Demo public API.\npublic final class Demo { public static String hi() { return \"hi\"; } }\n"

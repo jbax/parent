@@ -489,6 +489,11 @@ internal fun sha256Hex(text: String): String = toHexString(java.security.Message
 /// Writes UTF-8 `content` to this file, creating parent directories if needed.
 internal fun File.writeUtf8(content: String): File = apply { parentFile?.ensureDir(); writeText(content, Charsets.UTF_8) }
 
+/// Fails with `<label> already exists: <path>` when this file or directory already exists.
+internal fun File.requireAbsent(label: String, pathText: String = path) {
+	if (exists()) fail("$label already exists: $pathText")
+}
+
 /// Moves `source` to `target` replacing any existing target, falling back to non-atomic move across filesystems.
 internal fun moveFileAtomically(source: Path, target: Path) {
 	try {
@@ -563,8 +568,9 @@ fun runCommandBytes(dir: File? = null, command: List<String>, timeoutSeconds: Lo
 	val proc = builder.start()
 	val stdoutBuf = ByteArrayOutputStream()
 	val stderrBuf = ByteArrayOutputStream()
-	val stdoutThread = Thread { proc.inputStream.use { it.copyTo(stdoutBuf) } }.apply { isDaemon = true; start() }
-	val stderrThread = Thread { proc.errorStream.use { it.copyTo(stderrBuf) } }.apply { isDaemon = true; start() }
+	fun drainAsync(stream: InputStream, buf: ByteArrayOutputStream): Thread = Thread { stream.use { it.copyTo(buf) } }.apply { isDaemon = true; start() }
+	val stdoutThread = drainAsync(proc.inputStream, stdoutBuf)
+	val stderrThread = drainAsync(proc.errorStream, stderrBuf)
 	if (timeoutSeconds > 0L && !proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
 		proc.destroyForcibly(); stdoutThread.join(2000L); stderrThread.join(2000L)
 		fail("$label timed out after ${timeoutSeconds}s")
@@ -639,36 +645,32 @@ fun Project.isExplicitStaticAnalysisRequested(keyword: String): Boolean {
 }
 
 /// Resolves the `libs.versions.toml` file from explicit `reactor.catalog.file`, this build's `gradle/`, `<modulesDir>/gradle/`, or a sibling reactor.
+private fun Settings.catalogSearchDirs(): List<File> {
+	val reactorBuildDirectory = reactorBuildDirectoryName()
+	val modulesDir = getReactorSetting(ReactorConfig.KEY_MODULES_DIR)?.let { resolvePath(rootDir, it) }
+	return buildList {
+		add(rootDir.gradleDir)
+		if (modulesDir != null) add(modulesDir.gradleDir)
+		add(rootDir / "../${ReactorConfig.DIR_GRADLE}")
+		add(rootDir / "../$reactorBuildDirectory/${ReactorConfig.DIR_GRADLE}")
+	}.distinctBy { it.canonicalPath }
+}
+
+/// Locates `libs.versions.toml` via `reactor.catalog.file`, this build's `gradle/`, `<modulesDir>/gradle/`, or a sibling reactor.
 fun Settings.resolveLibsCatalogFile(): File {
 	getReactorSetting(ReactorConfig.KEY_CATALOG_FILE)?.let { explicit ->
 		val file = resolvePath(rootDir, explicit)
 		if (file.isFile) return file
 		fail("Configured ${ReactorConfig.KEY_CATALOG_FILE} does not exist: ${file.canonicalPath}")
 	}
-	val reactorBuildDirectory = reactorBuildDirectoryName()
-	val modulesDir = getReactorSetting(ReactorConfig.KEY_MODULES_DIR)?.let { resolvePath(rootDir, it) }
-	val searchDirs = buildList {
-		add(rootDir.gradleDir)
-		if (modulesDir != null) add(modulesDir.gradleDir)
-		add(rootDir / "../${ReactorConfig.DIR_GRADLE}")
-		add(rootDir / "../$reactorBuildDirectory/${ReactorConfig.DIR_GRADLE}")
-	}.distinctBy { it.canonicalPath }
+	val searchDirs = catalogSearchDirs()
 	return searchDirs.map { it / "libs.versions.toml" }.firstOrNull { it.isFile }
 		?: fail("org.jbax.shared-catalogs could not find libs.versions.toml. Searched: ${searchDirs.joinToString { it.canonicalPath }}. Set ${ReactorConfig.KEY_CATALOG_FILE} or ${ReactorConfig.KEY_BUILD_DIR} in gradle/reactor.properties or pass -P${ReactorConfig.KEY_BUILD_DIR}=<dir>.")
 }
 
 /// Resolves `release.versions.toml` from this build's `gradle/`, `<modulesDir>/gradle/`, or a sibling reactor, or null when absent.
-fun Settings.resolveReleaseCatalogFile(): File? {
-	val reactorBuildDirectory = reactorBuildDirectoryName()
-	val modulesDir = getReactorSetting(ReactorConfig.KEY_MODULES_DIR)?.let { resolvePath(rootDir, it) }
-	val searchDirs = buildList {
-		add(rootDir.gradleDir)
-		if (modulesDir != null) add(modulesDir.gradleDir)
-		add(rootDir / "../${ReactorConfig.DIR_GRADLE}")
-		add(rootDir / "../$reactorBuildDirectory/${ReactorConfig.DIR_GRADLE}")
-	}.distinctBy { it.canonicalPath }
-	return searchDirs.map { it / "release.versions.toml" }.firstOrNull { it.isFile }
-}
+fun Settings.resolveReleaseCatalogFile(): File? =
+	catalogSearchDirs().map { it / "release.versions.toml" }.firstOrNull { it.isFile }
 
 /// Locates the `gradle/` directory containing `libs.versions.toml` for this build or its sibling reactor.
 fun Settings.resolveCatalogDirectory(): File = resolveLibsCatalogFile().parentFile
@@ -1549,22 +1551,25 @@ class SharedCatalogsSettingsPlugin @javax.inject.Inject constructor(private val 
 			repositories.mavenCentral()
 			repositories.gradlePluginPortal()
 			versionCatalogs {
-				if (libsFile.canonicalFile != defaultLibsFile.canonicalFile) {
-					create(ReactorConfig.CATALOG_LIBS) { from(objects.fileCollection().from(libsFile)) }
-				}
-				if (releaseFile != null) {
-					create(ReactorConfig.CATALOG_RELEASE) { from(objects.fileCollection().from(releaseFile)) }
+				listOfNotNull(
+					if (libsFile.canonicalFile != defaultLibsFile.canonicalFile) ReactorConfig.CATALOG_LIBS to libsFile else null,
+					releaseFile?.let { ReactorConfig.CATALOG_RELEASE to it }
+				).forEach { (catalogName, catalogFile) ->
+					create(catalogName) { from(objects.fileCollection().from(catalogFile)) }
 				}
 			}
 		}
 	}
 }
 
+/// Marks `isOss = true` when the module has not explicitly set `extra["isOss"]`.
+internal fun Project.markDefaultOss() {
+	if (!extensions.extraProperties.has("isOss")) extensions.extraProperties["isOss"] = true
+}
+
 /// Shared standard module conventions applied by both `org.jbax.internal-conventions` and top-level `org.jbax.publishing-conventions`.
 internal fun Project.applyStandardModuleConventions(defaultIsOss: Boolean) {
-	if (defaultIsOss && !extensions.extraProperties.has("isOss")) {
-		extensions.extraProperties["isOss"] = true
-	}
+	if (defaultIsOss) markDefaultOss()
 	if (extraBoolean(ReactorConfig.EXTRA_STANDARD_CONVENTIONS_APPLIED)) return
 	extensions.extraProperties[ReactorConfig.EXTRA_STANDARD_CONVENTIONS_APPLIED] = true
 	listOf(

@@ -183,20 +183,15 @@ class StrictTestEnforcementTest {
 		val ignoredMethod = SampleAnnotatedMethods::class.java.getDeclaredMethod("ignoredMethod")
 		val normalMethod = SampleAnnotatedMethods::class.java.getDeclaredMethod("normalMethod")
 
-		val classErr = assertThrows(IllegalStateException::class.java) {
-			transformer.transform(testAnnotationProxy(true), SampleIgnoredClass::class.java, null, null)
+		fun assertRejected(enabled: Boolean, clazz: Class<*>?, method: Method?, expected: String) {
+			val err = assertThrows(IllegalStateException::class.java) {
+				transformer.transform(testAnnotationProxy(enabled), clazz, null, method)
+			}
+			assertTrue(err.message!!.contains(expected), err.message)
 		}
-		assertTrue(classErr.message!!.contains("@Ignore"), classErr.message)
-
-		val methodErr = assertThrows(IllegalStateException::class.java) {
-			transformer.transform(testAnnotationProxy(true), null, null, ignoredMethod)
-		}
-		assertTrue(methodErr.message!!.contains("ignoredMethod"), methodErr.message)
-
-		val disabledErr = assertThrows(IllegalStateException::class.java) {
-			transformer.transform(testAnnotationProxy(false), null, null, normalMethod)
-		}
-		assertTrue(disabledErr.message!!.contains("enabled = false"), disabledErr.message)
+		assertRejected(true, SampleIgnoredClass::class.java, null, "@Ignore")
+		assertRejected(true, null, ignoredMethod, "ignoredMethod")
+		assertRejected(false, null, normalMethod, "enabled = false")
 
 		assertDoesNotThrow {
 			transformer.transform(testAnnotationProxy(true), SampleAnnotatedMethods::class.java, null, normalMethod)
@@ -239,7 +234,7 @@ class StrictTestEnforcementTest {
 	fun `enforceStrictTests precedence follows CLI over project ext over gradle ext over reactor properties over default true`() {
 		val project = tempDir.testProject()
 		val gradleExtra = (project.gradle as ExtensionAware).extensions.extraProperties
-		val reactorProps = File(tempDir, "gradle/reactor.properties").apply { parentFile.mkdirs() }
+		val reactorProps = tempDir.writeFile("gradle/reactor.properties", "")
 
 		assertTrue(project.isStrictTestsEnabled())
 
@@ -295,7 +290,7 @@ class StrictTestEnforcementTest {
 	@org.junit.jupiter.api.Test
 	fun `require-executed precedence follows CLI over reactor properties over default false`() {
 		val project = tempDir.testProject()
-		val reactorProps = File(tempDir, "gradle/reactor.properties").apply { parentFile.mkdirs() }
+		val reactorProps = tempDir.writeFile("gradle/reactor.properties", "")
 
 		assertFalse(project.isRequireExecutedTestsEnabled())
 

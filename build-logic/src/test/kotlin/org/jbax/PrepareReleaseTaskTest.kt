@@ -60,8 +60,8 @@ class PrepareReleaseTaskTest {
 			$extraProps
 			"""
 		)
-		val src = File(projectDir, "src/main/java/org/example/Greeter.java").apply { parentFile.mkdirs() }
-		src.writeText(
+		projectDir.writeLines(
+			"src/main/java/org/example/Greeter.java",
 			"""
 			package org.example;
 
@@ -70,7 +70,7 @@ class PrepareReleaseTaskTest {
 				/// Returns greeting text.
 				public String hello() { return "hello"; }
 			}
-			""".trimIndent() + "\n"
+			"""
 		)
 		projectDir.writeStandardGitIgnore()
 		if (withDocs) {
@@ -78,18 +78,10 @@ class PrepareReleaseTaskTest {
 			File(projectDir, "docs/templates/README.md").writeText("# Sample Lib\n\nSimple library documentation.\n")
 			File(projectDir, "README.md").writeText("# Sample Lib\n\nSimple library documentation.\n")
 		}
-		return projectDir.gitInitAndCommit("initial release candidate", branch = "main")
+		return projectDir.gitInitAndCommit("initial release candidate")
 	}
 
-	private fun runGradle(vararg args: String): BuildResult =
-		GradleRunner.create().withProjectDir(projectDir)
-			.withArguments(args.toList() + "--stacktrace")
-			.withPluginClasspath().build()
-
-	private fun runGradleFail(vararg args: String): BuildResult =
-		GradleRunner.create().withProjectDir(projectDir)
-			.withArguments(args.toList() + "--stacktrace")
-			.withPluginClasspath().buildAndFail()
+	private fun runGradle(vararg args: String, fail: Boolean = false): BuildResult = projectDir.runGradleResult(*args, expectFailure = fail)
 
 	@Test
 	fun `increments initial, patch, minor, major, explicit versions with v-prefixed annotated tags and aligns tag versioning`() {
@@ -136,7 +128,7 @@ class PrepareReleaseTaskTest {
 		assertTrue(git.tagExists("v3.4.5"))
 
 		/// Duplicate tag refused cleanly.
-		val dup = runGradleFail("prepareRelease", "--release-version=3.4.5")
+		val dup = runGradle("prepareRelease", "--release-version=3.4.5", fail = true)
 		assertTrue(dup.output.contains("already exists"), dup.output)
 	}
 
@@ -160,7 +152,7 @@ class PrepareReleaseTaskTest {
 		)
 
 		/// Failing custom gate prevents tag creation!
-		val failed = runGradleFail("prepareRelease", "-PfailGate=true")
+		val failed = runGradle("prepareRelease", "-PfailGate=true", fail = true)
 		assertTrue(failed.output.contains("custom quality gate failed"), failed.output)
 		assertFalse(git.tagExists("v1.0.0"), "no tag may be created when a configured gate fails")
 
@@ -171,7 +163,7 @@ class PrepareReleaseTaskTest {
 		assertTrue(git.tagExists("v1.0.0"))
 
 		/// Missing configured gate task fails loudly before tagging.
-		val missing = runGradleFail("prepareRelease", "-Preactor.release.prepare.tasks=javadoc,nonExistentGate")
+		val missing = runGradle("prepareRelease", "-Preactor.release.prepare.tasks=javadoc,nonExistentGate", fail = true)
 		assertTrue(missing.output.contains("nonExistentGate"), missing.output)
 		assertFalse(git.tagExists("v1.0.1"))
 	}
@@ -182,26 +174,24 @@ class PrepareReleaseTaskTest {
 
 		/// 1. Template updated without re-rendering README -> prepareRelease fails and creates no tag!
 		git.commitFile("docs/templates/README.md", "# Sample Lib\n\nUpdated template prose.\n", "update template only")
-		val stale = runGradleFail("prepareRelease")
+		val stale = runGradle("prepareRelease", fail = true)
 		assertTrue(stale.output.contains("out of date with template"), stale.output)
 		assertFalse(git.tagExists("v1.0.0"))
 
 		/// Render & commit cleanly.
 		runGradle("render-docs")
-		git.run("add", ".")
-		git.run("commit", "-m", "render updated docs")
+		git.commitAll("render updated docs")
 
 		/// 2. Direct edit to README.md -> rescues prose to template, fails build, creates NO tag!
 		File(projectDir, "README.md").writeText("# Sample Lib\n\nEdited rendered README directly.\n")
-		val directEdit = runGradleFail("prepareRelease")
+		val directEdit = runGradle("prepareRelease", fail = true)
 		assertTrue(directEdit.output.contains("Direct edit detected"), directEdit.output)
 		assertTrue(File(projectDir, "docs/templates/README.md").readText().contains("Edited rendered README directly."))
 		assertFalse(git.tagExists("v1.0.0"))
 
 		/// 3. Re-render, commit rescued template, and prepareRelease succeeds!
 		runGradle("render-docs")
-		git.run("add", ".")
-		git.run("commit", "-m", "commit rescued template")
+		git.commitAll("commit rescued template")
 		runGradle("prepareRelease")
 		assertTrue(git.tagExists("v1.0.0"))
 	}
@@ -211,30 +201,30 @@ class PrepareReleaseTaskTest {
 		val git = setupModule()
 
 		/// Conflicting flags.
-		val conflict = runGradleFail("prepareRelease", "--major", "--minor")
+		val conflict = runGradle("prepareRelease", "--major", "--minor", fail = true)
 		assertTrue(conflict.output.contains("at most one"), conflict.output)
 
 		/// Dirty working tree.
 		File(projectDir, "untracked.txt").writeText("dirty\n")
-		val dirty = runGradleFail("prepareRelease")
+		val dirty = runGradle("prepareRelease", fail = true)
 		assertTrue(dirty.output.contains("working tree is not clean"), dirty.output)
 		assertFalse(git.tagExists("v1.0.0"))
 		File(projectDir, "untracked.txt").delete()
 
 		/// Shared plain view rejected.
-		val sharedFail = runGradleFail(
+		val sharedFail = runGradle(
 			"prepareRelease",
 			"-Preactor.view=sample-lib",
-			"-Preactor.view.kind=shared"
+			"-Preactor.view.kind=shared", fail = true
 		)
 		assertTrue(sharedFail.output.contains("Refusing to prepare release from shared view"), sharedFail.output)
 		assertFalse(git.tagExists("v1.0.0"))
 
 		/// Release-tag view rejected (already a detached tag checkout).
-		val releaseTagFail = runGradleFail(
+		val releaseTagFail = runGradle(
 			"prepareRelease",
 			"-Preactor.view=sample-lib",
-			"-Preactor.view.kind=release-tag"
+			"-Preactor.view.kind=release-tag", fail = true
 		)
 		assertTrue(releaseTagFail.output.contains("Refusing to prepare release from release-tag view"), releaseTagFail.output)
 		assertFalse(git.tagExists("v1.0.0"))
@@ -289,7 +279,7 @@ class PrepareReleaseTaskTest {
 
 		/// 4. REACTOR publish is ALSO blocked when reactor.publish.require-release-tag-view=true!
 		git.run("tag", "-a", "sample-lib_jdk27.1.0.0", "-m", "Release 1.0.0")
-		val reactorPublishFail = runGradleFail("publish", "-PtargetJdk=27")
+		val reactorPublishFail = runGradle("publish", "-PtargetJdk=27", fail = true)
 		assertTrue(reactorPublishFail.output.contains("reactor.publish.require-release-tag-view=true"), reactorPublishFail.output)
 
 		/// 5. Detached viewFromTag (release-tag) view publishes cleanly!
@@ -312,7 +302,7 @@ class PrepareReleaseTaskTest {
 			"reactor.group=org.example\nreactor.test.framework=none\nreactor.version.initial=1.0.0\nreactor.release.tag.format=v{version}\n",
 			"remove prepare.tasks"
 		)
-		val missingGates = runGradleFail("prepareRelease")
+		val missingGates = runGradle("prepareRelease", fail = true)
 		assertTrue(missingGates.output.contains("Missing required setting 'reactor.release.prepare.tasks'"), missingGates.output)
 		assertFalse(git.tagExists("v1.0.0"))
 
@@ -322,7 +312,7 @@ class PrepareReleaseTaskTest {
 			"reactor.group=org.example\nreactor.test.framework=none\nreactor.version.initial=1.0.0\nreactor.release.prepare.tasks=\n",
 			"remove tag.format"
 		)
-		val missingTagFormat = runGradleFail("prepareRelease")
+		val missingTagFormat = runGradle("prepareRelease", fail = true)
 		assertTrue(missingTagFormat.output.contains("Missing required setting 'reactor.release.tag.format'"), missingTagFormat.output)
 		assertFalse(git.tagExists("v1.0.0"))
 
@@ -332,7 +322,7 @@ class PrepareReleaseTaskTest {
 			"reactor.group=org.example\nreactor.test.framework=none\nreactor.release.tag.format=v{version}\nreactor.release.prepare.tasks=\n",
 			"remove version.initial"
 		)
-		val missingInitial = runGradleFail("prepareRelease")
+		val missingInitial = runGradle("prepareRelease", fail = true)
 		assertTrue(missingInitial.output.contains("Missing required setting 'reactor.version.initial'"), missingInitial.output)
 		assertFalse(git.tagExists("v1.0.0"))
 
