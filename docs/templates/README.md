@@ -58,7 +58,7 @@ dependencies {
 }
 ```
 
-> Verified on `resilience4j/resilience4j` (29 modules, 27 published jars + BOM + internal test helper):
+> Verified on [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) (29 modules, 27 published jars + BOM + internal test helper) -- forked migration at [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) (`case-study-resilience4j` branch) with full walkthrough and reproduction commands in @@SECTION_LINK(case-study-resilience4j.md, Case study: migrating resilience4j onto parent):
 > - Build scripts shrank from `855 -> 323 LOC (-62.2%)` with `37 -> 0` imperative blocks and `80 -> 1 LOC` for `resilience4j-bom`
 > - Full test suite dropped from `4m 46s -> 48s` (`2,611/2,611` tests passing, `+74` micronaut tests fixed), plus `5/5` JMH modules (`29` benchmarks) compiled with zero third-party JMH plugin
 > - Partial view (`circuitbreaker` + `retry`) configured `4/29` modules in `387 ms` and ran all `386` tests in `9.95s`
@@ -118,6 +118,7 @@ Deep configuration tables, migration steps, and walkthroughs live in the dedicat
 | Guide | What it covers |
 |---|---|
 | @@SECTION_LINK(migration.md, Migrating existing gradle, maven, and monorepo projects) | Starting from scratch with `initializeModule`, wave-by-wave gradle and maven migration, monorepo setups, and nested multi-project composite builds |
+| @@SECTION_LINK(case-study-resilience4j.md, Case study: migrating resilience4j onto parent) | Full before/after migration scorecard, code snippets, and copy-pasteable reproduction commands for [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j) |
 | @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones) | Filtering with `-Preactor.view`, shared IDE views, multi-repo and monorepo `viewClone` workflows, atomic `viewMerge`, structural refactors, and standalone `bin/view-clone` |
 | @@SECTION_LINK(configuration-and-audits.md, Configuration, module DSL, and workspace audits) | Layered `reactor.properties` keys (OSGi, JMH, auto-BOM, shared dependencies, multi-developer poms), `ReactorDsl` helpers (`apiModules`, `optionalImplementation`, `bomPlatform`), `checkReactorHealth`, `auditBuildSystem`, memory tuning, and upgrading gradle |
 | @@SECTION_LINK(fast-builds-and-profiles.md, Fast builds, named profiles, and binary dependencies) | Opt-in JaCoCo/SpotBugs/CPD, universal `-P`/`-D` overrides, named profiles (`quickcheck`, `deployall`) with timeouts, and binary jar substitution (`reactor.deps.binary`) |
