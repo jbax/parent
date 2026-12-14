@@ -11,6 +11,7 @@ import java.nio.file.*
 /// Creates a plain (non-branching) reactor view pointing at the real reactor modules.
 abstract class CreateViewTask : ViewTask() {
 	@get:Input @get:Optional abstract val module: Property<String>
+	@get:Input @get:Optional abstract val all: Property<Boolean>
 	@get:Input @get:Optional abstract val viewName: Property<String>
 	@get:Input @get:Optional abstract val jvmArgs: Property<String>
 	@get:Input @get:Optional abstract val dependents: Property<Boolean>
@@ -19,9 +20,11 @@ abstract class CreateViewTask : ViewTask() {
 
 	@get:Internal private val taskSubprojectNames: List<String> = project.subprojects.map { it.name }.sorted()
 
-	@Option(option = "module", description = "Target reactor module (required).")
+	@Option(option = "module", description = "Target reactor module(s), comma-separated.")
 	fun setModuleOption(value: String) { module.set(value) }
-	@Option(option = "view-name", description = "View directory name; defaults to the module name.")
+	@Option(option = "all", description = "Include every discovered reactor module.")
+	fun setAllOption(value: Boolean) { all.set(value) }
+	@Option(option = "view-name", description = "View directory name; defaults to the module name or 'all'.")
 	fun setViewNameOption(value: String) { viewName.set(value) }
 	@Option(option = "jvm-args", description = "Gradle daemon JVM args for the view.")
 	fun setJvmArgsOption(value: String) { jvmArgs.set(value) }
@@ -36,16 +39,26 @@ abstract class CreateViewTask : ViewTask() {
 	fun createView() {
 		val discoveredModules = reactorModules(taskRootDir, taskModulesRoot, taskConfig.ignoredDirs())
 		val availableModules = if (taskConfig.view != null) taskSubprojectNames else discoveredModules.names().sorted()
-		val rawModules = module.requireText("${viewUsage("createView", "--module=<name[,name]> [--view-name=<slug>] [--dependents] [--profile=<name>] [--lock-profile]")}\nAvailable modules: ${availableModules.csv()}")
-		val targetModules = parseCsvList(rawModules).map { it.removePrefix(":") }.distinct()
-		if (targetModules.isEmpty()) fail("${viewUsage("createView", "--module=<name[,name]> [--view-name=<slug>] [--dependents] [--profile=<name>] [--lock-profile]")}\nAvailable modules: ${availableModules.csv()}")
-		targetModules.forEach { mod ->
-			validateSlug(mod)
-			val targetModule = taskModulesRoot / mod
-			if (!targetModule.buildFile.isFile && !targetModule.isNestedBuild()) fail("'$mod' is not a reactor module.\nAvailable modules: ${availableModules.csv()}")
+		val usageArgs = "--module=<name[,name]>|--all [--view-name=<slug>] [--dependents] [--profile=<name>] [--lock-profile]"
+		val isAll = all.isTrue
+		if (isAll && module.text != null) fail("Cannot combine --all with --module.")
+		if (isAll && dependents.isTrue) fail("Cannot combine --all with --dependents.")
+
+		val targetModules = if (isAll) {
+			discoveredModules.names().sorted().ifEmpty { fail("No reactor modules discovered under ${taskModulesRoot.absolutePath}.") }
+		} else {
+			val parsed = parseCsvList(module.text.orEmpty()).map { it.removePrefix(":") }.distinct()
+			if (parsed.isEmpty()) fail("${viewUsage("createView", usageArgs)}\nAvailable modules: ${availableModules.csv()}")
+			parsed.forEach { mod ->
+				validateSlug(mod)
+				val targetModule = taskModulesRoot / mod
+				if (!targetModule.buildFile.isFile && !targetModule.isNestedBuild()) fail("'$mod' is not a reactor module.\nAvailable modules: ${availableModules.csv()}")
+			}
+			parsed
 		}
 
-		val name = viewName.textOr(targetModules.joinToString("-")).also(::validateSlug)
+		val defaultName = if (isAll) "all" else targetModules.joinToString("-")
+		val name = viewName.textOr(defaultName).also(::validateSlug)
 		val viewsDir = resolvedViewsRoot()
 		val viewDir = viewsDir / name
 		if (Files.isSymbolicLink(viewDir.toPath())) fail("Refusing to replace symlinked view directory: ${viewDir.absolutePath}")
@@ -74,7 +87,11 @@ abstract class CreateViewTask : ViewTask() {
 		writeManifest(viewDir, plan, discoveredModules)
 		(viewDir / ".view-build.sha256").delete()
 
-		val targetSummary = if (targetModules.size == 1) "module: ${targetModules.single()}" else "modules: ${targetModules.csv()}"
+		val targetSummary = when {
+			isAll -> "all ${targetModules.size} modules"
+			targetModules.size == 1 -> "module: ${targetModules.single()}"
+			else -> "modules: ${targetModules.csv()}"
+		}
 		logger.lifecycle("View ready for $targetSummary")
 		logger.lifecycle("Open this folder as a project in IntelliJ: ${viewDir.absolutePath}")
 	}

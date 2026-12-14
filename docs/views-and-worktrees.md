@@ -123,6 +123,11 @@ cd build/views/text
     --dependents \
     --jvm-args="-Xmx8g -XX:MaxMetaspaceSize=1g"
   ```
+- Full-reactor views (every discovered module and nested build) are supported with `--all`, which defaults `--view-name` to `all` and pairs directly with `viewClone` for workspace-wide cleanup sweeps:
+  ```bash
+  ./gradlew createView --all
+  ./gradlew viewClone --source-view=all --slug=cleanup-sweep
+  ```
 - Publishing is turned off, refusing both `publish` and `publishToMavenLocal` so a partial workspace can't accidentally publish packages
 
 ## Part 3: Full end-to-end isolated git worktree workflow

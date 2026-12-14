@@ -14,17 +14,21 @@ abstract class ExclusiveTestResourceService : BuildService<BuildServiceParameter
 /// Resolves the `testArtifacts` configuration of another reactor module (`testImplementation(testArtifacts(":base"))`).
 fun DependencyHandler.testArtifacts(path: String): Dependency = project(mapOf("path" to path, "configuration" to "testArtifacts"))
 
+private val BOM_FALLBACK_CONFIGS = listOf("implementation", "compileOnly", "testImplementation", "annotationProcessor", "testAnnotationProcessor")
+
 private fun unwrapNotation(notation: Any): Any =
 	if (notation is ProviderConvertible<*>) notation.asProvider() else notation
+
+private fun DependencyHandler.addUnwrapped(config: String, unwrapped: Any) {
+	if (unwrapped is Provider<*>) addProvider(config, unwrapped) else add(config, unwrapped)
+}
 
 private fun DependencyHandler.addToNamedOrFallback(primaryConfig: String, fallbackConfigs: List<String>, notation: Any) {
 	val unwrapped = unwrapNotation(notation)
 	try {
-		if (unwrapped is Provider<*>) addProvider(primaryConfig, unwrapped) else add(primaryConfig, unwrapped)
+		addUnwrapped(primaryConfig, unwrapped)
 	} catch (_: UnknownConfigurationException) {
-		fallbackConfigs.forEach { cfg ->
-			if (unwrapped is Provider<*>) addProvider(cfg, unwrapped) else add(cfg, unwrapped)
-		}
+		fallbackConfigs.forEach { addUnwrapped(it, unwrapped) }
 	}
 }
 
@@ -40,59 +44,37 @@ fun DependencyHandler.optionalApi(vararg notations: Any) {
 
 /// Declares one or more dependencies on the auto-created `jmhImplementation` configuration (no-op when JMH is disabled).
 fun DependencyHandler.jmhImplementation(vararg notations: Any) {
-	notations.forEach { notation ->
-		val unwrapped = unwrapNotation(notation)
-		try {
-			if (unwrapped is Provider<*>) addProvider("jmhImplementation", unwrapped) else add("jmhImplementation", unwrapped)
-		} catch (_: UnknownConfigurationException) {
-			return
-		}
-	}
+	notations.forEach { addToNamedOrFallback("jmhImplementation", emptyList(), it) }
 }
 
 /// Applies a BOM `platform(...)` across implementation, compileOnly, test, annotation processor, and testFixtures configurations.
 fun DependencyHandler.bomPlatform(notation: Any) {
 	val unwrapped = unwrapNotation(notation)
-	val plat = if (unwrapped is Provider<*>) {
-		@Suppress("UNCHECKED_CAST")
-		platform(unwrapped as Provider<MinimalExternalModuleDependency>)
-	} else {
-		platform(unwrapped)
-	}
-	addToNamedOrFallback(
-		ReactorConfig.CONFIG_BOM_PLATFORM,
-		listOf("implementation", "compileOnly", "testImplementation", "annotationProcessor", "testAnnotationProcessor"),
-		plat
-	)
+	@Suppress("UNCHECKED_CAST")
+	val plat = if (unwrapped is Provider<*>) platform(unwrapped as Provider<MinimalExternalModuleDependency>) else platform(unwrapped)
+	addToNamedOrFallback(ReactorConfig.CONFIG_BOM_PLATFORM, BOM_FALLBACK_CONFIGS, plat)
 }
 
 /// Applies a catalog BOM `platform(...)` across implementation, compileOnly, test, annotation processor, and testFixtures configurations.
 fun DependencyHandler.bomPlatform(notation: Provider<MinimalExternalModuleDependency>) {
-	val plat = platform(notation)
-	addToNamedOrFallback(
-		ReactorConfig.CONFIG_BOM_PLATFORM,
-		listOf("implementation", "compileOnly", "testImplementation", "annotationProcessor", "testAnnotationProcessor"),
-		plat
-	)
+	addToNamedOrFallback(ReactorConfig.CONFIG_BOM_PLATFORM, BOM_FALLBACK_CONFIGS, platform(notation))
 }
 
 private fun Project.siblingProjectDep(raw: String): Dependency =
 	dependencies.project(mapOf("path" to ":${resolveSiblingModuleName(raw)}"))
 
-/// Adds one or more sibling reactor modules to `api` (resolving exact name or `<reactor.name>-<name>`).
-fun Project.apiModules(vararg modules: String) {
-	modules.forEach { dependencies.add("api", siblingProjectDep(it)) }
+private fun Project.addSiblingModules(config: String, modules: Array<out String>) {
+	modules.forEach { dependencies.add(config, siblingProjectDep(it)) }
 }
+
+/// Adds one or more sibling reactor modules to `api` (resolving exact name or `<reactor.name>-<name>`).
+fun Project.apiModules(vararg modules: String) = addSiblingModules("api", modules)
 
 /// Adds one or more sibling reactor modules to `implementation` (resolving exact name or `<reactor.name>-<name>`).
-fun Project.implementationModules(vararg modules: String) {
-	modules.forEach { dependencies.add("implementation", siblingProjectDep(it)) }
-}
+fun Project.implementationModules(vararg modules: String) = addSiblingModules("implementation", modules)
 
 /// Adds one or more sibling reactor modules to `compileOnly` (resolving exact name or `<reactor.name>-<name>`).
-fun Project.compileOnlyModules(vararg modules: String) {
-	modules.forEach { dependencies.add("compileOnly", siblingProjectDep(it)) }
-}
+fun Project.compileOnlyModules(vararg modules: String) = addSiblingModules("compileOnly", modules)
 
 /// Adds one or more sibling reactor modules as optional (`compileOnly` + `testImplementation`).
 fun Project.optionalModules(vararg modules: String) {
@@ -105,9 +87,7 @@ fun Project.optionalApiModules(vararg modules: String) {
 }
 
 /// Adds one or more sibling reactor modules to `testImplementation`.
-fun Project.testModules(vararg modules: String) {
-	modules.forEach { dependencies.add("testImplementation", siblingProjectDep(it)) }
-}
+fun Project.testModules(vararg modules: String) = addSiblingModules("testImplementation", modules)
 
 /// Adds one or more sibling reactor modules' test fixtures (`testImplementation(testFixtures(project(...)))`).
 fun Project.testFixturesModules(vararg modules: String) {
@@ -116,8 +96,7 @@ fun Project.testFixturesModules(vararg modules: String) {
 
 /// Adds one or more sibling reactor modules to `jmhImplementation` (no-op when JMH is disabled or absent).
 fun Project.jmhModules(vararg modules: String) {
-	if (configurations.findByName("jmhImplementation") == null) return
-	modules.forEach { dependencies.add("jmhImplementation", siblingProjectDep(it)) }
+	if (configurations.findByName("jmhImplementation") != null) addSiblingModules("jmhImplementation", modules)
 }
 
 /// Serializes this module's `Test` tasks against any other module claiming the same named resource under parallel execution.
