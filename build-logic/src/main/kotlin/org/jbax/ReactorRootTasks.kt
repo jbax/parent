@@ -27,8 +27,9 @@ internal fun Project.registerReactorRootTasks() {
 	if (hasBuildLogic && reactorViewKind() == ReactorViewKind.REACTOR) {
 		tasks.register("createView", CreateViewTask::class.java) {
 			group = "build"
-			description = "Creates a focused mini-reactor view for one reactor module."
+			description = "Creates a focused or full-reactor view from reactor modules."
 			module.convention(providers.gradleProperty("viewModule"))
+			all.convention(providers.gradleProperty("viewAll").map { it.equals("true", ignoreCase = true) })
 			viewName.convention(providers.gradleProperty("viewName"))
 			viewsRoot.convention(providers.gradleProperty("viewsRoot"))
 			jvmArgs.convention(providers.gradleProperty("viewJvmArgs"))
