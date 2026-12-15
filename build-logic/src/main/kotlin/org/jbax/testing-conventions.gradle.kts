@@ -21,7 +21,6 @@ val requestedTestGroups = parseCsvList(prop("testGroups") ?: reactorConfig.value
 val excludedTestGroups = reactorConfig.excludedTestGroups(moduleName)
 val testReportsEnabled = reactorConfig.boolean(ReactorConfig.KEY_TEST_REPORTS, true)
 val forwardedTestProperties = reactorConfig.csvList(ReactorConfig.KEY_TEST_FORWARD_PROPERTIES)
-val configuredTestJvmArgs = parseWhitespaceArgs(reactorConfig.value(ReactorConfig.KEY_TEST_JVM_ARGS))
 val configuredTestMaxHeap = reactorConfig[ReactorConfig.KEY_TEST_MAX_HEAP]
 val jacocoExplicitlyRequested = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("jacoco", ignoreCase = true) }
 
@@ -42,8 +41,18 @@ tasks.withType<Test>().configureEach {
 	reports.html.required.set(testReportsEnabled)
 	reports.junitXml.required.set(true)
 	reactorConfig.resolveTestTimeout(moduleName, name)?.let { timeout.set(it) }
-	configuredTestMaxHeap?.let { maxHeapSize = it }
-	if (configuredTestJvmArgs.isNotEmpty()) jvmArgs(configuredTestJvmArgs)
+	val taskJvmArgs = reactorConfig.resolveTestJvmArgs(moduleName, name)
+	val extraJvmArgs = mutableListOf<String>()
+	var explicitMaxHeap: String? = null
+	taskJvmArgs.forEach { arg ->
+		when {
+			arg.startsWith("-Xmx") && arg.length > 4 && arg[4] != '=' -> explicitMaxHeap = arg.removePrefix("-Xmx")
+			arg.startsWith("-Xms") && arg.length > 4 && arg[4] != '=' -> minHeapSize = arg.removePrefix("-Xms")
+			else -> extraJvmArgs += arg
+		}
+	}
+	(explicitMaxHeap ?: configuredTestMaxHeap)?.let { maxHeapSize = it }
+	if (extraJvmArgs.isNotEmpty()) jvmArgs(extraJvmArgs)
 	forwardedTestProperties.forEach { forwardConfiguredProperty(it) }
 }
 
@@ -72,7 +81,7 @@ private fun Test.configureFrameworkTests(
 	}
 }
 
-fun registerTestNgSuiteTask(taskName: String, suiteXml: File, verifyExists: Boolean = false) {
+private fun registerTestNgSuiteTask(taskName: String, suiteXml: File, verifyExists: Boolean = false) {
 	registerOptInTestTask(taskName, "Runs TestNG suite ${suiteXml.name}.") {
 		if (verifyExists) doFirst { if (!suiteXml.isFile) fail("BUILD FAILURE: TestNG suite '${suiteXml.path}' not found for task '$taskName'.") }
 		configureTestNg(testReportsEnabled) { suites(suiteXml) }

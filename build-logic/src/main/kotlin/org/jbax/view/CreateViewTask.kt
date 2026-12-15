@@ -81,9 +81,7 @@ abstract class CreateViewTask : ViewTask() {
 		copyBuildDefinition(taskRootDir, viewDir)
 		if (!(viewDir / "gradlew").isFile) fail("Failed to copy gradlew into ${viewDir.absolutePath}")
 		writeViewProperties(viewDir, targetModules.csv(","), name, isDependents, preservedProps, profileSelection)
-		PropertiesFile.read(taskRootDir.gradlePropsFile).removeIf { it.startsWith("reactor.") || it == "org.gradle.jvmargs" }.setIfNotBlank("org.gradle.jvmargs", heap).save(viewDir.gradlePropsFile)
-		viewDir.settingsFile.writeUtf8("${taskRootDir.settingsFile.readUtf8().trimEnd()}\napply(from = \"../${ReactorConfig.DIR_VIEW_REFRESH}/$name.${ReactorConfig.FILE_SETTINGS}\")\n")
-		writeRefreshHook(viewsDir.refreshHookFile(name), viewDir, heap)
+		writeViewBuildFilesWithRefreshHook(taskRootDir, viewsDir, viewDir, name, heap)
 		writeManifest(viewDir, plan, discoveredModules)
 		(viewDir / ".view-build.sha256").delete()
 
@@ -114,12 +112,7 @@ abstract class CreateViewTask : ViewTask() {
 			ReactorConfig.KEY_MODULES_DIR to taskModulesRoot.absoluteFile.unixPath
 		).apply {
 			if (dependents) put(ReactorConfig.KEY_VIEW_DEPENDENTS, "true")
-			val extDirs = extensionDirectories(taskRootDir, taskConfig.allValues())
-			if (extDirs.isNotEmpty()) put(ReactorConfig.KEY_EXTENSIONS_DIR, extDirs.map { it.canonicalFile.unixPath }.csv(","))
-			taskConfig[ReactorConfig.KEY_CATALOG_FILE]?.let { put(ReactorConfig.KEY_CATALOG_FILE, resolvePath(taskRootDir, it).canonicalFile.unixPath) }
-			putAll(preserved)
-			if (profileSelection.profile != null) put(ReactorConfig.KEY_PROFILE, profileSelection.profile) else remove(ReactorConfig.KEY_PROFILE)
-			if (profileSelection.locked) put(ReactorConfig.KEY_PROFILE_LOCK, "true") else remove(ReactorConfig.KEY_PROFILE_LOCK)
+			applySharedViewSettings(profileSelection, preserved = preserved)
 		}
 		writeProperties(viewDir, props)
 	}
@@ -131,11 +124,4 @@ abstract class CreateViewTask : ViewTask() {
 		}
 		writeFileAtomically(viewDir.viewManifestFile, PlainViewManifest(plan.view, plan.targets, plan.mode, taskModulesRoot.absolutePath, plan.modules, plan.participants + privateParticipants, plan.order, plan.cycles, plan.planHash).toJson())
 	}
-
-	private fun writeRefreshHook(hookFile: File, viewDir: File, heap: String) {
-		val template = readClasspathResourceText(javaClass, "/org/jbax/view-refresh.settings.gradle.kts.template", "Missing view refresh template resource.")
-		hookFile.writeUtf8(template.replace("@@REAL_PARENT@@", escapeKotlinString(taskRootDir.absoluteFile.unixPath)).replace("@@VIEW_DIR@@", escapeKotlinString(viewDir.absoluteFile.unixPath)).replace("@@VIEW_JVMARGS@@", escapeKotlinString(heap)))
-	}
-
-	private fun escapeKotlinString(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
 }

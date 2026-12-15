@@ -145,8 +145,16 @@ abstract class ViewCloneTask : ViewTask() {
 			else -> targetDir / "repo/$monorepoSubpath"
 		}
 
+		val buildDefSource = resolveBuildDefinitionSource(root, source)
 		try {
-			copyBuildDefinition(source, targetDir, BUILD_DEF_FILES)
+			if (buildDefSource != source) {
+				copyBuildDefinition(buildDefSource, targetDir)
+				val heap = readPropertiesFile(source.gradlePropsFile).trimmed("org.gradle.jvmargs")
+					?: readPropertiesFile(buildDefSource.gradlePropsFile).trimmed("org.gradle.jvmargs").orEmpty()
+				writeViewBuildFilesWithRefreshHook(buildDefSource, root, targetDir, slugValue, heap)
+			} else {
+				copyBuildDefinition(source, targetDir, BUILD_DEF_FILES)
+			}
 			if (monorepoRoot != null) {
 				val worktreeDir = if (monorepoSubpath.isEmpty()) targetDir.modulesDir else targetDir / "repo"
 				worktreeDir.parentFile.ensureDir()
@@ -163,7 +171,7 @@ abstract class ViewCloneTask : ViewTask() {
 				addParticipantWorktree(tests.name, ViewParticipant.KIND_PRIVATE_TESTS, tests, targetDir.testsDir / tests.name, "Private test participant", module)
 			}
 			writeProperties(sourceViewProps, targetDir, effectiveModulesDir, manifest, slugValue, stamp, targetBranch, privateSources.isNotEmpty(), profileSelection)
-			rewriteRefreshHook(root, source, targetDir, slugValue)
+			if (buildDefSource == source) rewriteRefreshHook(root, source, targetDir, slugValue)
 			if (hasNestedBuild) wireNestedBuildScaffold(targetDir, taskConfig.buildDir, copyFromTarget = true)
 			writeManifest(targetDir, JsonDocument.create()
 				.set(FIELD_SCHEMA, 1)
@@ -203,14 +211,17 @@ abstract class ViewCloneTask : ViewTask() {
 		).apply {
 			if (manifest.mode == ReactorViewPlanner.MODE_DEPENDENTS) put(ReactorConfig.KEY_VIEW_DEPENDENTS, "true")
 			if (hasPrivateTests) put(ReactorConfig.KEY_PRIVATE_TEST_ROOT, ReactorConfig.DIR_TESTS)
-			val extDirs = extensionDirectories(taskRootDir, taskConfig.allValues()).map { it.canonicalFile.unixPath }.ifEmpty { parseCsvList(sourceViewProps[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty()) }
-			if (extDirs.isNotEmpty()) put(ReactorConfig.KEY_EXTENSIONS_DIR, extDirs.csv(","))
-			val explicitCatalog = taskConfig[ReactorConfig.KEY_CATALOG_FILE]?.let { resolvePath(taskRootDir, it).canonicalFile.unixPath }
-				?: sourceViewProps.trimmed(ReactorConfig.KEY_CATALOG_FILE)
-			if (explicitCatalog != null) put(ReactorConfig.KEY_CATALOG_FILE, explicitCatalog)
-			if (profileSelection.profile != null) put(ReactorConfig.KEY_PROFILE, profileSelection.profile)
-			if (profileSelection.locked) put(ReactorConfig.KEY_PROFILE_LOCK, "true")
+			applySharedViewSettings(profileSelection, fallbackProps = sourceViewProps)
 		}
 		writeProperties(targetDir, props)
+	}
+
+	private fun resolveBuildDefinitionSource(root: File, source: File): File {
+		val hookedParent = readRefreshHookParent(root.refreshHookFile(source.name))
+		if (hookedParent != null && hookedParent.settingsFile.isFile) return hookedParent
+		if (currentView(taskRootDir) == null && taskRootDir.settingsFile.isFile && (taskRootDir.buildLogicDir.isDirectory || taskRootDir.gradleDir.isDirectory)) {
+			return taskRootDir
+		}
+		return source
 	}
 }

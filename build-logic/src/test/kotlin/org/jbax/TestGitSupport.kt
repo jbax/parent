@@ -251,8 +251,8 @@ abstract class WireMockPublishingTest(private val putStubPattern: String = "/rep
 	fun stopWireMock() = server.stop()
 }
 
-internal inline fun <reified T : Task> Project.registerTestTask(name: String): T =
-	tasks.register(name, T::class.java).get()
+internal inline fun <reified T : Task> Project.registerTestTask(name: String, block: T.() -> Unit = {}): T =
+	tasks.register(name, T::class.java).get().apply(block)
 
 internal inline fun <reified T : TargetViewTask> Project.targetViewTask(name: String, viewDir: File, viewsRoot: File, block: T.() -> Unit = {}): T =
 	registerTestTask<T>(name).apply { view.set(viewDir.path); this.viewsRoot.set(viewsRoot.path); block() }

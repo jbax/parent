@@ -224,6 +224,7 @@ private val SLUG_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 private val RELEASE_TAG_REGEX = Regex("^[A-Za-z0-9_.-]+_jdk[0-9]+\\.[0-9].*$")
 private val COPY_EXCLUDED_DIRS = ReactorConfig.GENERATED_DIRS + "logs"
 private val INCLUDE_BUILD_LOGIC_PATTERN = Regex("""includeBuild\(\s*["'](?:\./)?build-logic["']\s*\)""")
+private val REAL_PARENT_LINE_REGEX = Regex("""(?m)^val\s+realParent\s*=\s*File\("((?:[^"\\]|\\.)*)"\)\s*$""")
 private val TAG_TOKEN_REGEX = Regex("\\{(module|jdk|version)\\}")
 
 internal fun viewsRoot(project: Project, override: String?): File = viewsRoot(project.rootDir, project.getReactorConfig(), override)
@@ -233,7 +234,7 @@ internal fun viewsRoot(rootDir: File, config: ReactorConfig, override: String?):
 	return if (configured != null) resolvePath(rootDir, configured) else rootDir / "build/views"
 }
 
-internal fun copyWrappers(fromDir: File, toDir: File) {
+private fun copyWrappers(fromDir: File, toDir: File) {
 	(fromDir / "gradlew").ifFile()?.copyFileTo(toDir / "gradlew")?.setExecutable(true)
 	(fromDir / "gradlew.bat").ifFile()?.copyFileTo(toDir / "gradlew.bat")
 }
@@ -326,14 +327,14 @@ private fun copyTreeWithExecutableWrapper(fromDir: File, toDir: File) {
 	(toDir / "gradlew").ifFile()?.setExecutable(true)
 }
 
-internal fun linkOrCopyParentScaffold(target: File, buildDirName: String) {
+private fun linkOrCopyParentScaffold(target: File, buildDirName: String) {
 	val link = target / "${ReactorConfig.DIR_MODULES}/$buildDirName"
 	try { Files.createSymbolicLink(link.toPath(), File("../$DIR_PARENT_SCAFFOLD").toPath()) }
 	catch (_: Exception) { copyTreeWithExecutableWrapper(target / DIR_PARENT_SCAFFOLD, link) }
 }
 
 /// Links the scaffold's `build-logic` to the view's own copy so both include one build instead of two directories.
-internal fun linkScaffoldBuildLogic(target: File) {
+private fun linkScaffoldBuildLogic(target: File) {
 	val canonical = target.buildLogicDir
 	val scaffoldBuildLogic = target / "$DIR_PARENT_SCAFFOLD/${ReactorConfig.DIR_BUILD_LOGIC}"
 	if (!canonical.isDirectory || scaffoldBuildLogic.exists()) return
@@ -348,6 +349,36 @@ internal fun pointViewAtScaffoldBuildLogic(target: File, buildDirName: String) {
 	val text = settings.readUtf8()
 	val rewritten = INCLUDE_BUILD_LOGIC_PATTERN.replace(text, "includeBuild(\"${ReactorConfig.DIR_MODULES}/$buildDirName/${ReactorConfig.DIR_BUILD_LOGIC}\")")
 	if (rewritten != text) settings.writeUtf8(rewritten)
+}
+
+private fun escapeKotlinStringLiteral(value: String): String =
+	value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
+
+private fun unescapeKotlinStringLiteral(value: String): String =
+	value.replace("\\$", "$").replace("\\\"", "\"").replace("\\\\", "\\")
+
+internal fun readRefreshHookParent(hookFile: File): File? {
+	if (!hookFile.isFile) return null
+	val raw = REAL_PARENT_LINE_REGEX.find(hookFile.readUtf8())?.groupValues?.get(1) ?: return null
+	return File(unescapeKotlinStringLiteral(raw)).ifDir()
+}
+
+/// Writes a view's `gradle.properties`, `settings.gradle.kts` (with refresh hook apply), and `.view-refresh/<name>.settings.gradle.kts`.
+internal fun writeViewBuildFilesWithRefreshHook(realParent: File, viewsRoot: File, viewDir: File, viewName: String, heap: String) {
+	PropertiesFile.read(realParent.gradlePropsFile)
+		.removeIf { it.startsWith("reactor.") || it == "org.gradle.jvmargs" }
+		.setIfNotBlank("org.gradle.jvmargs", heap)
+		.save(viewDir.gradlePropsFile)
+	viewDir.settingsFile.writeUtf8(
+		"${realParent.settingsFile.readUtf8().trimEnd()}\napply(from = \"../${ReactorConfig.DIR_VIEW_REFRESH}/$viewName.${ReactorConfig.FILE_SETTINGS}\")\n"
+	)
+	val template = readClasspathResourceText(ViewManifest::class.java, "/org/jbax/view-refresh.settings.gradle.kts.template", "Missing view refresh template resource.")
+	viewsRoot.refreshHookFile(viewName).writeUtf8(
+		template
+			.replace("@@REAL_PARENT@@", escapeKotlinStringLiteral(realParent.absoluteFile.unixPath))
+			.replace("@@VIEW_DIR@@", escapeKotlinStringLiteral(viewDir.absoluteFile.unixPath))
+			.replace("@@VIEW_JVMARGS@@", escapeKotlinStringLiteral(heap))
+	)
 }
 
 internal fun rewriteRefreshHook(root: File, oldDir: File, targetDir: File, newSlug: String, deleteOld: Boolean = false) {
@@ -480,7 +511,7 @@ private fun linkOrCopyTarget(link: Path, dest: Path) {
 internal fun writeProperties(viewDir: File, values: Map<String, String>) { PropertiesFile.create().setAll(values).save(viewDir.viewPropsFile) }
 
 /// Updates `reactor.view` inside `gradle.view.properties` while preserving all other view identity keys.
-internal fun updateViewSeeds(viewDir: File, targets: List<String>) {
+private fun updateViewSeeds(viewDir: File, targets: List<String>) {
 	val propsFile = viewDir.viewPropsFile.ifFile() ?: return
 	if (targets.isNotEmpty()) PropertiesFile.read(propsFile).set(ReactorConfig.KEY_VIEW, targets.distinct().csv(",")).save()
 }

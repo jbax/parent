@@ -99,3 +99,6 @@ reactor.deps.binary=
 
 # Allow worktree-qualified versions when resolving binary dependencies.
 reactor.deps.binary.allow-worktree-versions=false
+
+# Fail module builds that register custom Gradle tasks in build.gradle.kts (allow per module via reactor.module.allow-custom-tasks.<mod>=taskA,taskB or true).
+reactor.module.forbid-custom-tasks=false

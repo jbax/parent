@@ -110,10 +110,8 @@ internal data class GitViewHookConfig(
 			return if (trimmed.equals(DISABLED_SENTINEL, ignoreCase = true)) null else trimmed
 		}
 
-		internal fun isWindows(): Boolean = isWindowsOs()
-
 		internal fun shellCommand(command: String): List<String> =
-			if (isWindows()) listOf("cmd.exe", "/d", "/s", "/c", command) else listOf("sh", "-c", command)
+			if (isWindowsOs()) listOf("cmd.exe", "/d", "/s", "/c", command) else listOf("sh", "-c", command)
 	}
 }
 

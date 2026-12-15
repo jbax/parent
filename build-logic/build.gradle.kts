@@ -1,5 +1,6 @@
 import org.gradle.jvm.tasks.*
 import org.gradle.plugin.use.*
+import org.gradle.process.*
 import org.jetbrains.kotlin.gradle.dsl.*
 
 plugins {
@@ -18,7 +19,9 @@ dependencies {
 	implementation(pluginArtifact(libs.plugins.foojay))
 	implementation(pluginArtifact(libs.plugins.shadow))
 	implementation(pluginArtifact(libs.plugins.spotbugs))
-	implementation(pluginArtifact(libs.plugins.cpd))
+	implementation(pluginArtifact(libs.plugins.cpd)) {
+		exclude(group = "net.sourceforge.pmd")
+	}
 	implementation(pluginArtifact(libs.plugins.bnd))
 
 	testImplementation(libs.junit.jupiter)
@@ -44,6 +47,10 @@ tasks.processResources {
 
 tasks.test {
 	useJUnitPlatform()
+	val runtimeCp = configurations.runtimeClasspath
+	jvmArgumentProviders.add(CommandLineArgumentProvider {
+		listOf("-DbuildLogic.runtimeClasspath=${runtimeCp.get().asPath}")
+	})
 }
 
 val jdkVersion = libs.versions.java.get().toInt()
