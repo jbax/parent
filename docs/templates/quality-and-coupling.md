@@ -43,7 +43,7 @@ Inspect external dependency trees or trace version resolution on any module:
 
 ## Part 2: Static analysis and coverage (SpotBugs, CPD, JaCoCo)
 
-@@LINK(static-analysis-conventions.gradle.kts) and @@LINK(testing-conventions.gradle.kts) make SpotBugs, CPD, and JaCoCo **opt-in**: JaCoCo instrumentation activates only when a `jacoco*` task is requested alongside `test`.
+@@LINK(static-analysis-conventions.gradle.kts) and @@LINK(testing-conventions.gradle.kts) keep SpotBugs, CPD, and JaCoCo opt-in. JaCoCo instrumentation runs only when you request a `jacoco*` task alongside `test`.
 
 ### Running SpotBugs
 
@@ -82,20 +82,20 @@ Single module (`../text/build/reports/jacoco/test/html/index.html`) or aggregate
 
 Optional flags:
 
-- `--max-weak-types=3` - flag direct dependencies referencing at most this many distinct types
-- `--max-consumers=1` - flag types in base/core/common/util modules consumed by at most this many modules
-- `--base-keywords=base,common,core,util` - comma-separated foundational module keywords for `ACTION 4`
-- `--output=/path/to/dir` - output folder (default `parent/build/reports/coupling/`)
+- `--max-weak-types=3`: flag direct dependencies referencing at most this many distinct types
+- `--max-consumers=1`: flag types in base/core/common/util modules consumed by at most this many modules
+- `--base-keywords=base,common,core,util`: comma-separated foundational module keywords for `ACTION 4`
+- `--output=/path/to/dir`: output folder (default `parent/build/reports/coupling/`)
 
 Generated files under `parent/build/reports/coupling/`:
 
-- `coupling_summary.txt` - human-readable audit grouped into actions 1 through 4
-- `action1_weak_dependencies.dot` - Graphviz DOT of weak direct dependencies
-- `action2_redundant_transitives.dot` - Graphviz DOT of redundant `requires`
-- `action3_unused_dependencies.dot` - Graphviz DOT of unused declared dependencies
-- `action4_module_exclusivity.dot` - Graphviz DOT of single-consumer types in base modules
-- `module_hierarchy.dot` - Graphviz DOT of the full tiered dependency architecture
-- `coupling_data.js` & `coupling_viewer.html` - interactive web UI
+- `coupling_summary.txt`: human-readable audit grouped into actions 1 through 4
+- `action1_weak_dependencies.dot`: Graphviz DOT of weak direct dependencies
+- `action2_redundant_transitives.dot`: Graphviz DOT of redundant `requires`
+- `action3_unused_dependencies.dot`: Graphviz DOT of unused declared dependencies
+- `action4_module_exclusivity.dot`: Graphviz DOT of single-consumer types in base modules
+- `module_hierarchy.dot`: Graphviz DOT of the full tiered dependency architecture
+- `coupling_data.js` and `coupling_viewer.html`: interactive web UI
 
 ### Step 2: Reading `coupling_summary.txt`
 
@@ -123,13 +123,13 @@ Base Module: com.example.base -> Consumer(s): com.example.csv
 
 ### Step 3: Launch the interactive browser viewer (`couplingUi`)
 
-Start the JDK `HttpServer` via @@LINK(CouplingReportTask.kt, CouplingUiTask) (default port `reactor.coupling.ui.port=8080` in @@LINK(gradle/reactor.properties); `0` picks a free port; override with `--port` or `-Preactor.coupling.ui.port`):
+Start the JDK `HttpServer` with @@LINK(CouplingReportTask.kt, CouplingUiTask). It listens on `reactor.coupling.ui.port=8080` from @@LINK(gradle/reactor.properties) (`0` picks a free port; override with `--port` or `-Preactor.coupling.ui.port`):
 
 ```bash
 ./gradlew couplingUi --port=8080
 ```
 
-Open `http://127.0.0.1:8080/coupling_viewer.html`. Select `1. WEAK`, `2. TRANS`, `3. UNUSED`, or `4. EXCL` to inspect edges and source files, adjust `WEAK <=`, `CONS <=`, or `BASE KEYS` and click `Run` to re-run live, or click `Mark as Resolved` to persist an intentional edge in `ignored_entries.txt`:
+Open `http://127.0.0.1:8080/coupling_viewer.html`. Select `1. WEAK`, `2. TRANS`, `3. UNUSED`, or `4. EXCL` to inspect edges and source files. Adjust `WEAK <=`, `CONS <=`, or `BASE KEYS` and click `Run` to re-run live, or click `Mark as Resolved` to save an intentional edge in `ignored_entries.txt`:
 
 @@EMBED(docs/assets/coupling-viewer-weak.png, Coupling Viewer showing Action 1 Weak Dependencies with app -> base selected)
 
@@ -139,15 +139,15 @@ Select `5. TREE` (`module_hierarchy.dot`) and click any module to highlight its 
 
 ## Part 4: Testing `parent` itself (`build-logic`)
 
-`parent/build-logic` is verified by an offline JUnit 5, gradle TestKit, and WireMock suite:
+An offline JUnit 5, gradle TestKit, and WireMock suite verifies `parent/build-logic`:
 
 ```bash
 cd parent
 ./gradlew :build-logic:test
 ```
 
-Coverage spans java/testing/versioning/publishing/shading conventions, `initializeModule`, `publicExport`, views and git worktrees (`createView`, `viewClone`, `viewSync`, `viewMerge`, `viewFromTag`), release manifests and backports, `analyzeCoupling`, `render-docs`, and ASCII/`reactor.common.properties` hygiene.
+The suite covers java, testing, versioning, publishing, and shading conventions, `initializeModule`, `publicExport`, views and git worktrees (`createView`, `viewClone`, `viewSync`, `viewMerge`, `viewFromTag`), release manifests and backports, `analyzeCoupling`, `render-docs`, and ASCII and `reactor.common.properties` hygiene.
 
-When editing `parent/build-logic` with an IDE open, verify changes in an isolated copy or worktree with `./gradlew :build-logic:test` before syncing back so transient Kotlin compile errors keep IDE gradle sync green.
+When editing `parent/build-logic` with an IDE open, test changes in an isolated copy or worktree with `./gradlew :build-logic:test` before syncing back so transient Kotlin compile errors don't break IDE gradle sync.
 
 Next up: @@SECTION_LINK(writing-documentation.md, Writing live documentation with render-docs).

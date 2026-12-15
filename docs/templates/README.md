@@ -23,7 +23,7 @@ The [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience
 
 ## Three adoption paths
 
-1. Standalone parallel git worktrees: run @@LINK(bin/view-clone) (POSIX `sh`) or @@LINK(bin/view-clone.cmd) (Windows) in any git repository, nested subdirectory, or multi-repo folder to clone, verify, and merge worktree sessions. See @@SECTION_LINK(views-and-worktrees.md, Part 5: Standalone Git worktree sessions).
+1. Standalone parallel git worktrees: run @@LINK(bin/view-clone) (POSIX `sh`) or @@LINK(bin/view-clone.cmd) (Windows) in any git repository, nested subdirectory, or multi-repo folder to clone, verify, and merge worktree sessions. See @@SECTION_LINK(views-and-worktrees.md, Part 5: Standalone git worktree sessions).
 2. Existing multi-module gradle or maven repo: place `parent/` beside your repo, configure `reactor.modules.dir` and `reactor.group` in @@LINK(gradle/reactor.properties), keep `gradle/libs.versions.toml` in place, and migrate modules wave by wave to `org.jbax.publishing-conventions` and `org.jbax.bom-conventions`. See @@SECTION_LINK(migration.md, Migrating existing gradle, maven, and monorepo projects).
 3. Multi-repo library ecosystems: keep each library in its own git repository beside `parent/`, resolve siblings live with `apiModules(...)` or `project(":core")`, slice workspaces into IDE views, and audit edges with `analyzeCoupling` and `couplingUi`. See @@SECTION_LINK(configuration-and-audits.md, Configuration, module DSL, and workspace audits).
 

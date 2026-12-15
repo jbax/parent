@@ -20,7 +20,7 @@ my-module/
 
 - `docs/templates/README.md` renders to `<module>/README.md`
 - Other templates under `docs/templates/` render to `<module>/docs/<relative-path>.md`
-- Modules lacking `docs/templates/` are skipped cleanly
+- Skips modules without `docs/templates/` cleanly
 
 ```bash
 cd parent
@@ -31,7 +31,7 @@ cd parent
 
 ## Step 2: Verified file and cross-module links (`@@LINK`)
 
-Use `@@LINK(target)` or `@@LINK(target, custom label)` by relative path, filename, or class name (`.java` and `.kt` extensions are inferred):
+Use `@@LINK(target)` or `@@LINK(target, custom label)` by relative path, filename, or class name (`render-docs` infers `.java` and `.kt` extensions):
 
 ```markdown
 Edit @@LINK(gradle/reactor.properties) before running your first build.
@@ -50,7 +50,7 @@ See @@LINK(core:Greeter, Greeter.java) for the greeting implementation.
 Check @@LINK(:base/src/main/java/com/acme/base/Strings.java, Strings).
 ```
 
-Ambiguous simple names fail the build with all candidates; disambiguate via package (`com.acme.core.Greeter`), path, or module prefix (`core:Greeter`). `reactor.docs.link.mode=relative` (default) emits relative paths; `scm` (with `reactor.scm.url` and `reactor.docs.scm.branch`) emits hosted git browse URLs while still verifying target files locally.
+Ambiguous simple names fail the build and list every candidate. Disambiguate with a package (`com.acme.core.Greeter`), path, or module prefix (`core:Greeter`). `reactor.docs.link.mode=relative` (default) emits relative paths, while `scm` (with `reactor.scm.url` and `reactor.docs.scm.branch`) emits hosted git browse URLs and still verifies target files locally.
 
 ## Step 3: Verified section links (`@@SECTION_LINK`)
 
@@ -128,13 +128,13 @@ Live example from @@LINK(templates/reactor.properties.public):
 
 ## Step 5: Composing pages, embedding images, and live properties
 
-- **Shared fragments (`@@RENDER_CONTENT`):** `@@RENDER_CONTENT(docs/templates/partials/prerequisites.md)` expands nested directives recursively and fails on cycles
-- **Images (`@@EMBED`):** `@@EMBED(docs/assets/coupling-viewer-weak.png, Alt)` or `@@EMBED(other-module:docs/assets/diagram.png, Alt)` verifies the asset exists and emits a direct relative link
-- **Live properties and version:**
+- Shared fragments (`@@RENDER_CONTENT`): `@@RENDER_CONTENT(docs/templates/partials/prerequisites.md)` expands nested directives recursively and fails on cycles
+- Images (`@@EMBED`): `@@EMBED(docs/assets/coupling-viewer-weak.png, Alt)` or `@@EMBED(other-module:docs/assets/diagram.png, Alt)` verifies the asset exists and emits a direct relative link
+- Live properties and version:
   - `@@PROPERTY(reactor.target.jdk)` -> live `reactor.properties` value (**@@PROPERTY(reactor.target.jdk)**)
   - `@@PROPERTY(libs.versions.java)` -> live version alias from @@LINK(gradle/libs.versions.toml) (**@@PROPERTY(libs.versions.java)**)
   - `[version]` -> resolved module version
-- **Literal directives:** directives and `[version]` inside inline backticks (`` `@@LINK(foo)` ``) or fenced code blocks stay unexpanded
+- Literal directives: directives and `[version]` inside inline backticks (`` `@@LINK(foo)` ``) or fenced code blocks stay unexpanded
 
 ## Step 6: Build-failure guarantees
 
@@ -170,7 +170,7 @@ Verify rendered docs match templates in CI without modifying outputs (still resc
 
 ### Property-driven checks before publishing, exporting, and releasing
 
-Every hook is controlled by properties in @@LINK(gradle/reactor.properties) (remove `render-docs` or set `false`/blank to disable):
+Properties in @@LINK(gradle/reactor.properties) control every hook (remove `render-docs` or set `false` or blank to disable):
 
 | Property | Default | What it controls |
 |---|---|---|

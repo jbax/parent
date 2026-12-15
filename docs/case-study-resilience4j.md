@@ -1,6 +1,6 @@
 # Case study: migrating resilience4j onto parent
 
-Migration of the 29-module open-source gradle build [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) onto `parent` using declarative `reactor.properties` with full maven, OSGi, and JMH publishing parity.
+Migrates the 29-module open-source gradle build [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) onto `parent` using declarative `reactor.properties`, matching upstream maven, OSGi, and JMH publishing.
 
 Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
@@ -43,7 +43,7 @@ cd parent
 ./gradlew viewDestroy --view=cb-clone
 ```
 
-To run the upstream Groovy baseline for comparison, check out `master` in `case-study-resilience4j/` and invoke `./gradlew` on JDK 21 or JDK 24.
+To run the upstream Groovy baseline for comparison, check out `master` in `case-study-resilience4j/` and run `./gradlew` on JDK 21 or JDK 24.
 
 ## Scorecard: upstream vs. `parent`
 
