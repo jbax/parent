@@ -24,6 +24,17 @@ internal sealed class ProfileChoice {
 	data class NamedTasks(override val raw: String, val tasks: List<String>) : ProfileChoice()
 }
 
+/// Per-module overrides declared via `<profile>.<module>.<field>` in `profiles.properties`.
+internal data class ModuleProfileOverride(
+	val runRaw: String? = null,
+	val chooseRaw: String? = null,
+	val rejectRaw: String? = null,
+	val requireRaw: String? = null,
+	val timeoutRaw: String? = null,
+	val locked: Boolean? = null,
+	val propertyOverrides: Map<String, String> = emptyMap()
+)
+
 /// Parsed profile definition from `gradle/profiles.properties` (plus optional local & CLI overrides).
 internal data class ReactorProfile(
 	val name: String,
@@ -34,7 +45,7 @@ internal data class ReactorProfile(
 	val timeout: Duration?,
 	val propertyOverrides: Map<String, String>,
 	val locked: Boolean = false,
-	val moduleRejects: Map<String, List<String>> = emptyMap()
+	val moduleOverrides: Map<String, ModuleProfileOverride> = emptyMap()
 ) {
 	fun expandedRunTasks(): List<String> = expandProfileTasks(run)
 	fun hasTestChoice(): Boolean = choose.any { it is ProfileChoice.FilteredTests || it is ProfileChoice.AllTests }
@@ -43,18 +54,45 @@ internal data class ReactorProfile(
 	private fun List<String>.splitFlags(flags: Boolean): List<String> = filter { it.startsWith("--") == flags }
 	fun rejectedFlags(): List<String> = reject.splitFlags(true)
 	fun rejectedTaskPatterns(): List<String> = reject.splitFlags(false)
-	fun rejectedFlagsFor(moduleName: String): List<String> = moduleRejects[moduleName].orEmpty().splitFlags(true)
-	fun rejectedTaskPatternsFor(moduleName: String): List<String> = moduleRejects[moduleName].orEmpty().splitFlags(false)
 	fun requiredFlags(): List<String> = require.splitFlags(true)
 	fun requiredTaskPatterns(): List<String> = require.splitFlags(false)
+	fun modulePropertyOverrides(): Map<String, Map<String, String>> =
+		moduleOverrides.mapValues { it.value.propertyOverrides }.filterValues { it.isNotEmpty() }
+
+	/// Resolves this profile for `project` (applies module overrides for subprojects, leaves root unchanged).
+	fun forProject(project: Project): ReactorProfile = project.moduleNameOrNull()?.let(::forModule) ?: this
+
+	/// Resolves this profile with any `<profile>.<moduleName>.<field>` overrides applied (`+` appends lists, bare replaces, `none`/blank clears).
+	fun forModule(moduleName: String): ReactorProfile {
+		val ov = moduleOverrides[moduleName] ?: return this
+		fun mergeList(raw: String?, base: List<String>, parser: (String) -> List<String> = ::parseProfileCsv): List<String> =
+			raw?.let { mergeScopedList(listOf(it), base, parser) } ?: base
+		return copy(
+			run = mergeList(ov.runRaw, run, ::parseProfileRunTokens),
+			choose = ov.chooseRaw?.let { mergeList(it, choose.map(ProfileChoice::raw)).map(::parseProfileChoice) } ?: choose,
+			reject = mergeList(ov.rejectRaw, reject),
+			require = mergeList(ov.requireRaw, require),
+			timeout = if (ov.timeoutRaw != null) parseOptionalReactorDuration(ov.timeoutRaw, "$name.$moduleName.timeout") else timeout,
+			propertyOverrides = if (ov.propertyOverrides.isEmpty()) propertyOverrides else propertyOverrides + ov.propertyOverrides,
+			locked = ov.locked ?: locked,
+			moduleOverrides = emptyMap()
+		)
+	}
 }
 
 internal const val PROFILE_LOCKED_PREFIX = "PROFILE_LOCKED"
 internal const val DEFAULT_PROFILE_NAME = "default"
 
 private val PROFILE_NAME_REGEX = Regex("""^[A-Za-z][A-Za-z0-9_-]*$""")
+private val PROFILE_MODULE_REGEX = Regex("""^[A-Za-z0-9][A-Za-z0-9_-]*$""")
 private val PROFILE_RUN_SPLIT_REGEX = Regex("""[\s,]+""")
 private val PROFILE_STANDARD_KEYS = setOf("run", "choose", "reject", "require", "timeout", "lock")
+
+private fun isProfileFieldKey(key: String): Boolean =
+	key in PROFILE_STANDARD_KEYS || (key.startsWith("reactor.") && key.length > "reactor.".length)
+
+private fun explicitlyTargetedModules(taskNames: List<String>): Set<String> =
+	taskNames.mapNotNull { raw -> raw.trim().takeIf { ':' in it }?.substringBeforeLast(':')?.substringAfterLast(':')?.takeIf { it.isNotEmpty() } }.toSet()
 
 internal fun invokedProfileNames(requestedTasks: List<String>, profiles: Map<String, ReactorProfile>): List<String> =
 	requestedTasks.map { it.substringAfterLast(':') }.filter { it in profiles }.distinct()
@@ -199,6 +237,16 @@ internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String
 		declaredProfileNames.forEach { name -> if (rawEntries.optionalBoolean("$name.lock")) add(name) }
 		if (configValues.optionalBoolean(ReactorConfig.KEY_PROFILE_LOCK)) configValues.trimmed(ReactorConfig.KEY_PROFILE)?.let(::add)
 	}
+	val lockedModulePairs = buildSet {
+		rawEntries.forEach { (key, value) ->
+			if (!key.endsWith(".lock")) return@forEach
+			val stem = key.removeSuffix(".lock")
+			val dot = stem.indexOf('.')
+			if (dot > 0 && dot < stem.lastIndex && '.' !in stem.substring(dot + 1) && parseOptionalBoolean(value, key)) {
+				add(stem.substring(0, dot) to stem.substring(dot + 1))
+			}
+		}
+	}
 
 	if (applyCli) {
 		fun applyProfileOverride(key: String, value: String) {
@@ -207,6 +255,12 @@ internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String
 			val profileName = key.substring(0, dot)
 			if (profileName !in declaredProfileNames) return
 			if (profileName in lockedProfileNames) throw profileLockedException("Profile '$profileName' is locked and cannot be overridden via CLI property '$key'.")
+			val rest = key.substring(dot + 1)
+			val modDot = rest.indexOf('.')
+			if (modDot > 0) {
+				val mod = rest.substring(0, modDot)
+				if ((profileName to mod) in lockedModulePairs) throw profileLockedException("Profile '$profileName' (module ':$mod') is locked and cannot be overridden via CLI property '$key'.")
+			}
 			rawEntries[key] = stripInlineComment(value)
 		}
 		System.getProperties().stringPropertyNames().forEach { key -> applyProfileOverride(key, System.getProperty(key)) }
@@ -215,32 +269,52 @@ internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String
 
 	val primaryPath = allFiles.first().path
 	val grouped = LinkedHashMap<String, MutableMap<String, String>>()
+	val moduleGrouped = LinkedHashMap<String, MutableMap<String, MutableMap<String, String>>>()
 	rawEntries.forEach { (fullKey, value) ->
 		val dot = fullKey.indexOf('.')
-		if (dot <= 0 || dot == fullKey.lastIndex) fail("Invalid profile property '$fullKey' in $primaryPath; expected '<profile>.<field>=<value>'.")
+		if (dot <= 0 || dot == fullKey.lastIndex) fail("Invalid profile property '$fullKey' in $primaryPath; expected '<profile>[.<module>].<field>=<value>'.")
 		val profileName = fullKey.substring(0, dot)
-		val field = fullKey.substring(dot + 1)
+		val rest = fullKey.substring(dot + 1)
 		if (!PROFILE_NAME_REGEX.matches(profileName)) fail("Invalid profile name '$profileName' in '$fullKey'; expected [A-Za-z][A-Za-z0-9_-]*.")
-		val isModuleReject = field.startsWith("reject.") && field.length > "reject.".length && '.' !in field.removePrefix("reject.")
-		if (field !in PROFILE_STANDARD_KEYS && !isModuleReject && !field.startsWith("reactor.")) {
-			fail("Unknown profile property '$fullKey' in $primaryPath. Expected <profile>.{run|choose|reject|reject.<module>|require|timeout|lock} or <profile>.reactor.<property>.")
+		if (isProfileFieldKey(rest)) {
+			grouped.computeIfAbsent(profileName) { LinkedHashMap() }[rest] = value
+		} else {
+			val subDot = rest.indexOf('.')
+			val modName = if (subDot > 0) rest.substring(0, subDot) else ""
+			val subField = if (subDot > 0 && subDot < rest.lastIndex) rest.substring(subDot + 1) else ""
+			val validModField = PROFILE_MODULE_REGEX.matches(modName) && modName !in PROFILE_STANDARD_KEYS && modName != "reactor" && isProfileFieldKey(subField)
+			if (!validModField) {
+				fail("Unknown profile property '$fullKey' in $primaryPath. Expected <profile>[.<module>].{run|choose|reject|require|timeout|lock} or <profile>[.<module>].reactor.<property>.")
+			}
+			grouped.computeIfAbsent(profileName) { LinkedHashMap() }
+			moduleGrouped.computeIfAbsent(profileName) { LinkedHashMap() }.computeIfAbsent(modName) { LinkedHashMap() }[subField] = value
 		}
-		grouped.computeIfAbsent(profileName) { LinkedHashMap() }[field] = value
 	}
 
 	return grouped.mapValues { (name, fields) ->
+		val modOverrides = moduleGrouped[name].orEmpty().mapValues { (mod, modFields) ->
+			modFields["timeout"]?.let { parseOptionalReactorDuration(it, "$name.$mod.timeout") }
+			val modLocked = modFields["lock"]?.trimmedOrNull()?.let { parseStrictBoolean(it, "$name.$mod.lock", "expected 'true' or 'false'") }
+			ModuleProfileOverride(
+				runRaw = modFields["run"],
+				chooseRaw = modFields["choose"],
+				rejectRaw = modFields["reject"],
+				requireRaw = modFields["require"],
+				timeoutRaw = modFields["timeout"],
+				locked = modLocked,
+				propertyOverrides = modFields.filterKeys { it.startsWith("reactor.") }
+			)
+		}
 		ReactorProfile(
 			name = name,
 			run = fields["run"]?.let(::parseProfileRunTokens).orEmpty(),
 			choose = fields["choose"]?.let(::parseProfileCsv).orEmpty().map(::parseProfileChoice),
 			reject = fields["reject"]?.let(::parseProfileCsv).orEmpty(),
-			moduleRejects = fields.filterKeys { it.startsWith("reject.") }
-				.entries.associate { (k, v) -> k.removePrefix("reject.") to parseProfileCsv(v) }
-				.filterValues { it.isNotEmpty() },
 			require = fields["require"]?.let(::parseProfileCsv).orEmpty(),
-			timeout = fields.trimmed("timeout")?.let { parseReactorDuration(it, "$name.timeout") },
+			timeout = fields["timeout"]?.let { parseOptionalReactorDuration(it, "$name.timeout") },
 			propertyOverrides = fields.filterKeys { it.startsWith("reactor.") },
-			locked = parseOptionalBoolean(fields["lock"], "$name.lock")
+			locked = parseOptionalBoolean(fields["lock"], "$name.lock"),
+			moduleOverrides = modOverrides
 		)
 	}
 }
@@ -280,7 +354,7 @@ internal fun resolveActiveProfile(profiles: Map<String, ReactorProfile>, configV
 }
 
 internal fun resolveActiveProfileForProject(project: Project): ReactorProfile? {
-	val config = project.getReactorConfig()
+	val config = project.rootProject.getReactorConfig()
 	return resolveActiveProfile(cachedReactorProfiles(project.gradle, project.rootDir, config), config.allValues(), project.gradle.startParameter.taskNames)
 }
 
@@ -350,13 +424,14 @@ abstract class ProfileTask : DefaultTask() {
 /// Registers shorthand tasks for all configured profiles and installs guard + timeout enforcement.
 fun Project.registerReactorProfiles(isRoot: Boolean) {
 	val buildStartNanos = rootProject.getOrPutExtra("reactorBuildStartNanos") { System.nanoTime() }
-	val config = getReactorConfig()
+	val config = rootProject.getReactorConfig()
 	val profiles = cachedReactorProfiles(gradle, rootDir, config)
 	if (profiles.isEmpty()) return
 
 	val targetPath = project.path
+	val effectiveProfiles = profiles.values.map { if (isRoot) it else it.forModule(name) }
 	val profileTasksByName = LinkedHashMap<String, TaskProvider<ProfileTask>>()
-	profiles.values.forEach { profile ->
+	effectiveProfiles.forEach { profile ->
 		if (profile.name == DEFAULT_PROFILE_NAME && profile.run.isEmpty() && profile.choose.isEmpty()) return@forEach
 		if (tasks.findByName(profile.name) == null) {
 			profileTasksByName[profile.name] = tasks.register(profile.name, ProfileTask::class.java) {
@@ -369,7 +444,7 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	}
 
 	afterEvaluate {
-		profiles.values.forEach { profile ->
+		effectiveProfiles.forEach { profile ->
 			val provider = profileTasksByName[profile.name] ?: return@forEach
 			val orderedSteps = mutableListOf<List<Task>>()
 			profile.run.forEach { token ->
@@ -400,13 +475,16 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 
 	val activeProfile = resolveActiveProfile(profiles, config.allValues(), gradle.startParameter.taskNames) ?: return
 	val pinnedProfile = config.profile != null
-	val effectiveLocked = activeProfile.locked || (pinnedProfile && config.profileLocked)
+	val pinnedLock = pinnedProfile && config.profileLocked
+	val effectiveLocked = activeProfile.locked || pinnedLock
 	val ideSync = isIdeSyncInvocation(gradle.startParameter.taskNames, gradle.startParameter.systemPropertiesArgs)
 	if (effectiveLocked && gradle.startParameter.taskNames.isEmpty() && !ideSync && (pinnedProfile || activeProfile.run.isNotEmpty() || activeProfile.choose.isNotEmpty())) {
 		throw profileLockedException("Profile '${activeProfile.name}' is locked as the default profile; bare './gradlew' is not allowed. Run './gradlew :<module>:${activeProfile.name} ...'.")
 	}
 
-	val budgetServiceProvider = if (ideSync) null else activeProfile.timeout?.let { timeout ->
+	val explicitMods = explicitlyTargetedModules(gradle.startParameter.taskNames)
+	val effectiveTimeout = if (explicitMods.isEmpty()) activeProfile.timeout else explicitMods.mapNotNull { activeProfile.forModule(it).timeout }.maxOrNull()
+	val budgetServiceProvider = if (ideSync) null else effectiveTimeout?.let { timeout ->
 		gradle.sharedServices.registerIfAbsent("reactorProfileBudget", ProfileBudgetService::class.java) {
 			parameters.profileName.set(activeProfile.name)
 			parameters.timeoutMillis.set(timeout.toMillis())
@@ -416,7 +494,7 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 
 	gradle.taskGraph.whenReady {
 		if (ideSync && allTasks.none { it is Test }) return@whenReady
-		enforceActiveProfile(activeProfile, effectiveLocked, this, allTasks, budgetServiceProvider)
+		enforceActiveProfile(activeProfile, pinnedLock, this, allTasks, budgetServiceProvider)
 	}
 }
 
@@ -443,16 +521,16 @@ private fun enforceRequiredTasks(taskPatterns: List<String>, sourceLabel: String
 	}
 }
 
-private fun Project.enforceRejectedTasks(taskPatterns: List<String>, sourceLabel: String, patternSource: String, exemptTaskName: String?, taskGraph: TaskExecutionGraph, graphTasks: List<Task>) {
+private fun Project.enforceRejectedTasks(taskPatterns: List<String>, sourceLabel: String, patternSource: String, exemptTaskName: String?, taskGraph: TaskExecutionGraph, candidateTasks: List<Task>, allGraphTasks: List<Task> = candidateTasks) {
 	val rejectMatchers = taskPatterns.map { it to globToRegex(it) }
 	if (rejectMatchers.isEmpty()) return
 	val explicitlyRequestedTasks = gradle.startParameter.taskNames.map { it.trim() }.toSet()
-	graphTasks.forEach { task ->
+	candidateTasks.forEach { task ->
 		if (exemptTaskName != null && task.name == exemptTaskName) return@forEach
 		val matched = rejectMatchers.firstOrNull { (_, regex) -> regex.matches(task.name) } ?: return@forEach
 		val explicitlyRequested = task.path in explicitlyRequestedTasks || task.path.removePrefix(":") in explicitlyRequestedTasks || task.name in explicitlyRequestedTasks
 		val isUpstreamArtifact = !explicitlyRequested && task.name in UPSTREAM_ARTIFACT_TASK_NAMES &&
-			graphTasks.any { other -> other.project.path != task.project.path && taskGraph.getDependencies(other).contains(task) }
+			allGraphTasks.any { other -> other.project.path != task.project.path && taskGraph.getDependencies(other).contains(task) }
 		if (!isUpstreamArtifact) fail("$sourceLabel rejects task '${task.path}' (matched $patternSource pattern '${matched.first}').")
 	}
 }
@@ -464,33 +542,48 @@ private fun applyTestPatterns(testTasks: List<Test>, patterns: List<String>, mul
 	}
 }
 
-private fun Project.enforceActiveProfile(profile: ReactorProfile, locked: Boolean, taskGraph: TaskExecutionGraph, graphTasks: List<Task>, budgetServiceProvider: Provider<ProfileBudgetService>?) {
+private fun Project.enforceActiveProfile(profile: ReactorProfile, pinnedLock: Boolean, taskGraph: TaskExecutionGraph, graphTasks: List<Task>, budgetServiceProvider: Provider<ProfileBudgetService>?) {
 	val label = "Profile '${profile.name}'"
-	enforceFlags(profile.rejectedFlags(), requireActive = false, sourceLabel = label)
-	enforceFlags(profile.requiredFlags(), requireActive = true, sourceLabel = label)
-	enforceRejectedTasks(profile.rejectedTaskPatterns(), label, "${profile.name}.reject", profile.name, taskGraph, graphTasks)
-	enforceRequiredTasks(profile.requiredTaskPatterns(), label, "${profile.name}.require", graphTasks)
-	if (profile.moduleRejects.isNotEmpty()) {
-		val explicitModules = gradle.startParameter.taskNames
-			.mapNotNull { raw -> raw.trim().takeIf { ':' in it }?.substringBeforeLast(':')?.substringAfterLast(':')?.takeIf { it.isNotEmpty() } }
-			.toSet()
-		val flagTargetModules = explicitModules.ifEmpty { graphTasks.map { it.project.name }.toSet() }
-		profile.moduleRejects.keys.forEach { mod ->
-			if (mod in flagTargetModules) {
-				enforceFlags(profile.rejectedFlagsFor(mod), requireActive = false, sourceLabel = "$label (module ':$mod')")
-			}
-			val modTasks = graphTasks.filter { it.project.name == mod }
-			if (modTasks.isNotEmpty()) {
-				enforceRejectedTasks(profile.rejectedTaskPatternsFor(mod), label, "${profile.name}.reject.$mod", profile.name, taskGraph, modTasks)
-			}
-		}
+	val explicitMods = explicitlyTargetedModules(gradle.startParameter.taskNames)
+	val flagTargetModules = explicitMods.ifEmpty { graphTasks.mapNotNull { it.project.moduleNameOrNull() }.toSet() }
+	val flagTargets = if (flagTargetModules.isEmpty()) listOf(null) else flagTargetModules.map { it.takeIf { mod -> mod in profile.moduleOverrides } }.distinct()
+	flagTargets.forEach { mod ->
+		val effective = if (mod != null) profile.forModule(mod) else profile
+		val modLabel = if (mod != null) "$label (module ':$mod')" else label
+		enforceFlags(effective.rejectedFlags(), requireActive = false, sourceLabel = modLabel)
+		enforceFlags(effective.requiredFlags(), requireActive = true, sourceLabel = modLabel)
+	}
+
+	graphTasks.groupBy { it.project }.forEach { (proj, projTasks) ->
+		val mod = proj.moduleNameOrNull()
+		val rejectSrc = if (mod != null && profile.moduleOverrides[mod]?.rejectRaw != null) "${profile.name}.$mod.reject" else "${profile.name}.reject"
+		enforceRejectedTasks(profile.forProject(proj).rejectedTaskPatterns(), label, rejectSrc, profile.name, taskGraph, projTasks, graphTasks)
+	}
+
+	if (flagTargetModules.isEmpty() || flagTargetModules.any { profile.moduleOverrides[it]?.requireRaw == null }) {
+		enforceRequiredTasks(profile.requiredTaskPatterns(), label, "${profile.name}.require", graphTasks)
+	}
+	flagTargetModules.filter { profile.moduleOverrides[it]?.requireRaw != null }.forEach { mod ->
+		enforceRequiredTasks(profile.forModule(mod).requiredTaskPatterns(), "$label (module ':$mod')", "${profile.name}.$mod.require", graphTasks.filter { it.project.name == mod })
 	}
 
 	val invokedProfileTasks = graphTasks.filterIsInstance<ProfileTask>().filter { it.profileName == profile.name }
-	val multiModuleUnqualified = invokedProfileTasks.count { it.project.path != ":" } > 1 && gradle.startParameter.taskNames.none { it.contains(':') }
+	val multiModuleUnqualified = invokedProfileTasks.count { it.project.moduleNameOrNull() != null } > 1 && gradle.startParameter.taskNames.none { it.contains(':') }
 
-	if (invokedProfileTasks.isNotEmpty()) applyInvokedProfileChoices(profile, invokedProfileTasks, graphTasks, multiModuleUnqualified)
-	else enforceDirectTestRules(profile, locked, graphTasks)
+	if (invokedProfileTasks.isNotEmpty()) {
+		if (invokedProfileTasks.none { it.project.moduleNameOrNull()?.let { mod -> profile.moduleOverrides[mod]?.chooseRaw } != null }) {
+			applyInvokedProfileChoices(profile, invokedProfileTasks, graphTasks, multiModuleUnqualified)
+		} else {
+			invokedProfileTasks.groupBy { it.project }.forEach { (proj, projProfileTasks) ->
+				applyInvokedProfileChoices(profile.forProject(proj), projProfileTasks, graphTasks.filter { it.project == proj }, multiModuleUnqualified = false)
+			}
+		}
+	} else {
+		graphTasks.filterIsInstance<Test>().groupBy { it.project }.forEach { (proj, projTests) ->
+			val effective = profile.forProject(proj)
+			enforceDirectTestRules(effective, effective.locked || pinnedLock, projTests)
+		}
+	}
 	budgetServiceProvider?.let { attachBudgetHooks(it, graphTasks) }
 }
 
@@ -531,17 +624,14 @@ private fun applyInvokedProfileChoices(profile: ReactorProfile, invokedProfileTa
 	graphTasks.forEach { task -> if (task.name in allChoiceTaskNames && task.name !in allowedNames) task.enabled = false }
 }
 
-private fun enforceDirectTestRules(profile: ReactorProfile, locked: Boolean, graphTasks: List<Task>) {
-	if (locked && profile.hasTestChoice()) {
-		val directTests = graphTasks.filterIsInstance<Test>()
-		if (directTests.isNotEmpty()) {
-			val hint = if (profile.allowsAllTests()) "<pattern|*>" else "<pattern>"
-			throw profileLockedException("Profile '${profile.name}' is locked and requires running tests through the '${profile.name}' profile task (e.g. './gradlew :<module>:${profile.name} --tests $hint'). Direct test task(s) rejected: ${directTests.joinToString(", ") { it.path }}.")
-		}
-		return
+private fun enforceDirectTestRules(profile: ReactorProfile, locked: Boolean, directTests: List<Test>) {
+	if (directTests.isEmpty() || !profile.hasTestChoice()) return
+	if (locked) {
+		val hint = if (profile.allowsAllTests()) "<pattern|*>" else "<pattern>"
+		throw profileLockedException("Profile '${profile.name}' is locked and requires running tests through the '${profile.name}' profile task (e.g. './gradlew :<module>:${profile.name} --tests $hint'). Direct test task(s) rejected: ${directTests.map { it.path }.csv()}.")
 	}
-	if (profile.choose.isEmpty() || !profile.hasTestChoice() || profile.allowsAllTests()) return
-	val unfilteredTests = graphTasks.filterIsInstance<Test>().filter { t ->
+	if (profile.allowsAllTests()) return
+	val unfilteredTests = directTests.filter { t ->
 		val cliPatterns = runCatching {
 			t.filter.javaClass.methods.firstOrNull { it.name == "getCommandLineIncludePatterns" && it.parameterCount == 0 }?.invoke(t.filter) as? Collection<*>
 		}.getOrNull().orEmpty()

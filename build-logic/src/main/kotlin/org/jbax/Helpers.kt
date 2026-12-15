@@ -82,6 +82,10 @@ fun parseReactorDuration(raw: String, settingName: String): Duration {
 	}
 }
 
+/// Parses an optional duration (`none` or blank returns `null`).
+internal fun parseOptionalReactorDuration(raw: String?, settingName: String): Duration? =
+	raw.nonNoneOrNull()?.let { parseReactorDuration(it, settingName) }
+
 /// Formats a [Duration] into a concise human-readable string (e.g. `15.2s`, `350ms`).
 fun formatReactorDuration(duration: Duration): String {
 	val ms = duration.toMillis()
@@ -108,7 +112,7 @@ private val SUITE_SLUG_SPLIT_REGEX = Regex("[^A-Za-z0-9]+")
 internal fun parseTestNgSuiteParallelism(suiteFile: File): TestNgSuiteParallelism? {
 	val attrs = SUITE_OPEN_TAG_REGEX.find(readPrefix(suiteFile, 4096))?.groupValues?.get(1) ?: return null
 	val values = SUITE_PARALLELISM_ATTR_REGEX.findAll(attrs).associate { it.groupValues[1].lowercase() to it.groupValues[2].trimmedOrNull() }
-	val parallel = values["parallel"]?.takeUnless { it.equals("none", ignoreCase = true) || it.equals("false", ignoreCase = true) }
+	val parallel = values["parallel"].nonNoneOrNull()?.takeUnless { it.equals("false", ignoreCase = true) }
 	val threadCount = values["thread-count"]?.toIntOrNull()?.takeIf { it > 0 }
 	return if (parallel == null && threadCount == null) null else TestNgSuiteParallelism(parallel, threadCount)
 }
@@ -195,107 +199,167 @@ internal fun Test.configureTestNg(
 	}
 }
 
-/// Reactor configuration loaded from reactor property layers, overridable with -D / -P.
+/// Merges layered list values from most-specific to least-specific: leading `+` appends to the parent layer, bare values replace, and blank/`none` clears.
+internal fun mergeScopedList(layers: List<String>, defaultItems: List<String> = emptyList(), parser: (String) -> List<String>): List<String> {
+	if (layers.isEmpty()) return defaultItems
+	val appended = mutableListOf<List<String>>()
+	for (raw in layers) {
+		val trimmed = raw.trim()
+		if (trimmed.startsWith("+")) {
+			appended += parser(trimmed.removePrefix("+"))
+		} else {
+			val base = trimmed.nonNoneOrNull()?.let(parser).orEmpty()
+			return (base + appended.asReversed().flatten()).distinct()
+		}
+	}
+	return (defaultItems + appended.asReversed().flatten()).distinct()
+}
+
+/// Reactor configuration loaded from reactor property layers, overridable with -D / -P, with universal `<key>.<module>[.<task>]` scoping.
 class ReactorConfig(
 	private val values: Map<String, String>,
 	private val fileValues: Map<String, String> = values,
 	private val baseValues: Map<String, String> = fileValues,
-	private val profileOverrideKeys: Set<String> = emptySet()
+	private val profileValues: Map<String, String> = emptyMap(),
+	private val profileModuleValues: Map<String, Map<String, String>> = emptyMap(),
+	private val cliKeys: Set<String> = emptySet(),
+	private val scopeModule: String? = null,
+	private val scopeTask: String? = null
 ) {
-	fun value(key: String, default: String = ""): String = values[key] ?: default
+	fun forModule(moduleName: String?): ReactorConfig =
+		if (moduleName == scopeModule && scopeTask == null) this
+		else ReactorConfig(values, fileValues, baseValues, profileValues, profileModuleValues, cliKeys, moduleName, null)
 
-	fun rawValue(key: String): String? = values[key]
+	fun forTask(taskName: String?): ReactorConfig =
+		if (taskName == scopeTask) this
+		else ReactorConfig(values, fileValues, baseValues, profileValues, profileModuleValues, cliKeys, scopeModule, taskName)
 
-	fun fileValue(key: String): String? = fileValues[key].trimmedOrNull()
+	/// Ordered candidate `(resolvedKey, rawValue)` layers for `baseKey` using specificity-first precedence:
+	/// `(mod, task)` [CLI > profile > file] > `(mod)` [CLI > profile > file] > `(global)` [CLI > profile > file].
+	private fun lookupLayers(baseKey: String): List<Pair<String, String>> = buildList {
+		fun addScope(key: String, modKey: String?) {
+			if (key in cliKeys) values[key]?.let { add(key to it) }
+			if (scopeModule != null && modKey != null) profileModuleValues[scopeModule]?.get(modKey)?.let { add(key to it) }
+			profileValues[key]?.let { add(key to it) }
+			val fileVal = if (key in cliKeys) fileValues[key] else values[key]
+			fileVal?.let { add(key to it) }
+		}
+		if (scopeModule != null && scopeTask != null) addScope("$baseKey.$scopeModule.$scopeTask", "$baseKey.$scopeTask")
+		if (scopeModule != null) addScope("$baseKey.$scopeModule", baseKey)
+		addScope(baseKey, null)
+	}
+
+	private fun resolveEntry(key: String): Pair<String, String>? = lookupLayers(key).firstOrNull()
+
+	fun value(key: String, default: String = ""): String = rawValue(key) ?: default
+
+	fun rawValue(key: String): String? = resolveEntry(key)?.second
+
+	fun fileValue(key: String): String? {
+		val candidates = buildList {
+			if (scopeModule != null && scopeTask != null) add("$key.$scopeModule.$scopeTask")
+			if (scopeModule != null) add("$key.$scopeModule")
+			add(key)
+		}
+		return candidates.firstOrNull { fileValues.containsKey(it) }?.let { fileValues[it].trimmedOrNull() }
+	}
 
 	/// Reactor name before any `gradle.view.properties` `<slug>-view` override.
 	val baseReactorName: String? get() = baseValues[KEY_NAME].trimmedOrNull() ?: this[KEY_NAME]
 
-	operator fun get(key: String): String? = values[key].trimmedOrNull()
+	operator fun get(key: String): String? = rawValue(key).trimmedOrNull()
 
 	fun trimmed(key: String, default: String = ""): String = this[key] ?: default
 
-	fun hasKey(key: String): Boolean = values.containsKey(key)
+	fun hasKey(key: String): Boolean = resolveEntry(key) != null
 
-	fun allValues(): Map<String, String> = LinkedHashMap(values)
+	fun allValues(): Map<String, String> = LinkedHashMap<String, String>(values.size + profileValues.size).apply {
+		putAll(this@ReactorConfig.values)
+		profileValues.forEach { (k, v) -> if (k !in cliKeys) put(k, v) }
+		val mod = scopeModule ?: return@apply
+		val suffix = ".$mod"
+		val baseKeys = buildSet {
+			keys.forEach { if (it.endsWith(suffix) && it.length > suffix.length) add(it.removeSuffix(suffix)) }
+			profileModuleValues[mod]?.keys?.forEach(::add)
+		}
+		baseKeys.forEach { baseKey -> rawValue(baseKey)?.let { put(baseKey, it) } }
+	}
 
-	fun csvList(key: String): List<String> = parseCsvList(values[key].orEmpty())
+	private fun scopedList(key: String, default: String, parser: (String) -> List<String>): List<String> =
+		mergeScopedList(lookupLayers(key).map { it.second }, if (default.isEmpty()) emptyList() else parser(default), parser)
+
+	fun csvList(key: String, default: String = ""): List<String> = scopedList(key, default, ::parseCsvList)
+
+	fun whitespaceArgs(key: String, default: String = ""): List<String> = scopedList(key, default, ::parseWhitespaceArgs)
 
 	fun configuredReleaseTagFormat(): String? = this[KEY_RELEASE_TAG_FORMAT]
 
 	fun strictBoolean(key: String): Boolean? {
-		val raw = this[key] ?: return null
-		return parseStrictBoolean(raw, key, "expected 'true' or 'false' in gradle/reactor.properties or -P$key=...")
+		val (resolvedKey, raw) = resolveEntry(key) ?: return null
+		val trimmed = raw.trimmedOrNull() ?: return null
+		return parseStrictBoolean(trimmed, resolvedKey, "expected 'true' or 'false' in gradle/reactor.properties or -P$resolvedKey=...")
 	}
 
 	fun boolean(key: String, default: Boolean = false): Boolean = strictBoolean(key) ?: default
 
-	fun optionalDuration(key: String): Duration? {
-		val raw = this[key] ?: return null
-		return parseReactorDuration(raw, key)
-	}
+	fun optionalDuration(key: String): Duration? =
+		resolveEntry(key)?.let { (resolvedKey, raw) -> parseOptionalReactorDuration(raw, resolvedKey) }
 
-	/// Resolves the most specific configured raw value for `(baseKey, moduleName, taskName)`:
-	/// active profile override (task > module > global) > task > module > global; returns `null` when unset, blank, or `none`.
-	private fun resolveScopedSetting(baseKey: String, moduleName: String, taskName: String): Pair<String, String>? {
-		val keys = listOf("$baseKey.$moduleName.$taskName", "$baseKey.$moduleName", baseKey)
-		val chosenKey = keys.firstOrNull { it in profileOverrideKeys }
-			?: keys.firstOrNull { hasKey(it) }
-			?: return null
-		val raw = this[chosenKey] ?: return null
-		return if (raw.equals("none", ignoreCase = true)) null else chosenKey to raw
-	}
+	fun optionalBoundedInt(key: String, min: Int = 1): Int? =
+		resolveEntry(key)?.let { (resolvedKey, raw) -> raw.nonNoneOrNull()?.let { parseBoundedInt(it, resolvedKey, min = min) } }
 
-	/// Resolves the effective timeout for `(moduleName, taskName)`: active profile override > task > module > global (`none` or blank returns `null`).
+	/// Resolves the effective timeout for `(moduleName, taskName)` (`none` or blank returns `null`).
 	fun resolveTestTimeout(moduleName: String, taskName: String): Duration? =
-		resolveScopedSetting(KEY_TEST_TIMEOUT, moduleName, taskName)?.let { (key, raw) -> parseReactorDuration(raw, key) }
+		forModule(moduleName).forTask(taskName).optionalDuration(KEY_TEST_TIMEOUT)
 
-	/// Resolves effective JVM flags for `(moduleName, taskName)`: active profile override > task > module > global (`none` or blank clears inherited flags).
+	/// Resolves effective JVM flags for `(moduleName, taskName)` (`+` appends, bare replaces, `none` or blank clears).
 	fun resolveTestJvmArgs(moduleName: String, taskName: String): List<String> =
-		resolveScopedSetting(KEY_TEST_JVM_ARGS, moduleName, taskName)?.let { (_, raw) -> parseWhitespaceArgs(raw) }.orEmpty()
+		forModule(moduleName).forTask(taskName).whitespaceArgs(KEY_TEST_JVM_ARGS)
 
-	/// Resolves effective Gradle `maxParallelForks` for `(moduleName, taskName)`: active profile override > task > module > global (`none` or blank leaves Gradle default).
+	/// Resolves effective Gradle `maxParallelForks` for `(moduleName, taskName)` (`none` or blank leaves Gradle default).
 	fun resolveTestMaxParallelForks(moduleName: String, taskName: String): Int? =
-		resolveScopedSetting(KEY_TEST_MAX_PARALLEL_FORKS, moduleName, taskName)?.let { (key, raw) -> parseBoundedInt(raw, key, min = 1) }
+		forModule(moduleName).forTask(taskName).optionalBoundedInt(KEY_TEST_MAX_PARALLEL_FORKS, min = 1)
 
 	/// Allowed custom task names for `moduleName` (`null` means all custom tasks are allowed via `true`; empty set means none).
 	fun allowedCustomTasks(moduleName: String): Set<String>? {
-		val raw = this["$KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX$moduleName"] ?: return emptySet()
+		val scoped = forModule(moduleName)
+		val raw = scoped[KEY_MODULE_ALLOW_CUSTOM_TASKS] ?: return emptySet()
 		if (raw.equals("true", ignoreCase = true)) return null
 		if (raw.equals("false", ignoreCase = true)) return emptySet()
-		return parseCsvSet(raw)
+		return scoped.csvList(KEY_MODULE_ALLOW_CUSTOM_TASKS).toSet()
 	}
 
-	/// Excluded TestNG groups or JUnit 5 tags for `:test`, combining global `reactor.test.exclude-groups` and per-module `reactor.test.exclude-groups.<module>`.
-	fun excludedTestGroups(moduleName: String): List<String> =
-		(csvList(KEY_TEST_EXCLUDE_GROUPS) + csvList("$KEY_TEST_EXCLUDE_GROUPS.$moduleName")).distinct()
+	/// Excluded TestNG groups or JUnit 5 tags for `:test` on `moduleName` (`+` appends to global, bare replaces, `none`/blank clears).
+	fun excludedTestGroups(moduleName: String): List<String> = forModule(moduleName).csvList(KEY_TEST_EXCLUDE_GROUPS)
 
-	/// Auto-discovery glob pattern(s) for sibling TestNG suites on `moduleName` (`reactor.test.suite-pattern.<mod>` > `reactor.test.suite-pattern` > `*.xml`; blank disables).
-	fun testSuitePatterns(moduleName: String): List<String> {
-		val moduleKey = "$KEY_TEST_SUITE_PATTERN.$moduleName"
-		val raw = when {
-			hasKey(moduleKey) -> value(moduleKey)
-			hasKey(KEY_TEST_SUITE_PATTERN) -> value(KEY_TEST_SUITE_PATTERN)
-			else -> DEFAULT_TEST_SUITE_PATTERN
-		}
-		return parseCsvList(raw)
-	}
+	/// Auto-discovery glob pattern(s) for sibling TestNG suites on `moduleName` (`+` appends, bare replaces, blank/`none` disables).
+	fun testSuitePatterns(moduleName: String): List<String> = forModule(moduleName).csvList(KEY_TEST_SUITE_PATTERN, DEFAULT_TEST_SUITE_PATTERN)
 
-	/// Named opt-in suites declared via `reactor.test.suites.<name>=...` or `reactor.test.suites.<module>.<name>=...` (per-module overrides global; blank disables).
+	/// Named opt-in suites declared via `reactor.test.suites.<name>=...` or `reactor.test.suites.<module>.<name>=...` (per-module overrides global; blank/`none` disables).
 	fun configuredTestSuites(moduleName: String): Map<String, Pair<String, Boolean>> = LinkedHashMap<String, Pair<String, Boolean>>().apply {
-		listOf(KEY_TEST_SUITES_PREFIX to false, "$KEY_TEST_SUITES_PREFIX$moduleName." to true).forEach { (prefix, moduleScoped) ->
-			this@ReactorConfig.values.forEach { (key, raw) ->
+		fun applyLayer(source: Map<String, String>, prefix: String, moduleScoped: Boolean) {
+			source.forEach { (key, raw) ->
 				if (!key.startsWith(prefix)) return@forEach
 				val suffix = key.removePrefix(prefix)
 				if ('.' in suffix) return@forEach
 				val taskName = testSuiteTaskNameFromSlug(suffix) ?: fail("Invalid suite name '$suffix' in property '$key'.")
-				val spec = raw.trimmedOrNull()
+				val spec = raw.nonNoneOrNull()
 				if (spec == null) remove(taskName) else this[taskName] = spec to moduleScoped
 			}
 		}
+		val fileGlobal = this@ReactorConfig.values.filterKeys { it !in cliKeys }
+		val cliOnly = this@ReactorConfig.values.filterKeys { it in cliKeys }
+		applyLayer(fileGlobal, KEY_TEST_SUITES_PREFIX, false)
+		applyLayer(profileValues, KEY_TEST_SUITES_PREFIX, false)
+		applyLayer(cliOnly, KEY_TEST_SUITES_PREFIX, false)
+		val modPrefix = "$KEY_TEST_SUITES_PREFIX$moduleName."
+		applyLayer(fileGlobal, modPrefix, true)
+		applyLayer(profileValues, modPrefix, true)
+		profileModuleValues[moduleName]?.let { applyLayer(it, KEY_TEST_SUITES_PREFIX, true) }
+		applyLayer(cliOnly, modPrefix, true)
 	}
 
-	fun ignoredDirs(): Set<String> = parseCsvSet(value(KEY_IGNORED_DIRS, reactorIgnoredDirectories.csv(",")))
+	fun ignoredDirs(): Set<String> = csvList(KEY_IGNORED_DIRS, reactorIgnoredDirectories.csv(",")).toSet()
 
 	val buildDir: String get() = value(KEY_BUILD_DIR, DEFAULT_BUILD_DIR)
 	val basePackage: String get() = value(KEY_BASE_PACKAGE, DEFAULT_BASE_PACKAGE)
@@ -390,8 +454,10 @@ class ReactorConfig(
 		const val KEY_TEST_USE_BUILD_JDK = "reactor.test.use-build-jdk"
 		const val KEY_PRIVATE_TEST_ROOT = "reactor.test.private.root"
 		const val KEY_PRIVATE_TEST_SUFFIX = "reactor.test.private.suffix"
-		const val KEY_PRIVATE_TEST_DIR_PREFIX = "reactor.test.private.dir."
-		const val KEY_PRIVATE_TEST_SUITE_PREFIX = "reactor.test.private.suite."
+		const val KEY_PRIVATE_TEST_DIR = "reactor.test.private.dir"
+		const val KEY_PRIVATE_TEST_SUITE = "reactor.test.private.suite"
+		const val KEY_PRIVATE_TEST_DIR_PREFIX = "$KEY_PRIVATE_TEST_DIR."
+		const val KEY_PRIVATE_TEST_SUITE_PREFIX = "$KEY_PRIVATE_TEST_SUITE."
 		const val KEY_TEST_TIMEOUT = "reactor.test.timeout"
 		const val KEY_TEST_REPORTS = "reactor.test.reports"
 		const val KEY_TEST_STRICT = "reactor.test.strict"
@@ -401,7 +467,8 @@ class ReactorConfig(
 		const val KEY_TEST_MAX_PARALLEL_FORKS = "reactor.test.max-parallel-forks"
 		const val KEY_TEST_MAX_HEAP = "reactor.test.max-heap"
 		const val KEY_MODULE_FORBID_CUSTOM_TASKS = "reactor.module.forbid-custom-tasks"
-		const val KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX = "reactor.module.allow-custom-tasks."
+		const val KEY_MODULE_ALLOW_CUSTOM_TASKS = "reactor.module.allow-custom-tasks"
+		const val KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX = "$KEY_MODULE_ALLOW_CUSTOM_TASKS."
 		const val KEY_JMH_ENABLED = "reactor.jmh.enabled"
 		const val KEY_JMH_EXTEND_TEST_CLASSPATH = "reactor.jmh.extend-test-classpath"
 		const val KEY_CPD_MIN_TOKENS = "reactor.cpd.min-tokens"
@@ -491,6 +558,9 @@ internal val reactorPropertyFileNames = listOf("gradle/reactor.common.properties
 private val inheritedReactorPropertyFileNames = listOf("reactor.common.properties", "reactor.properties")
 
 fun String?.trimmedOrNull(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+/// Trimmed string, or `null` when null, blank, or equal to `none` (case-insensitive).
+internal fun String?.nonNoneOrNull(): String? = trimmedOrNull()?.takeUnless { it.equals("none", ignoreCase = true) }
 
 internal val Property<String>.text: String? get() = orNull.trimmedOrNull()
 internal fun Property<String>.textOr(default: String): String = text ?: default
@@ -906,22 +976,20 @@ private fun isReactorConfigKey(key: String): Boolean = key.startsWith("reactor."
 
 private val PROFILE_SOURCE_KEYS = setOf(ReactorConfig.KEY_PROFILES_FILE, ReactorConfig.KEY_EXTENSIONS_DIR, ReactorConfig.KEY_EXTENSIONS_ENABLED)
 private val PROFILE_PIN_KEYS = setOf(ReactorConfig.KEY_PROFILE, ReactorConfig.KEY_PROFILE_LOCK)
+private val PROFILE_LOCKED_BASE_KEYS = setOf(ReactorConfig.KEY_TEST_TIMEOUT, ReactorConfig.KEY_MODULE_FORBID_CUSTOM_TASKS, ReactorConfig.KEY_MODULE_ALLOW_CUSTOM_TASKS)
 
-private fun forbidCliKeys(cliKeys: Set<String>, forbidden: Set<String>, message: (String) -> String) {
-	val tampered = cliKeys.filter { it in forbidden }.sorted()
+private fun forbidCliKeys(cliKeys: Set<String>, forbidden: Set<String>, matchPrefixes: Boolean = false, message: (String) -> String) {
+	val tampered = cliKeys.filter { key ->
+		if (matchPrefixes) forbidden.any { base -> key == base || key.startsWith("$base.") } else key in forbidden
+	}.sorted()
 	if (tampered.isNotEmpty()) throw profileLockedException(message(tampered.csv()))
 }
 
-private fun applyCliOverrides(
-	target: MutableMap<String, String>,
-	knownKeys: Set<String>,
-	projectProperties: Map<String, String>,
-	skipKeys: Set<String> = emptySet()
-) {
+private fun applyCliOverrides(target: MutableMap<String, String>, knownKeys: Set<String>, projectProperties: Map<String, String>) {
 	System.getProperties().stringPropertyNames()
-		.filter { (it in knownKeys || isReactorConfigKey(it)) && it !in skipKeys }
+		.filter { it in knownKeys || isReactorConfigKey(it) }
 		.forEach { target[it] = System.getProperty(it) }
-	projectProperties.forEach { (key, value) -> if (key !in skipKeys) target[key] = value }
+	target.putAll(projectProperties)
 }
 
 private fun loadReactorConfig(
@@ -961,30 +1029,44 @@ private fun loadReactorConfig(
 
 	val fileValues = LinkedHashMap(values)
 	val knownKeys = values.keys.toSet()
-	applyCliOverrides(values, knownKeys, projectProperties)
+	val cliMap = LinkedHashMap<String, String>()
+	applyCliOverrides(cliMap, knownKeys, projectProperties)
+	values.putAll(cliMap)
 
 	val profiles = loadReactorProfiles(rootDir, values, projectProperties)
 	val activeProfile = resolveActiveProfile(profiles, values, requestedTasks)
 	if (activeProfile != null) {
 		val effectiveLocked = activeProfile.locked || defaultProfileLocked
 		if (effectiveLocked) {
-			val lockedGuardKeys = cliKeys.filter {
-				it == ReactorConfig.KEY_TEST_TIMEOUT ||
-					it.startsWith("${ReactorConfig.KEY_TEST_TIMEOUT}.") ||
-					it == ReactorConfig.KEY_MODULE_FORBID_CUSTOM_TASKS ||
-					it.startsWith(ReactorConfig.KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX)
+			val lockedPrefixes = buildSet {
+				addAll(PROFILE_LOCKED_BASE_KEYS)
+				addAll(activeProfile.propertyOverrides.keys)
+				activeProfile.moduleOverrides.forEach { (mod, ov) ->
+					ov.propertyOverrides.keys.forEach { add("$it.$mod") }
+				}
 			}
-			forbidCliKeys(cliKeys, activeProfile.propertyOverrides.keys + lockedGuardKeys) {
+			forbidCliKeys(cliKeys, lockedPrefixes, matchPrefixes = true) {
 				"Profile '${activeProfile.name}' is locked and forbids CLI override(s) $it."
 			}
-		}
-		if (activeProfile.propertyOverrides.isNotEmpty()) {
-			values.putAll(activeProfile.propertyOverrides)
-			val skipKeys = if (effectiveLocked) activeProfile.propertyOverrides.keys else emptySet()
-			applyCliOverrides(values, knownKeys, projectProperties, skipKeys)
+		} else {
+			activeProfile.moduleOverrides.forEach { (mod, ov) ->
+				if (ov.locked == true) {
+					val modLockedPrefixes = (PROFILE_LOCKED_BASE_KEYS + ov.propertyOverrides.keys).mapTo(LinkedHashSet()) { "$it.$mod" }
+					forbidCliKeys(cliKeys, modLockedPrefixes, matchPrefixes = true) {
+						"Profile '${activeProfile.name}' (module ':$mod') is locked and forbids CLI override(s) $it."
+					}
+				}
+			}
 		}
 	}
-	return ReactorConfig(values, fileValues, baseValues, activeProfile?.propertyOverrides?.keys.orEmpty())
+	return ReactorConfig(
+		values = values,
+		fileValues = fileValues,
+		baseValues = baseValues,
+		profileValues = activeProfile?.propertyOverrides.orEmpty(),
+		profileModuleValues = activeProfile?.modulePropertyOverrides().orEmpty(),
+		cliKeys = cliMap.keys.toSet()
+	)
 }
 
 private const val REACTOR_CACHE_KEY = "org.jbax.reactor.cache"
@@ -1033,7 +1115,13 @@ internal fun cachedReactorConfig(gradle: Gradle, rootDir: File): ReactorConfig {
 	)
 }
 
-fun Project.getReactorConfig(): ReactorConfig = cachedReactorConfig(gradle, rootDir)
+/// Module name for a subproject, or `null` for the root project (`:`).
+internal fun Project.moduleNameOrNull(): String? = if (this == rootProject) null else name
+
+fun Project.getReactorConfig(): ReactorConfig {
+	val rootConfig = cachedReactorConfig(gradle, rootDir)
+	return moduleNameOrNull()?.let(rootConfig::forModule) ?: rootConfig
+}
 fun Settings.getReactorConfig(): ReactorConfig = cachedReactorConfig(gradle, rootDir)
 fun Project.reactorValue(key: String, default: String = ""): String = getReactorConfig().value(key, default)
 fun Settings.reactorValue(key: String, default: String = ""): String = getReactorConfig().value(key, default)
@@ -1069,14 +1157,15 @@ fun Project.versionStr(catalogName: String, versionName: String): String =
 fun Project.privateTestDirectory(): File? = privateTestDirectoryFor(rootProject.rootDir, getReactorConfig(), name, projectDir, logger)
 
 internal fun privateTestDirectoryFor(rootDir: File, config: ReactorConfig, moduleName: String, moduleDir: File, logger: Logger): File? {
-	config["${ReactorConfig.KEY_PRIVATE_TEST_DIR_PREFIX}$moduleName"]?.let { explicit ->
+	val scoped = config.forModule(moduleName)
+	scoped[ReactorConfig.KEY_PRIVATE_TEST_DIR]?.let { explicit ->
 		val dir = resolvePath(rootDir, explicit)
 		if (dir.isDirectory) return dir
 		logger.warn("reactor.test.private.dir.{} points to missing directory: {}", moduleName, dir.absolutePath)
 		return null
 	}
-	val root = config[ReactorConfig.KEY_PRIVATE_TEST_ROOT]?.let { resolvePath(rootDir, it) } ?: moduleDir.parentFile
-	val suffix = config.value(ReactorConfig.KEY_PRIVATE_TEST_SUFFIX, "-tests")
+	val root = scoped[ReactorConfig.KEY_PRIVATE_TEST_ROOT]?.let { resolvePath(rootDir, it) } ?: moduleDir.parentFile
+	val suffix = scoped.value(ReactorConfig.KEY_PRIVATE_TEST_SUFFIX, "-tests")
 	return (root / (moduleName + suffix)).takeIf { c ->
 		c.isDirectory && !c.buildFile.isFile && !c.settingsFile.isFile && ((c / ReactorConfig.DIR_TEST_JAVA).isDirectory || (c / ReactorConfig.DIR_TEST_RESOURCES).isDirectory)
 	}
@@ -1084,7 +1173,7 @@ internal fun privateTestDirectoryFor(rootDir: File, config: ReactorConfig, modul
 
 /// Suite file for the module's private test repository, if present.
 fun Project.privateTestSuite(): File? {
-	reactorSetting("${ReactorConfig.KEY_PRIVATE_TEST_SUITE_PREFIX}$name")?.let { configured ->
+	reactorSetting(ReactorConfig.KEY_PRIVATE_TEST_SUITE)?.let { configured ->
 		val suite = rootProject.file(configured)
 		if (suite.isFile) return suite
 		logger.warn("reactor.test.private.suite.{} points to missing file: {}", name, suite.absolutePath)

@@ -108,7 +108,7 @@ if (file("src/jmh").isDirectory && getReactorConfig().boolean(ReactorConfig.KEY_
 	}
 }
 
-val configuredCompilerArgs = parseWhitespaceArgs(getReactorConfig().value(ReactorConfig.KEY_JAVA_COMPILER_ARGS))
+val configuredCompilerArgs = getReactorConfig().whitespaceArgs(ReactorConfig.KEY_JAVA_COMPILER_ARGS)
 val javadocStrict = getReactorConfig().boolean(ReactorConfig.KEY_JAVADOC_STRICT, true)
 
 /// Apply configured `reactor.java.compiler.args` and target older bytecode/API levels for backports.

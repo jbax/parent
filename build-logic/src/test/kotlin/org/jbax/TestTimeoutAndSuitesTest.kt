@@ -52,10 +52,32 @@ class TestTimeoutAndSuitesTest {
 		)
 	}
 
+	private fun File.initInternalModule(name: String): File =
+		dir("modules/$name").apply { writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n") }
+
+	private fun File.assertTimeouts(module: String, vararg expectedLines: String) {
+		runGradle(this, ":$module:printTimeouts").build().apply {
+			expectedLines.forEach { assertOutputContains(it) }
+		}
+	}
+
 	private fun File.assertTestResult(module: String, taskName: String, className: String, included: List<String>, excluded: List<String> = emptyList()) {
 		val xml = File(this, "modules/$module/build/test-results/$taskName/TEST-$className.xml").readText()
 		included.forEach { assertTrue(xml.contains(it), "Expected '$it' in $taskName XML:\n$xml") }
 		excluded.forEach { assertFalse(xml.contains(it), "Did not expect '$it' in $taskName XML:\n$xml") }
+	}
+
+	private fun File.runTestAndAssertResult(
+		module: String,
+		taskName: String,
+		className: String,
+		vararg extraArgs: String,
+		included: List<String>,
+		excluded: List<String> = emptyList()
+	) {
+		val taskPath = ":$module:$taskName"
+		runGradle(this, taskPath, *extraArgs).build().assertSucceeded(taskPath)
+		assertTestResult(module, taskName, className, included, excluded)
 	}
 
 	@Test
@@ -108,19 +130,29 @@ class TestTimeoutAndSuitesTest {
 				ReactorConfig.KEY_TEST_JVM_ARGS to "-Dscope=global",
 				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy" to "-Xmx64m -Dscope=module",
 				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy.testSuiteTiming" to "-XX:+UseSerialGC -Xmx16m -Dscope=task",
+				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy.testSuiteExtra" to "+-Dextra=1",
 				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy.allTests" to "none",
 				ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS to "2",
 				"${ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS}.heavy" to "3",
 				"${ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS}.heavy.testSuiteTiming" to "none",
 				"${ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS}.heavy.allTests" to "4",
 				ReactorConfig.KEY_TEST_EXCLUDE_GROUPS to "slow, flaky",
-				"${ReactorConfig.KEY_TEST_EXCLUDE_GROUPS}.heavy" to "decompile, slow",
+				"${ReactorConfig.KEY_TEST_EXCLUDE_GROUPS}.heavy" to "+decompile, slow",
+				"${ReactorConfig.KEY_TEST_EXCLUDE_GROUPS}.light" to "integration",
+				"${ReactorConfig.KEY_TEST_EXCLUDE_GROUPS}.open" to "none",
 				ReactorConfig.KEY_TEST_SUITE_PATTERN to "testng-*.xml",
 				"${ReactorConfig.KEY_TEST_SUITE_PATTERN}.custom" to "suites/*.xml",
 				"${ReactorConfig.KEY_TEST_SUITE_PATTERN}.plain" to "",
 				"${ReactorConfig.KEY_TEST_SUITES_PREFIX}slow" to "slow",
 				"${ReactorConfig.KEY_TEST_SUITES_PREFIX}heavy.smoke" to "src/test/resources/smoke.xml",
-				"${ReactorConfig.KEY_TEST_SUITES_PREFIX}plain.slow" to ""
+				"${ReactorConfig.KEY_TEST_SUITES_PREFIX}plain.slow" to "",
+				ReactorConfig.KEY_TARGET_JDK to "25",
+				"${ReactorConfig.KEY_TARGET_JDK}.legacy" to "17",
+				ReactorConfig.KEY_TEST_REPORTS to "true",
+				"${ReactorConfig.KEY_TEST_REPORTS}.heavy" to "false",
+				ReactorConfig.KEY_JAVA_COMPILER_ARGS to "-parameters",
+				"${ReactorConfig.KEY_JAVA_COMPILER_ARGS}.heavy" to "+-Xlint:all",
+				"${ReactorConfig.KEY_JAVA_COMPILER_ARGS}.plain" to "none"
 			)
 		)
 		assertEquals(Duration.ofMinutes(5), base.resolveTestTimeout("normal", "test"))
@@ -131,33 +163,67 @@ class TestTimeoutAndSuitesTest {
 		assertEquals(listOf("-Dscope=global"), base.resolveTestJvmArgs("normal", "test"))
 		assertEquals(listOf("-Xmx64m", "-Dscope=module"), base.resolveTestJvmArgs("heavy", "test"))
 		assertEquals(listOf("-XX:+UseSerialGC", "-Xmx16m", "-Dscope=task"), base.resolveTestJvmArgs("heavy", "testSuiteTiming"))
+		assertEquals(listOf("-Xmx64m", "-Dscope=module", "-Dextra=1"), base.resolveTestJvmArgs("heavy", "testSuiteExtra"))
 		assertTrue(base.resolveTestJvmArgs("heavy", "allTests").isEmpty())
 		assertEquals(2, base.resolveTestMaxParallelForks("normal", "test"))
 		assertEquals(3, base.resolveTestMaxParallelForks("heavy", "test"))
 		assertNull(base.resolveTestMaxParallelForks("heavy", "testSuiteTiming"))
 		assertEquals(4, base.resolveTestMaxParallelForks("heavy", "allTests"))
 		assertEquals(listOf("slow", "flaky", "decompile"), base.excludedTestGroups("heavy"))
+		assertEquals(listOf("integration"), base.excludedTestGroups("light"))
+		assertTrue(base.excludedTestGroups("open").isEmpty())
 		assertEquals(listOf("slow", "flaky"), base.excludedTestGroups("normal"))
 		assertEquals(listOf("testng-*.xml"), base.testSuitePatterns("heavy"))
 		assertEquals(listOf("suites/*.xml"), base.testSuitePatterns("custom"))
 		assertTrue(base.testSuitePatterns("plain").isEmpty())
 		assertEquals(mapOf("testSuiteSlow" to ("slow" to false), "testSuiteSmoke" to ("src/test/resources/smoke.xml" to true)), base.configuredTestSuites("heavy"))
 		assertTrue(base.configuredTestSuites("plain").isEmpty())
+		// Universal module scoping applies to any reactor.* key without dedicated per-module helper methods.
+		assertEquals("25", base.forModule("normal")[ReactorConfig.KEY_TARGET_JDK])
+		assertEquals("17", base.forModule("legacy")[ReactorConfig.KEY_TARGET_JDK])
+		assertTrue(base.forModule("normal").boolean(ReactorConfig.KEY_TEST_REPORTS, true))
+		assertFalse(base.forModule("heavy").boolean(ReactorConfig.KEY_TEST_REPORTS, true))
+		assertEquals(listOf("-parameters", "-Xlint:all"), base.forModule("heavy").whitespaceArgs(ReactorConfig.KEY_JAVA_COMPILER_ARGS))
+		assertTrue(base.forModule("plain").whitespaceArgs(ReactorConfig.KEY_JAVA_COMPILER_ARGS).isEmpty())
 
+		// Specificity-first precedence: profile+mod+task > mod+task > profile+mod > mod > profile > global.
 		val profiled = ReactorConfig(
 			values = mapOf(
-				ReactorConfig.KEY_TEST_TIMEOUT to "15s",
+				ReactorConfig.KEY_TEST_TIMEOUT to "5m",
 				"${ReactorConfig.KEY_TEST_TIMEOUT}.heavy" to "none",
-				ReactorConfig.KEY_TEST_JVM_ARGS to "-Dprofile=on",
+				"${ReactorConfig.KEY_TEST_TIMEOUT}.heavy.testSuiteTiming" to "45m",
+				ReactorConfig.KEY_TEST_JVM_ARGS to "-Dscope=global",
 				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy" to "-Xmx64m",
-				ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS to "1",
+				ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS to "2",
 				"${ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS}.heavy" to "4"
 			),
-			profileOverrideKeys = setOf(ReactorConfig.KEY_TEST_TIMEOUT, ReactorConfig.KEY_TEST_JVM_ARGS, ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS)
+			profileValues = mapOf(
+				ReactorConfig.KEY_TEST_TIMEOUT to "15s",
+				ReactorConfig.KEY_TEST_JVM_ARGS to "-Dprofile=on",
+				ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS to "1"
+			),
+			profileModuleValues = mapOf(
+				"clamped" to mapOf(
+					ReactorConfig.KEY_TEST_TIMEOUT to "20s",
+					"${ReactorConfig.KEY_TEST_TIMEOUT}.testSuiteTiming" to "30s"
+				),
+				"heavy" to mapOf(
+					"${ReactorConfig.KEY_TEST_TIMEOUT}.testSuiteTiming" to "10s"
+				)
+			)
 		)
-		assertEquals(Duration.ofSeconds(15), profiled.resolveTestTimeout("heavy", "test"))
-		assertEquals(listOf("-Dprofile=on"), profiled.resolveTestJvmArgs("heavy", "test"))
-		assertEquals(1, profiled.resolveTestMaxParallelForks("heavy", "test"))
+		// Global profile beats global file for modules without a module-level setting.
+		assertEquals(Duration.ofSeconds(15), profiled.resolveTestTimeout("normal", "test"))
+		assertEquals(listOf("-Dprofile=on"), profiled.resolveTestJvmArgs("normal", "test"))
+		assertEquals(1, profiled.resolveTestMaxParallelForks("normal", "test"))
+		// Module-level setting beats profile-global setting (specificity-first).
+		assertNull(profiled.resolveTestTimeout("heavy", "test"))
+		assertEquals(listOf("-Xmx64m"), profiled.resolveTestJvmArgs("heavy", "test"))
+		assertEquals(4, profiled.resolveTestMaxParallelForks("heavy", "test"))
+		// Profile+module+task beats module+task, and profile+module beats global/module.
+		assertEquals(Duration.ofSeconds(10), profiled.resolveTestTimeout("heavy", "testSuiteTiming"))
+		assertEquals(Duration.ofSeconds(20), profiled.resolveTestTimeout("clamped", "test"))
+		assertEquals(Duration.ofSeconds(30), profiled.resolveTestTimeout("clamped", "testSuiteTiming"))
 
 		listOf("0", "-2", "two").forEach { bad ->
 			val invalid = ReactorConfig(values = mapOf(ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS to bad))
@@ -261,17 +327,19 @@ class TestTimeoutAndSuitesTest {
 		val customClass = "org.example.custom.CustomSampleTest"
 
 		// 1. Verify properties-resolved timeouts, forks, and inherited TestNG parallelism on allTests.
-		runGradle(root, ":heavy:printTimeouts").build().apply {
-			assertOutputContains("TIMEOUT:test=UNLIMITED|forks=1|")
-			assertOutputContains("TIMEOUT:allTests=UNLIMITED|forks=2|parallel=methods|threads=4")
-			assertOutputContains("TIMEOUT:testSuiteTiming=PT45M|forks=1|")
-		}
-		runGradle(root, ":custom:printTimeouts").build().apply {
-			assertOutputContains("TIMEOUT:test=PT12M|forks=1")
-			assertOutputContains("TIMEOUT:testSuiteIntegration=PT12M|forks=1")
-			assertOutputContains("TIMEOUT:testSuiteSmoke=PT12M|forks=1")
-		}
-		runGradle(root, ":normal:printTimeouts").build().assertOutputContains("TIMEOUT:test=PT5M|forks=1")
+		root.assertTimeouts(
+			"heavy",
+			"TIMEOUT:test=UNLIMITED|forks=1|",
+			"TIMEOUT:allTests=UNLIMITED|forks=2|parallel=methods|threads=4",
+			"TIMEOUT:testSuiteTiming=PT45M|forks=1|"
+		)
+		root.assertTimeouts(
+			"custom",
+			"TIMEOUT:test=PT12M|forks=1",
+			"TIMEOUT:testSuiteIntegration=PT12M|forks=1",
+			"TIMEOUT:testSuiteSmoke=PT12M|forks=1"
+		)
+		root.assertTimeouts("normal", "TIMEOUT:test=PT5M|forks=1")
 
 		// 2. Locked default profile blocks CLI tampering with reactor.test.timeout.<module>.
 		runGradle(root, ":normal:printTimeouts", "-Preactor.test.timeout.normal=none").buildAndFail().assertOutputContains(PROFILE_LOCKED_PREFIX)
@@ -282,21 +350,17 @@ class TestTimeoutAndSuitesTest {
 		runGradle(root, ":heavy:quickcheck", ":heavy:allTests", "--tests", "HeavySampleTest").buildAndFail().assertOutputContains("rejects task ':heavy:allTests'")
 
 		// 4. Default :heavy:test runs only regularTest (excludes timing/decompile via testng.xml and slow via reactor.test.exclude-groups).
-		runGradle(root, ":heavy:test", "--rerun").build().assertSucceeded(":heavy:test")
-		root.assertTestResult("heavy", "test", heavyClass, included = listOf("regularTest"), excluded = listOf("timingTest", "decompileTest", "slowTest"))
+		root.runTestAndAssertResult("heavy", "test", heavyClass, "--rerun", included = listOf("regularTest"), excluded = listOf("timingTest", "decompileTest", "slowTest"))
 
 		// 5. :heavy:allTests runs every test across both classes (with maxParallelForks=2) into its own results dir.
-		runGradle(root, ":heavy:allTests").build().assertSucceeded(":heavy:allTests")
-		root.assertTestResult("heavy", "allTests", heavyClass, included = listOf("regularTest", "timingTest", "decompileTest", "slowTest"))
+		root.runTestAndAssertResult("heavy", "allTests", heavyClass, included = listOf("regularTest", "timingTest", "decompileTest", "slowTest"))
 		root.assertTestResult("heavy", "allTests", "org.example.heavy.HeavySecondTest", included = listOf("secondForkClassTest"))
 
 		// 6. :heavy:allTests --tests targets an excluded test without knowing its group or suite XML.
-		runGradle(root, ":heavy:allTests", "--tests", "HeavySampleTest.decompileTest", "--rerun").build().assertSucceeded(":heavy:allTests")
-		root.assertTestResult("heavy", "allTests", heavyClass, included = listOf("decompileTest"), excluded = listOf("regularTest"))
+		root.runTestAndAssertResult("heavy", "allTests", heavyClass, "--tests", "HeavySampleTest.decompileTest", "--rerun", included = listOf("decompileTest"), excluded = listOf("regularTest"))
 
 		// 7. Opt-in suites from testng-*.xml, per-module suites/*.xml pattern, and reactor.test.suites.<mod>.<name> all execute cleanly.
-		runGradle(root, ":heavy:testSuiteTiming").build().assertSucceeded(":heavy:testSuiteTiming")
-		root.assertTestResult("heavy", "testSuiteTiming", heavyClass, included = listOf("timingTest"), excluded = listOf("regularTest"))
+		root.runTestAndAssertResult("heavy", "testSuiteTiming", heavyClass, included = listOf("timingTest"), excluded = listOf("regularTest"))
 
 		runGradle(root, ":custom:testSuiteIntegration", ":custom:testSuiteSmoke").build().assertSucceeded(":custom:testSuiteIntegration", ":custom:testSuiteSmoke")
 		root.assertTestResult("custom", "testSuiteIntegration", customClass, included = listOf("integrationTest"))
@@ -307,8 +371,7 @@ class TestTimeoutAndSuitesTest {
 		assertTrue(emptySuiteFilter.output.contains("No tests found") || emptySuiteFilter.output.contains("0 tests executed"), emptySuiteFilter.output)
 
 		// 9. Ad-hoc -PtestGroups=decompile runs the excluded group directly (and works with --tests).
-		runGradle(root, ":heavy:test", "-PtestGroups=decompile", "--tests", "HeavySampleTest.decompileTest", "--rerun").build().assertSucceeded(":heavy:test")
-		root.assertTestResult("heavy", "test", heavyClass, included = listOf("decompileTest"), excluded = listOf("regularTest"))
+		root.runTestAndAssertResult("heavy", "test", heavyClass, "-PtestGroups=decompile", "--tests", "HeavySampleTest.decompileTest", "--rerun", included = listOf("decompileTest"), excluded = listOf("regularTest"))
 	}
 
 	@Test
@@ -320,7 +383,7 @@ class TestTimeoutAndSuitesTest {
 			framework = "junit",
 			extraProps = """
 			reactor.test.exclude-groups=slow
-			reactor.test.exclude-groups.demo=integration
+			reactor.test.exclude-groups.demo=+integration
 			reactor.test.suites.slow=slow
 			reactor.test.timeout=5m
 			reactor.test.timeout.demo=none
@@ -356,31 +419,26 @@ class TestTimeoutAndSuitesTest {
 		)
 
 		// 1. Verify properties-resolved timeouts and cascading max-parallel-forks on all Test tasks in :demo (zero kts config).
-		runGradle(root, ":demo:printTimeouts").build().apply {
-			assertOutputContains("TIMEOUT:test=UNLIMITED|forks=2")
-			assertOutputContains("TIMEOUT:allTests=UNLIMITED|forks=1")
-			assertOutputContains("TIMEOUT:testSuiteSlow=UNLIMITED|forks=1")
-		}
+		root.assertTimeouts(
+			"demo",
+			"TIMEOUT:test=UNLIMITED|forks=2",
+			"TIMEOUT:allTests=UNLIMITED|forks=1",
+			"TIMEOUT:testSuiteSlow=UNLIMITED|forks=1"
+		)
 
 		// 2. Default :demo:test runs across 2 parallel forks and excludes both global slow and per-module integration tags.
-		runGradle(root, ":demo:test").build().assertSucceeded(":demo:test")
-		root.assertTestResult("demo", "test", taggedClass, included = listOf("fastTest"), excluded = listOf("slowTest", "integrationTest"))
+		root.runTestAndAssertResult("demo", "test", taggedClass, included = listOf("fastTest"), excluded = listOf("slowTest", "integrationTest"))
 		root.assertTestResult("demo", "test", "org.example.demo.SecondDemoTest", included = listOf("parallelForkClassTest"))
 
 		// 3. :demo:testSuiteSlow (via reactor.test.suites.slow=slow) runs only @Tag("slow") into its own results dir.
-		runGradle(root, ":demo:testSuiteSlow").build().assertSucceeded(":demo:testSuiteSlow")
-		root.assertTestResult("demo", "testSuiteSlow", taggedClass, included = listOf("slowTest"), excluded = listOf("fastTest"))
+		root.runTestAndAssertResult("demo", "testSuiteSlow", taggedClass, included = listOf("slowTest"), excluded = listOf("fastTest"))
 
 		// 4. :demo:test -PtestGroups=slow bypasses exclude-groups and runs only @Tag("slow").
-		runGradle(root, ":demo:test", "-PtestGroups=slow", "--rerun").build().assertSucceeded(":demo:test")
-		root.assertTestResult("demo", "test", taggedClass, included = listOf("slowTest"), excluded = listOf("fastTest"))
+		root.runTestAndAssertResult("demo", "test", taggedClass, "-PtestGroups=slow", "--rerun", included = listOf("slowTest"), excluded = listOf("fastTest"))
 
 		// 5. :demo:allTests runs every test regardless of @Tag exclusions, and supports --tests on excluded tests.
-		runGradle(root, ":demo:allTests").build().assertSucceeded(":demo:allTests")
-		root.assertTestResult("demo", "allTests", taggedClass, included = listOf("fastTest", "slowTest", "integrationTest"))
-
-		runGradle(root, ":demo:allTests", "--tests", "TaggedTest.integrationTest", "--rerun").build().assertSucceeded(":demo:allTests")
-		root.assertTestResult("demo", "allTests", taggedClass, included = listOf("integrationTest"), excluded = listOf("fastTest"))
+		root.runTestAndAssertResult("demo", "allTests", taggedClass, included = listOf("fastTest", "slowTest", "integrationTest"))
+		root.runTestAndAssertResult("demo", "allTests", taggedClass, "--tests", "TaggedTest.integrationTest", "--rerun", included = listOf("integrationTest"), excluded = listOf("fastTest"))
 	}
 
 	@Test
@@ -400,8 +458,7 @@ class TestTimeoutAndSuitesTest {
 			"""
 		)
 
-		val plain = root.dir("modules/plain")
-		plain.writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n")
+		val plain = root.initInternalModule("plain")
 		plain.writeTestNgSuite("src/test/resources/testng.xml", "plain", "org.example.plain")
 		plain.writeLines(
 			"src/test/java/org/example/plain/PlainJvmArgsTest.java",
@@ -417,8 +474,7 @@ class TestTimeoutAndSuitesTest {
 			"""
 		)
 
-		val stress = root.dir("modules/stress")
-		stress.writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n")
+		val stress = root.initInternalModule("stress")
 		stress.writeTestNgSuite("src/test/resources/testng.xml", "stress-default", "org.example.stress", excludeGroups = listOf("stress"))
 		stress.writeTestNgSuite("src/test/resources/testng-stress.xml", "stress-only", "org.example.stress", includeGroups = listOf("stress"))
 		stress.writeLines(

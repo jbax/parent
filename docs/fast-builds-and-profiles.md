@@ -9,7 +9,7 @@ Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 [testing-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/testing-conventions.gradle.kts) and [static-analysis-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/static-analysis-conventions.gradle.kts) keep `:test` runs lightweight:
 
 - JaCoCo bytecode instrumentation activates only when you request a `jacoco*` task (for example `./gradlew :text:test :text:jacocoTestReport` or `./gradlew test jacocoRootReport`)
-- SpotBugs (`spotbugsMain`) and PMD copy/paste detection (`cpdCheck`) run only when requested explicitly
+- SpotBugs (`spotbugsMain`) and PMD copy/paste detection (`cpdCheck`) run only when requested
 
 See [Quality, static analysis, dependencies, and coupling audits](quality-and-coupling.md#quality-static-analysis-dependencies-and-coupling-audits) for full commands.
 
@@ -24,30 +24,32 @@ Every build option lives in [gradle/reactor.properties](../gradle/reactor.proper
 ./gradlew couplingUi -Preactor.coupling.ui.port=9090
 ```
 
-Put machine-local overrides in gitignored `gradle/reactor.local.properties`, `gradle/profiles.local.properties`, or any `reactor.extensions.dir` folder. Extension folders load in listed order, and conflicting values across folders fail the build.
+Put machine-local overrides in gitignored `gradle/reactor.local.properties`, `gradle/profiles.local.properties`, or `reactor.extensions.dir` (see [Part 1: Configuration files and layering](configuration-and-audits.md#part-1-configuration-files-and-layering)).
 
 ### Key inner-loop and runtime properties
 
+All `reactor.*` keys below follow the scoping and merge rules (`=`, `+`, `none`/blank) in [Module and task scoping](configuration-and-audits.md#module-and-task-scoping):
+
 | Property | Default | What it controls |
 |---|---|---|
-| `reactor.test.timeout` | `5m` | Per-module `test` duration limit (`ms`, `s`, `m`, `h`; `none` or blank removes the limit). Supports `.<module>[.<task>]` overrides. |
-| `reactor.test.jvm-args` | blank | Scoped `Test` JVM flags (`-Xms`/`-Xmx` map to `minHeapSize`/`maxHeapSize`). See [Scoped test JVM flags and parallel forks](configuration-and-audits.md#scoped-test-jvm-flags-and-parallel-forks). |
-| `reactor.test.max-parallel-forks` | blank (gradle default `1`) | Scoped `Test` worker JVM count (positive integer, `none`, or blank). See [Scoped test JVM flags and parallel forks](configuration-and-audits.md#scoped-test-jvm-flags-and-parallel-forks). |
-| `reactor.test.suite-pattern` | `*.xml` | Comma-separated globs relative to `reactor.test.suite`'s folder registering `testSuite<Name>` tasks for matching TestNG `<suite>` xml files (per-module: `reactor.test.suite-pattern.<module>`; blank disables discovery). |
-| `reactor.test.suites.<name>` | unset | Declares a `testSuite<Name>` task from TestNG groups, JUnit 5 tags, or a TestNG xml path (per-module: `reactor.test.suites.<module>.<name>`). |
-| `reactor.test.exclude-groups` | blank | Comma-separated TestNG groups or JUnit 5 `@Tag` values excluded from `:test`, merged with `<exclude>` rules in `testng.xml` (per-module: `reactor.test.exclude-groups.<module>`). |
-| `reactor.test.groups` | blank | Comma-separated TestNG groups or JUnit 5 tags included on `:test` (CLI shorthand: `-PtestGroups=<g1,g2>`; runs matching TestNG groups directly, or filters `-PsuiteFile` when set). |
-| `reactor.test.reports` | `true` | Generates HTML test reports and TestNG HTML listeners (`false` keeps JUnit xml only). |
-| `reactor.test.strict` | `true` | Fails test tasks when any test is disabled, ignored, or skipped at runtime (`TestNG` and `JUnit`). |
-| `reactor.test.require-executed` | `true` | Fails executed test tasks that run 0 test cases (`NO-SOURCE` and `UP-TO-DATE` tasks are exempt). |
-| `reactor.cpd.min-tokens` | `15` | Minimum duplicate token count for `cpdCheck`. |
-| `reactor.coupling.ui.port` | `8080` | Loopback HTTP port for `couplingUi` (`0` picks a free port; also `--port`). |
-| `reactor.notify.timeout` | `3s` | HTTP connect and read timeout for webhook conflict alerts (`ms`/`s`/`m`/`h`; blank uses JVM default). |
-| `reactor.profiles.file` | `gradle/profiles.properties` | Path to named build profiles (overlays a sibling `.local.properties` if present). |
-| `reactor.profile` | blank | Active profile enforced in guard mode (override via `-Preactor.profile=<name>`). |
-| `reactor.profile.lock` | `false` | Locks `reactor.profile` against CLI overrides, bare `./gradlew`, and direct `:test` bypasses (requires `reactor.profile`). |
-| `reactor.deps.binary` | blank | Upstream module dependencies resolved from pre-built jars instead of source. |
-| `reactor.deps.binary.allow-worktree-versions` | `false` | Permits worktree-qualified versions like `1.0.210-2611271430` when resolving unpinned latest binary jars. |
+| `reactor.test.timeout` | `5m` | Per-module `test` duration limit (`ms`, `s`, `m`, `h`) |
+| `reactor.test.jvm-args` | blank | `Test` JVM flags (`-Xms`/`-Xmx` override `reactor.test.max-heap`) |
+| `reactor.test.max-parallel-forks` | blank (`1`) | `Test` worker JVM count (positive integer) |
+| `reactor.test.suite-pattern` | `*.xml` | Comma-separated globs relative to `reactor.test.suite`'s folder registering `testSuite<Name>` tasks for matching TestNG `<suite>` xml files |
+| `reactor.test.suites.<name>` | unset | Declares a `testSuite<Name>` task from TestNG groups, JUnit 5 tags, or a TestNG xml path (per-module: `reactor.test.suites.<module>.<name>`) |
+| `reactor.test.exclude-groups` | blank | Comma-separated TestNG groups or JUnit 5 `@Tag` values excluded from `:test`, merged with `<exclude>` rules in `testng.xml` |
+| `reactor.test.groups` | blank | Comma-separated TestNG groups or JUnit 5 tags included on `:test` (CLI shorthand: `-PtestGroups=<g1,g2>`; runs matching TestNG groups directly, or filters `-PsuiteFile` when set) |
+| `reactor.test.reports` | `true` | Generates HTML test reports and TestNG HTML listeners (`false` keeps JUnit xml only) |
+| `reactor.test.strict` | `true` | Fails test tasks when any test is disabled, ignored, or skipped at runtime (`TestNG` and `JUnit`) |
+| `reactor.test.require-executed` | `true` | Fails executed test tasks that run 0 test cases (`NO-SOURCE` and `UP-TO-DATE` tasks are exempt) |
+| `reactor.cpd.min-tokens` | `15` | Minimum duplicate token count for `cpdCheck` |
+| `reactor.coupling.ui.port` | `8080` | Loopback HTTP port for `couplingUi` (`0` picks a free port; also `--port`) |
+| `reactor.notify.timeout` | `3s` | HTTP connect and read timeout for webhook conflict alerts (`ms`/`s`/`m`/`h`; blank uses JVM default) |
+| `reactor.profiles.file` | `gradle/profiles.properties` | Path to named build profiles (overlays a sibling `.local.properties` if present) |
+| `reactor.profile` | blank | Active profile enforced in guard mode (override via `-Preactor.profile=<name>`) |
+| `reactor.profile.lock` | `false` | Locks `reactor.profile` against CLI overrides, bare `./gradlew`, and direct `:test` bypasses (requires `reactor.profile`) |
+| `reactor.deps.binary` | blank | Upstream module dependencies resolved from pre-built jars instead of source |
+| `reactor.deps.binary.allow-worktree-versions` | `false` | Permits worktree-qualified versions like `1.0.210-2611271430` when resolving unpinned latest binary jars |
 
 ### Running all tests (`allTests`), opt-in suites (`testSuite*`), and group runs (`-PtestGroups`)
 
@@ -101,25 +103,39 @@ For non-test choices declared in `<name>.choose`, pass `--choose=<entry>`.
 
 | Field | Example | What it does |
 |---|---|---|
-| `<name>.run` | `compile` or `clean compile test javadoc` | Ordered tasks executed by the shorthand task (`compile` expands to `compileJava` + `compileTestJava`; `clean` runs first). |
-| `<name>.choose` | `test --tests *, test` | Comma-separated required choices (`test --tests *` allows filtered `--tests`, `test` allows all tests, other entries select via `--choose=<entry>`). |
-| `<name>.reject` | `javadoc, spotbugs*, --rerun-tasks, --no-daemon, --rerun` | Comma-separated task globs (`*` / `?`) or CLI flags that fail the build when present. |
-| `<name>.reject.<module>` | `default.reject.core=cleanTest, javadoc, --no-build-cache` | Per-module task globs and CLI flags rejected only when targeting `:<module>` (does not affect other modules). |
-| `<name>.require` | `--offline, --no-build-cache, compileJava` | Comma-separated CLI flags or task globs that fail the build when absent. |
-| `<name>.timeout` | `15s` or `30m` | Whole-command wall-clock budget (`ms`, `s`, `m`, `h`). Clamps every `Test` task's `timeout` to the remaining budget and fails with `PROFILE_TIMEOUT_EXCEEDED` and `TOP_TASKS` durations. |
-| `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` tampering (profile keys, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout*`, `reactor.module.forbid-custom-tasks`, `reactor.module.allow-custom-tasks.*`, `<name>.reactor.*`), bare `./gradlew`, and direct `:test` bypasses (failing with `PROFILE_LOCKED`). |
-| `<name>.reactor.<key>` | `quickcheck.reactor.test.reports=false` | Profile default for any `reactor.*` key (CLI `-P`/`-D` wins unless locked). |
+| `<name>.run` | `compile` or `clean compile test javadoc` | Ordered tasks run by the shorthand task (`compile` expands to `compileJava` + `compileTestJava`; `clean` runs first) |
+| `<name>.choose` | `test --tests *, test` | Comma-separated required choices (`test --tests *` allows filtered `--tests`, `test` allows all tests, other entries select via `--choose=<entry>`) |
+| `<name>.reject` | `javadoc, spotbugs*, --rerun-tasks, --no-daemon, --rerun` | Comma-separated task globs (`*` / `?`) or CLI flags that fail the build when present |
+| `<name>.require` | `--offline, --no-build-cache, compileJava` | Comma-separated CLI flags or task globs that fail the build when absent |
+| `<name>.timeout` | `15s` or `30m` | Whole-command wall-clock budget (`ms`, `s`, `m`, `h`); clamps `Test` task timeouts to remaining budget and fails with `PROFILE_TIMEOUT_EXCEEDED` and `TOP_TASKS` |
+| `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` overrides (profile keys, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout*`, `reactor.module.forbid-custom-tasks`, `reactor.module.allow-custom-tasks.*`, `<name>.reactor.*`), bare `./gradlew`, and direct `:test` bypasses (`PROFILE_LOCKED`) |
+| `<name>.reactor.<key>` | `quickcheck.reactor.test.reports=false` | Profile default for any `reactor.*` key (CLI `-P`/`-D` wins unless locked) |
+| `<name>.<module>.<field>` | `default.heavy.reject=+cleanTest, javadoc, --no-build-cache` | Per-module override for `run`, `choose`, `reject`, `require`, `timeout`, `lock`, or `reactor.<key>` (see [Per-module profile overrides](#per-module-profile-overrides)) |
+
+#### Per-module profile overrides
+
+Scope any profile field to one module with `<name>.<module>.{run|choose|reject|require|timeout|lock}` or `<name>.<module>.reactor.<key>[.<task>]`:
+
+- `run`, `choose`, `reject`, `require`, and `timeout` follow the same `=` replace, `+` append, and `none`/blank clear rules as [Module and task scoping](configuration-and-audits.md#module-and-task-scoping)
+- Module-scoped task rejects apply only to that module's tasks; flag rejects, flag requires, and timeout overrides apply only when that module is targeted, leaving sibling modules unaffected
+
+```properties
+default.heavy.reject=+cleanTest, javadoc, --no-build-cache
+default.heavy.timeout=2m
+quickcheck.heavy.timeout=none
+quickcheck.heavy.reactor.test.max-parallel-forks=2
+```
 
 ### Enforcing a profile in guard mode
 
-Pass `-Preactor.profile=<name>` on any gradle command to enforce `reject`, `choose`, `timeout`, and `reactor.*` rules:
+Pass `-Preactor.profile=<name>` on any gradle command to enforce `reject`, `choose`, `require`, `timeout`, and `reactor.*` rules:
 
 ```bash
 ./gradlew -Preactor.profile=quickcheck :text:test --tests ParserTest
 ./gradlew -Preactor.profile=quickcheck :text:javadoc   # blocked by quickcheck.reject
 ```
 
-Pin `reactor.profile=quickcheck` in `gradle/reactor.local.properties` for a machine-local default, or clear it per run with `-Preactor.profile=`. To guard unprofiled commands automatically while letting explicit profile tasks take precedence, declare a `default` profile in `gradle/profiles.properties` or `profiles.local.properties` (for example `default.reject=clean, build, check, assemble, --rerun-tasks, --no-daemon` and `default.lock=true`).
+Pin `reactor.profile=quickcheck` in `gradle/reactor.local.properties` for a machine-local default, or clear it per run with `-Preactor.profile=`. To guard unprofiled commands while letting explicit profile tasks take precedence, declare a `default` profile in `gradle/profiles.properties` or `profiles.local.properties` (for example `default.reject=clean, build, check, assemble, --rerun-tasks, --no-daemon` and `default.lock=true`).
 
 ### Per-view default profiles and locking
 
@@ -140,9 +156,9 @@ Setting `reactor.deps.binary` via [BinaryDependencySupport.kt](../build-logic/sr
 
 | Value | What gets substituted |
 |---|---|
-| `-Preactor.deps.binary=base,reflection` | Latest pre-built jars for `:base` and `:reflection` |
+| `-Preactor.deps.binary=base,util` | Latest pre-built jars for `:base` and `:util` |
 | `-Preactor.deps.binary=base:1.0.210` | `:base` pinned to version `1.0.210` |
-| `-Preactor.deps.binary=*` | Every upstream dependency; target module(s) requested on the CLI (or active `reactor.view` targets) stay compiled from source |
+| `-Preactor.deps.binary=*` | Every upstream dependency; CLI or `reactor.view` target modules stay compiled from source |
 | `-Preactor.deps.binary=*,!base` | Every upstream dependency except `:base` |
 
 ### Preparing and running binary dependencies
@@ -159,7 +175,7 @@ Gradle logs each substituted module at startup:
 
 ```text
 [binary-dep] :base -> base:1.0.210 (mavenLocal)
-[binary-dep] :conversions -> conversions:1.0.45 (mavenLocal)
+[binary-dep] :util -> util:1.0.45 (mavenLocal)
 ```
 
 ### Verifying source vs. binary resolution (`dependencyInsight`)
