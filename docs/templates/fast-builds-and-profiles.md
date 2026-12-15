@@ -91,6 +91,7 @@ For non-test choices declared in `<name>.choose`, pass `--choose=<entry>`.
 | `<name>.run` | `compile` or `clean compile test javadoc` | Ordered tasks executed by the shorthand task (`compile` expands to `compileJava` + `compileTestJava`; `clean` runs first). |
 | `<name>.choose` | `test --tests *, test` | Comma-separated required choices (`test --tests *` allows filtered `--tests`, `test` allows all tests, other entries select via `--choose=<entry>`). |
 | `<name>.reject` | `javadoc, spotbugs*, --rerun-tasks, --no-daemon, --rerun` | Comma-separated task globs (`*` / `?`) or CLI flags that fail the build when present. |
+| `<name>.reject.<module>` | `default.reject.core=cleanTest, javadoc, --no-build-cache` | Per-module task globs and CLI flags rejected only when targeting `:<module>` (does not affect other modules). |
 | `<name>.require` | `--offline, --no-build-cache, compileJava` | Comma-separated CLI flags or task globs that fail the build when absent. |
 | `<name>.timeout` | `15s` or `30m` | Whole-command wall-clock budget (`ms`, `s`, `m`, `h`). Clamps every `Test` task's `timeout` to the remaining budget and fails with `PROFILE_TIMEOUT_EXCEEDED` and `TOP_TASKS` durations. |
 | `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` tampering (profile keys, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout*`, `reactor.module.forbid-custom-tasks`, `reactor.module.allow-custom-tasks.*`, `<name>.reactor.*`), bare `./gradlew`, and direct `:test` bypasses (failing with `PROFILE_LOCKED`). |

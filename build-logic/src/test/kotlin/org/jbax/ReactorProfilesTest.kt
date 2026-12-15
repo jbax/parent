@@ -858,4 +858,56 @@ class ReactorProfilesTest {
 		val pinnedConflict = runGradle(root, ":app:deployall").buildAndFail()
 		assertTrue(pinnedConflict.output.contains("Conflicting profiles"), pinnedConflict.output)
 	}
+
+	@Test
+	fun `per-module profile reject blocks tasks and flags only on the target module and respects lock`() {
+		val root = createSampleReactor("module-reject")
+		File(root, "gradle.properties").writeText("org.gradle.caching=true\n")
+		val other = root.dir("modules/other")
+		other.writeLines(
+			"build.gradle.kts",
+			"""
+			plugins { id("org.jbax.internal-conventions") }
+			dependencies { implementation(project(":app")) }
+			"""
+		)
+		other.writeFile("src/main/java/org/example/other/Other.java", "package org.example.other;\npublic final class Other {}\n")
+		other.writeLines(
+			"src/test/java/org/example/other/OtherTest.java",
+			"""
+			package org.example.other;
+			import org.junit.jupiter.api.*;
+			class OtherTest {
+				@Test void ok() {}
+			}
+			"""
+		)
+		File(root, "gradle/profiles.properties").appendText(
+			"""
+
+			default.reject=clean, build, --rerun-tasks
+			default.reject.app=cleanTest, javadoc, --no-build-cache
+			default.lock=true
+			""".trimIndent() + "\n"
+		)
+
+		// Target module :app rejects javadoc, cleanTest, and --no-build-cache.
+		runGradle(root, ":app:javadoc").buildAndFail().assertOutputContains("matched default.reject.app pattern 'javadoc'")
+		runGradle(root, ":app:cleanTest", ":app:test", "--tests", "AlphaTest").buildAndFail().assertOutputContains("matched default.reject.app pattern 'cleanTest'")
+		runGradle(root, ":app:test", "--tests", "AlphaTest", "--no-build-cache").buildAndFail().apply {
+			assertOutputContains("Profile 'default' (module ':app') rejects '--no-build-cache'")
+			assertOutputContains("--rerun")
+		}
+
+		// Target module :app still allows fast incremental or --rerun tests, and explicit deployall still runs javadoc.
+		runGradle(root, ":app:test", "--tests", "AlphaTest", "--rerun").build().assertSucceeded(":app:test")
+		runGradle(root, ":app:deployall").build().assertSucceeded(":app:deployall")
+
+		// Dependent sibling :other is unaffected by default.reject.app even though :app:jar is in the task graph.
+		runGradle(root, ":other:javadoc").build().assertSucceeded(":other:javadoc")
+		runGradle(root, ":other:cleanTest", ":other:test", "--no-build-cache").build().assertSucceeded(":other:test")
+
+		// Locked default profile blocks CLI tampering with default.reject.app.
+		runGradle(root, ":app:javadoc", "-Pdefault.reject.app=").buildAndFail().assertOutputContains(PROFILE_LOCKED_PREFIX)
+	}
 }
