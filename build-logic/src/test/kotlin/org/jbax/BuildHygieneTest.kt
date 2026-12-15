@@ -190,4 +190,14 @@ class BuildHygieneTest {
 			roots
 		)
 	}
+
+	@Test
+	fun `isWindowsOs matches Windows only and rejects Darwin and Unix`() {
+		assertTrue(isWindowsOs("Windows 11"))
+		assertTrue(isWindowsOs("windows server 2022"))
+		assertFalse(isWindowsOs("Darwin"))
+		assertFalse(isWindowsOs("Mac OS X"))
+		assertFalse(isWindowsOs("Linux"))
+		assertFalse(isWindowsOs(""))
+	}
 }

@@ -20,21 +20,7 @@ class PrepareReleaseTaskTest {
 		extraBuild: String = "",
 		withDocs: Boolean = true
 	): GitRepo {
-		projectDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			rootProject.name = "sample-lib"
-			dependencyResolutionManagement {
-				versionCatalogs {
-					create("libs") { version("java", "27") }
-					create("release") {
-						version("revision", "1.0")
-						version("internal-release", "AUTO")
-					}
-				}
-			}
-			"""
-		)
+		projectDir.writeInlineCatalogSettings("sample-lib", includeInternalRelease = true)
 		projectDir.writeLines(
 			"build.gradle.kts",
 			"""

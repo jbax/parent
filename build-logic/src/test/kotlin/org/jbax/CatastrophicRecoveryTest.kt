@@ -261,18 +261,7 @@ class CatastrophicRecoveryTest {
 	fun `generateManifest and recordReleaseToManifest produce audit trails, stay idempotent, and survive missing prior manifests`() {
 		val reactor = root.dir("audit-reactor")
 		File(reactor, ".gitignore").writeText("build/\n.gradle/\nmanifests/\n")
-		File(reactor, "settings.gradle.kts").writeText(
-			"""
-			rootProject.name = "audit-reactor"
-			include(":text")
-			dependencyResolutionManagement {
-				versionCatalogs {
-					create("release") { version("revision", "1.0") }
-					create("libs") { version("java", "27") }
-				}
-			}
-			""".trimIndent()
-		)
+		reactor.writeInlineCatalogSettings("audit-reactor", beforeCatalog = "include(\":text\")")
 		reactor.writeReactorBuildScript()
 		reactor.writeMinimalLibsToml()
 		File(reactor, "gradle/reactor.properties").writeText(

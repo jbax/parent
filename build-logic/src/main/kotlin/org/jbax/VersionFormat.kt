@@ -51,14 +51,6 @@ object VersionFormat {
 			format.substring(idx + "{version}".length).replace("{module}", module).replace("{jdk}", jdkStr)
 	}
 
-	fun resolveTagPrefix(format: String, module: String, jdk: Int?): String = splitTagFormat(format, module, jdk).first
-	fun resolveTagSuffix(format: String, module: String, jdk: Int?): String = splitTagFormat(format, module, jdk).second
-
-	fun formatTag(format: String, module: String, jdk: Int?, version: String): String {
-		val (prefix, suffix) = splitTagFormat(format, module, jdk)
-		return "$prefix$version$suffix"
-	}
-
 	internal fun parseSemVer(raw: String): SemVer? {
 		val match = semVerRegex.matchEntire(raw.trim()) ?: return null
 		return SemVer(match.groupValues[1].toIntOrNull() ?: return null, match.groupValues[2].toIntOrNull() ?: return null, match.groupValues[3].toIntOrNull() ?: return null)

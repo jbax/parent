@@ -110,7 +110,7 @@ internal data class GitViewHookConfig(
 			return if (trimmed.equals(DISABLED_SENTINEL, ignoreCase = true)) null else trimmed
 		}
 
-		internal fun isWindows(): Boolean = System.getProperty("os.name").lowercase().contains("win")
+		internal fun isWindows(): Boolean = isWindowsOs()
 
 		internal fun shellCommand(command: String): List<String> =
 			if (isWindows()) listOf("cmd.exe", "/d", "/s", "/c", command) else listOf("sh", "-c", command)
@@ -135,15 +135,10 @@ internal class CommandGitViewLifecycleHook(
 
 	override fun onPreMergeCommit(context: GitViewHookContext) {
 		val cmd = config.preMergeCommand ?: return
-		context.scratchDir.ensureDir()
 		val targetDir = context.targetWorkDir().ifDir() ?: context.targetRepo
-		logger.lifecycle("Running pre-merge hook for {}/{}: {}", context.session, context.slot, cmd)
-		runCommandOrFail(
-			dir = targetDir,
-			command = GitViewHookConfig.shellCommand(cmd),
-			env = config.env + context.toEnvironment(),
-			label = "viewPreMerge[${context.session}/${context.slot}]"
-		) { code, out -> "Pre-merge hook failed for ${context.session}/${context.slot} (exit $code, cmd=$cmd):\n$out" }
+		executeHookCommand("pre-merge", targetDir, cmd, "viewPreMerge[${context.session}/${context.slot}]", context) { code, out ->
+			"Pre-merge hook failed for ${context.session}/${context.slot} (exit $code, cmd=$cmd):\n$out"
+		}
 		val repoGit = GitRepo(context.targetRepo)
 		val conflicts = repoGit.conflictedFiles()
 		val unstaged = repoGit.unstagedFiles()
@@ -159,18 +154,19 @@ internal class CommandGitViewLifecycleHook(
 	}
 
 	private fun runWorktreeHook(phase: String, cmd: String, context: GitViewHookContext) {
-		context.scratchDir.ensureDir()
 		val workDir = context.workDir.ifDir() ?: context.worktreeRoot
-		logger.lifecycle("Running {} hook for {}/{}: {}", phase, context.session, context.slot, cmd)
-		runCommandOrFail(
-			dir = workDir,
-			command = GitViewHookConfig.shellCommand(cmd),
-			env = config.env + context.toEnvironment(),
-			label = "view-${phase}[${context.session}/${context.slot}]"
-		) { code, out -> "Hook '$phase' failed for ${context.session}/${context.slot} (exit $code, cmd=$cmd):\n$out" }
+		executeHookCommand(phase, workDir, cmd, "view-${phase}[${context.session}/${context.slot}]", context) { code, out ->
+			"Hook '$phase' failed for ${context.session}/${context.slot} (exit $code, cmd=$cmd):\n$out"
+		}
 		GitRepo(context.worktreeRoot).requireClean(
 			"Hook '$phase' for ${context.session}/${context.slot} dirtied worktree ${context.worktreeRoot.absolutePath}",
 			"Write temporary artifacts to GIT_VIEW_SCRATCH_DIR instead."
 		)
+	}
+
+	private fun executeHookCommand(phase: String, dir: File, cmd: String, label: String, context: GitViewHookContext, onFailure: (Int, String) -> String) {
+		context.scratchDir.ensureDir()
+		logger.lifecycle("Running {} hook for {}/{}: {}", phase, context.session, context.slot, cmd)
+		runCommandOrFail(dir = dir, command = GitViewHookConfig.shellCommand(cmd), env = config.env + context.toEnvironment(), label = label, onFailure = onFailure)
 	}
 }

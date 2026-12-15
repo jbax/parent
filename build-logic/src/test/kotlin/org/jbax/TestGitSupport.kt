@@ -26,9 +26,65 @@ internal fun File.writeLines(relativePath: String, content: String): File =
 
 internal fun File.writeStandardGitIgnore(): File = writeFile(".gitignore", "build/\n.gradle/\n")
 internal fun File.writeMinimalLibsToml(javaVersion: String = "27"): File = writeFile("gradle/libs.versions.toml", "[versions]\njava = \"$javaVersion\"\n")
+internal fun File.writeMinimalReleaseToml(revision: String = "1.0", internalRelease: String = "AUTO"): File =
+	writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"$revision\"\ninternal-release = \"$internalRelease\"\n")
 internal fun File.writeReactorBuildScript(): File = writeFile("build.gradle.kts", "plugins { id(\"org.jbax.reactor-conventions\") }\n")
 internal fun File.writeFixtureSettings(rootName: String = "fixture"): File = writeFile("settings.gradle.kts", "rootProject.name = \"$rootName\"\n")
+internal fun File.writeReactorSharedCatalogSettings(): File = writeLines(
+	"settings.gradle.kts",
+	"""
+	plugins {
+		id("org.jbax.reactor-view")
+		id("org.jbax.shared-catalogs")
+	}
+	"""
+)
+internal fun File.writeInlineCatalogSettings(
+	rootName: String,
+	beforeCatalog: String = "",
+	afterCatalog: String = "",
+	revision: String = "1.0",
+	javaVersion: String = "27",
+	includeInternalRelease: Boolean = false
+): File {
+	val internalLine = if (includeInternalRelease) "\n\t\t\tversion(\"internal-release\", \"AUTO\")" else ""
+	val before = if (beforeCatalog.isBlank()) "" else "\n$beforeCatalog"
+	val after = if (afterCatalog.isBlank()) "" else "\n$afterCatalog"
+	return writeFile(
+		"settings.gradle.kts",
+		"rootProject.name = \"$rootName\"$before\ndependencyResolutionManagement {\n\tversionCatalogs {\n\t\tcreate(\"libs\") { version(\"java\", \"$javaVersion\") }\n\t\tcreate(\"release\") {\n\t\t\tversion(\"revision\", \"$revision\")$internalLine\n\t\t}\n\t}\n}$after\n"
+	)
+}
+internal fun File.writeMinimalParentScaffold(rootName: String, modulesDirProp: String): File = apply {
+	writeFakeWrapper("#!/bin/sh\nexit 0\n")
+	writeFixtureSettings(rootName)
+	writeFile("build.gradle.kts", "// fixture\n")
+	writeFile("gradle.properties", "org.gradle.jvmargs=-Xmx1g\n")
+	writeFile("gradle/reactor.properties", "reactor.modules.dir=$modulesDirProp\n")
+	dir("build-logic")
+}
+internal fun File.writeReactorViewSettings(rootName: String): File = writeLines(
+	"settings.gradle.kts",
+	"""
+	rootProject.name = "$rootName"
+	plugins { id("org.jbax.reactor-view") }
+	dependencyResolutionManagement {
+		repositories { mavenCentral() }
+		versionCatalogs {
+			create("release") { from(files("gradle/release.versions.toml")) }
+		}
+	}
+	"""
+)
 internal fun File.testProject(): Project = ProjectBuilder.builder().withProjectDir(this).build()
+
+internal fun File.findMainJar(): File = File(this, "build/libs").listFiles()!!.first {
+	it.name.endsWith(".jar") && !it.name.endsWith("-sources.jar") && !it.name.endsWith("-javadoc.jar") && !it.name.endsWith("-test-fixtures.jar")
+}
+
+internal fun File.readJarManifestText(): String = JarFile(this).use { jar ->
+	jar.getInputStream(jar.getEntry("META-INF/MANIFEST.MF")).bufferedReader().readText()
+}
 
 internal fun File.writeMinimalVersionCatalog(framework: String = "junit", jacoco: String = "0.8.16") {
 	val testEntries = if (framework == "testng") {
@@ -51,7 +107,7 @@ internal fun File.writeMinimalVersionCatalog(framework: String = "junit", jacoco
 		"gradle/libs.versions.toml",
 		"[versions]\njava = \"27\"\npmd = \"7.26.0\"\nspotbugs = \"4.9.8\"\njacoco = \"$jacoco\"\n$testEntries\n"
 	)
-	writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
+	writeMinimalReleaseToml()
 }
 
 internal fun File.writeFakeWrapper(body: String = "#!/bin/sh\n"): File =

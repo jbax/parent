@@ -26,13 +26,12 @@ class BuildLogicTestKitTest {
 			testng = { module = "org.testng:testng", version.ref = "testng" }
 			""".trimIndent()
 		)
-		val result = projectDir.gradleRunner("help")
-			.buildOk()
+		projectDir.gradleRunner("help").buildOk()
 	}
 
 	@Test
 	fun `junit test framework works without testng in catalog`() {
-		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"junit-fixture\"\n")
+		projectDir.writeFixtureSettings("junit-fixture")
 		File(projectDir, "build.gradle.kts").writeText(
 			"""
 			plugins {
@@ -68,27 +67,13 @@ class BuildLogicTestKitTest {
 			}
 			""".trimIndent() + "\n"
 		)
-		projectDir.writeLines(
-			"gradle/libs.versions.toml",
-			"""
-			[versions]
-			java = "27"
-			jacoco = "0.8.16"
-			junit5 = "5.10.2"
-			junit-platform = "1.10.2"
-
-			[libraries]
-			junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
-			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
-			""".trimIndent()
-		)
-		val result = projectDir.gradleRunner("test", "-Ddemo.mode=fast")
-			.buildOk()
+		projectDir.writeMinimalVersionCatalog(framework = "junit")
+		projectDir.gradleRunner("test", "-Ddemo.mode=fast").buildOk()
 	}
 
 	@Test
 	fun `none test framework skips default dependency and suite enforcement`() {
-		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"none-fixture\"\n")
+		projectDir.writeFixtureSettings("none-fixture")
 		File(projectDir, "build.gradle.kts").writeText(
 			"""
 			plugins {
@@ -112,13 +97,12 @@ class BuildLogicTestKitTest {
 			jacoco = "0.8.16"
 			""".trimIndent()
 		)
-		val result = projectDir.gradleRunner("test")
-			.buildOk()
+		projectDir.gradleRunner("test").buildOk()
 	}
 
 	@Test
 	fun `invalid test framework fails fast`() {
-		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"bad-fw\"\n")
+		projectDir.writeFixtureSettings("bad-fw")
 		writeJavaConventionsBuild()
 		projectDir.writeFile("gradle/reactor.properties", "reactor.test.framework=bogus\n")
 		projectDir.writeMinimalLibsToml()
@@ -155,36 +139,20 @@ class BuildLogicTestKitTest {
 
 	@Test
 	fun `targetJdk accepts older releases below 17`() {
-		File(projectDir, "settings.gradle.kts").writeText("rootProject.name = \"jdk8-fixture\"\n")
+		projectDir.writeFixtureSettings("jdk8-fixture")
 		writeJavaConventionsBuild()
 		projectDir.writeFile("gradle/reactor.properties", "reactor.test.framework=none\n")
 		projectDir.writeMinimalLibsToml()
-		val result = projectDir.gradleRunner("help", "-PtargetJdk=8")
-			.buildOk()
+		projectDir.gradleRunner("help", "-PtargetJdk=8").buildOk()
 	}
 
 	@Test
 	fun `nested build inherits parent reactor properties and runs parent conventions`() {
 		val workspace = projectDir.dir("workspace")
 		val parent = workspace.dir("parent")
-		File(parent, "gradle").mkdirs()
-		parent.writeLines(
-			"gradle/libs.versions.toml",
-			"""
-			[versions]
-			java = "27"
-			jacoco = "0.8.16"
-			junit5 = "5.10.2"
-			junit-platform = "1.10.2"
-			pmd = "7.24.0"
-
-			[libraries]
-			junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
-			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
-			"""
-		)
-		File(parent, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"7.1\"\ninternal-release = \"AUTO\"\n")
-		File(parent, "gradle/reactor.local.properties").writeText("reactor.views.root=/machine-local-leak\n")
+		parent.writeMinimalVersionCatalog(framework = "junit")
+		parent.writeMinimalReleaseToml(revision = "7.1")
+		parent.writeFile("gradle/reactor.local.properties", "reactor.views.root=/machine-local-leak\n")
 		parent.writeLines(
 			"gradle/reactor.properties",
 			"""

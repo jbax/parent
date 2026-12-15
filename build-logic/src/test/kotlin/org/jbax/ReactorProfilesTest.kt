@@ -80,19 +80,7 @@ class ReactorProfilesTest {
 			deployall.timeout=10m
 			"""
 		)
-		root.writeLines(
-			"settings.gradle.kts",
-			"""
-			rootProject.name = "profile-lab"
-			plugins { id("org.jbax.reactor-view") }
-			dependencyResolutionManagement {
-				repositories { mavenCentral() }
-				versionCatalogs {
-					create("release") { from(files("gradle/release.versions.toml")) }
-				}
-			}
-			"""
-		)
+		root.writeReactorViewSettings("profile-lab")
 		root.writeReactorBuildScript()
 
 		val appDir = root.dir("modules/app")
@@ -327,19 +315,7 @@ class ReactorProfilesTest {
 			quickcheck.timeout=30s
 			"""
 		)
-		root.writeLines(
-			"settings.gradle.kts",
-			"""
-			rootProject.name = "testng-lab"
-			plugins { id("org.jbax.reactor-view") }
-			dependencyResolutionManagement {
-				repositories { mavenCentral() }
-				versionCatalogs {
-					create("release") { from(files("gradle/release.versions.toml")) }
-				}
-			}
-			"""
-		)
+		root.writeReactorViewSettings("testng-lab")
 		root.writeReactorBuildScript()
 		val appDir = root.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")

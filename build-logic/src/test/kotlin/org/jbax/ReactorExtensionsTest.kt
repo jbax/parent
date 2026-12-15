@@ -12,11 +12,7 @@ class ReactorExtensionsTest {
 	private fun setupWorkspace(extraReactorProps: String = ""): Pair<File, File> {
 		val parent = root.dir("parent")
 		val modA = root.dir("mod-a")
-		File(parent, "gradle").mkdirs()
-		File(parent, "gradle/libs.versions.toml").writeText(
-			"[versions]\njava = \"27\"\npmd = \"7.26.0\"\nspotbugs = \"4.9.8\"\njacoco = \"0.8.14\"\n"
-		)
-		File(parent, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
+		parent.writeMinimalVersionCatalog(jacoco = "0.8.14")
 		parent.writeLines(
 			"gradle/reactor.properties",
 			"""
@@ -27,23 +23,11 @@ class ReactorExtensionsTest {
 			$extraReactorProps
 			"""
 		)
-		parent.writeLines(
-			"settings.gradle.kts",
-			"""
-			rootProject.name = "ext-test"
-			plugins { id("org.jbax.reactor-view") }
-			dependencyResolutionManagement {
-				versionCatalogs {
-					create("release") { from(files("gradle/release.versions.toml")) }
-				}
-			}
-			"""
-		)
+		parent.writeReactorViewSettings("ext-test")
 		parent.writeReactorBuildScript()
-		File(modA, "settings.gradle.kts").writeText("rootProject.name = \"mod-a\"\n")
-		File(modA, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
-		File(modA, "docs/templates").mkdirs()
-		File(modA, "docs/templates/README.md").writeText("# mod-a\n\nhello world\n")
+		modA.writeFixtureSettings("mod-a")
+		modA.writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n")
+		modA.writeFile("docs/templates/README.md", "# mod-a\n\nhello world\n")
 		return parent to modA
 	}
 
@@ -115,7 +99,7 @@ class ReactorExtensionsTest {
 		val missing = parent.gradleRunner("help").buildAndFail()
 		assertTrue(missing.output.contains("Configured reactor.extensions.dir directory does not exist"), missing.output)
 
-		val disabled = parent.gradleRunner("help", "-Preactor.extensions.enabled=false").buildOk()
+		parent.gradleRunner("help", "-Preactor.extensions.enabled=false").buildOk()
 	}
 
 	@Test
