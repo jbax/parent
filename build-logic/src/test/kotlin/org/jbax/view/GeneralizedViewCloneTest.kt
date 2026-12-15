@@ -20,6 +20,28 @@ class GeneralizedViewCloneTest {
 	private inline fun <reified T : Task> Project.regTask(name: String, block: T.() -> Unit = {}): T =
 		tasks.register(name, T::class.java).get().apply(block)
 
+	private fun cloneSession(
+		proj: Project,
+		taskName: String,
+		targetDir: File,
+		sessionName: String,
+		views: File,
+		slotCount: Int? = null,
+		batchList: String? = null,
+		extra: ViewCloneTask.() -> Unit = {}
+	): Pair<File, WorktreeSessionManifest> {
+		proj.regTask<ViewCloneTask>(taskName) {
+			target.set(targetDir.absolutePath)
+			session.set(sessionName)
+			slotCount?.let { count.set(it.toString()) }
+			batchList?.let { batches.set(it) }
+			viewsRoot.set(views.absolutePath)
+			extra()
+		}.cloneView()
+		val sessionDir = views / sessionName
+		return sessionDir to WorktreeSessionManifest.read(sessionDir)
+	}
+
 	private fun expectCloneFailure(proj: Project, taskName: String, repo: File, sessionName: String, views: File, baseRef: String? = null, vararg expected: String): GradleException =
 		expectGradleFailure(*expected) {
 			proj.regTask<ViewCloneTask>(taskName) {
@@ -74,15 +96,7 @@ class GeneralizedViewCloneTest {
 
 		val views = root.dir("views-docs")
 		val proj = hostProject()
-		proj.regTask<ViewCloneTask>("viewCloneDocs") {
-			target.set(repo.absolutePath)
-			session.set("docs-wave")
-			count.set("3")
-			viewsRoot.set(views.absolutePath)
-		}.cloneView()
-
-		val sessionDir = views / "docs-wave"
-		val manifest = WorktreeSessionManifest.read(sessionDir)
+		val (sessionDir, manifest) = cloneSession(proj, "viewCloneDocs", repo, "docs-wave", views, slotCount = 3)
 		assertEquals(repo.canonicalFile, manifest.targetRepo)
 		assertEquals("main", manifest.baseBranch)
 		assertEquals(baseSha, manifest.baseCommit)
@@ -240,15 +254,7 @@ class GeneralizedViewCloneTest {
 
 		val views = root.dir("views-multi")
 		val proj = hostProject()
-		proj.regTask<ViewCloneTask>("viewCloneMulti") {
-			target.set(folder.absolutePath)
-			session.set("multi-sess")
-			batches.set("slot-a,slot-b")
-			viewsRoot.set(views.absolutePath)
-		}.cloneView()
-
-		val sessionDir = views / "multi-sess"
-		val manifest = WorktreeSessionManifest.read(sessionDir)
+		val (sessionDir, manifest) = cloneSession(proj, "viewCloneMulti", folder, "multi-sess", views, batchList = "slot-a,slot-b")
 		assertTrue(manifest.multiRepo)
 		assertEquals(listOf("assets-repo", "docs-repo"), manifest.repos.map { it.name })
 
@@ -315,15 +321,7 @@ class GeneralizedViewCloneTest {
 		repoGit.run("checkout", "main")
 
 		// Create 3 slots and check dirty-tree guard on verify + conflict halt/resume on merge.
-		proj.regTask<ViewCloneTask>("cloneThree") {
-			target.set(repo.absolutePath)
-			session.set("conflict-sess")
-			count.set("3")
-			viewsRoot.set(views.absolutePath)
-		}.cloneView()
-
-		val sessionDir = views / "conflict-sess"
-		val manifest = WorktreeSessionManifest.read(sessionDir)
+		val (sessionDir, manifest) = cloneSession(proj, "cloneThree", repo, "conflict-sess", views, slotCount = 3)
 
 		(manifest.slot("batch-1").path / "untracked.tmp").writeUtf8("dirty\n")
 		expectVerifyFailure(proj, "verifyDirty", "conflict-sess", "batch-1", views, expected = arrayOf("dirty working tree"))
@@ -395,16 +393,9 @@ class GeneralizedViewCloneTest {
 
 		val views = root.dir("views-hooks")
 		val proj = hostProject()
-		proj.regTask<ViewCloneTask>("cloneHooks") {
-			target.set(repo.absolutePath)
-			session.set("hook-sess")
-			batches.set("s1,s2")
+		val (sessionDir, manifest) = cloneSession(proj, "cloneHooks", repo, "hook-sess", views, batchList = "s1,s2") {
 			preMergeCmd.set(preMergeScript.absolutePath)
-			viewsRoot.set(views.absolutePath)
-		}.cloneView()
-
-		val sessionDir = views / "hook-sess"
-		val manifest = WorktreeSessionManifest.read(sessionDir)
+		}
 
 		GitRepo(manifest.slot("s1").path).commitFile("shard-1.txt", "zeta\nalpha\n", "s1 shard")
 		GitRepo(manifest.slot("s2").path).commitFile("shard-2.txt", "beta\nalpha\n", "s2 shard")
@@ -526,14 +517,8 @@ class GeneralizedViewCloneTest {
 		assertFalse((unignoredViews / "bad-in-repo").exists())
 
 		repoGit.commitFile(".gitignore", ".views/\n", "ignore .views")
-		proj.regTask<ViewCloneTask>("cloneIgnoredViews") {
-			target.set(repo.absolutePath)
-			session.set("ok-in-repo")
-			viewsRoot.set(unignoredViews.absolutePath)
-		}.cloneView()
-
-		val sessionDir = unignoredViews / "ok-in-repo"
-		val slot = WorktreeSessionManifest.read(sessionDir).slot("batch-1")
+		val (sessionDir, ignoredManifest) = cloneSession(proj, "cloneIgnoredViews", repo, "ok-in-repo", unignoredViews)
+		val slot = ignoredManifest.slot("batch-1")
 		GitRepo(slot.path).commitFile("note.md", "v2\n", "update note")
 
 		proj.regTask<ViewVerifyTask>("verifyIgnoredViews") {
@@ -574,12 +559,7 @@ class GeneralizedViewCloneTest {
 
 		val views = root.dir("views-polish")
 		val proj = hostProject()
-		proj.regTask<ViewCloneTask>("cloneSubpathHooks") {
-			target.set(subDir.absolutePath)
-			session.set("sub-sess")
-			batches.set("s1")
-			viewsRoot.set(views.absolutePath)
-		}.cloneView()
+		cloneSession(proj, "cloneSubpathHooks", subDir, "sub-sess", views, batchList = "s1")
 
 		// Subpath .gitview.properties overrides root .gitview.properties and exposes GIT_VIEW_REPO/BRANCH/BASE_BRANCH.
 		proj.regTask<ViewVerifyTask>("verifySubpathHook") {
@@ -620,16 +600,10 @@ class GeneralizedViewCloneTest {
 
 		val scratchLog = root / "multi-scratch.log"
 		val multiViews = root.dir("views-colliding")
-		proj.regTask<ViewCloneTask>("cloneColliding") {
-			target.set(multiRoot.absolutePath)
-			session.set("col-sess")
+		val (_, colManifest) = cloneSession(proj, "cloneColliding", multiRoot, "col-sess", multiViews, batchList = "b1") {
 			repos.set("services/api,clients/api")
-			batches.set("b1")
 			verifyCmd.set("printf '%s|%s\\n' \"\$GIT_VIEW_REPO\" \"\$GIT_VIEW_SCRATCH_DIR\" >> \"${scratchLog.absolutePath}\"")
-			viewsRoot.set(multiViews.absolutePath)
-		}.cloneView()
-
-		val colManifest = WorktreeSessionManifest.read(multiViews / "col-sess")
+		}
 		assertEquals(listOf("clients__api", "services__api"), colManifest.repos.map { it.name })
 		proj.regTask<ViewVerifyTask>("verifyColliding") {
 			session.set("col-sess")
@@ -651,15 +625,7 @@ class GeneralizedViewCloneTest {
 		val views = root.dir("views-abandon")
 		val proj = hostProject()
 
-		proj.regTask<ViewCloneTask>("cloneAbandon") {
-			target.set(repo.absolutePath)
-			session.set("abandon-sess")
-			count.set("3")
-			viewsRoot.set(views.absolutePath)
-		}.cloneView()
-
-		val sessionDir = views / "abandon-sess"
-		val manifest = WorktreeSessionManifest.read(sessionDir)
+		val (sessionDir, manifest) = cloneSession(proj, "cloneAbandon", repo, "abandon-sess", views, slotCount = 3)
 		GitRepo(manifest.slot("batch-1").path).commitFile("shared.txt", "from-b1\n", "b1 edit")
 		GitRepo(manifest.slot("batch-2").path).commitFile("shared.txt", "from-b2\n", "b2 conflict")
 		GitRepo(manifest.slot("batch-3").path).commitFile("extra.txt", "from-b3\n", "b3 edit")

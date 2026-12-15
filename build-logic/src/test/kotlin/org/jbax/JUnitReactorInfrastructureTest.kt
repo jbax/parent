@@ -43,19 +43,7 @@ class JUnitReactorInfrastructureTest {
 			quickcheck.timeout=30s
 			"""
 		)
-		root.writeLines(
-			"settings.gradle.kts",
-			"""
-			rootProject.name = "junit-lab"
-			plugins { id("org.jbax.reactor-view") }
-			dependencyResolutionManagement {
-				repositories { mavenCentral() }
-				versionCatalogs {
-					create("release") { from(files("gradle/release.versions.toml")) }
-				}
-			}
-			"""
-		)
+		root.writeReactorViewSettings("junit-lab")
 		root.writeReactorBuildScript()
 		return root
 	}

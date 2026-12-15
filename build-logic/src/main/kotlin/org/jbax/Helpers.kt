@@ -12,6 +12,7 @@ import org.gradle.api.provider.*
 import org.gradle.api.tasks.*
 import org.gradle.api.tasks.bundling.*
 import org.gradle.api.tasks.testing.*
+import org.gradle.api.tasks.testing.testng.*
 import org.jbax.plan.*
 import org.jbax.view.*
 import java.io.*
@@ -94,11 +95,122 @@ fun formatReactorDuration(duration: Duration): String {
 	}
 }
 
+/// Resolved timeout policy for a test task: explicit duration or explicit unlimited (`none`).
+internal sealed class TestTimeoutSetting {
+	data class Fixed(val duration: Duration) : TestTimeoutSetting()
+	data object Unlimited : TestTimeoutSetting()
+}
+
+/// Parses a positive duration or `none` (to explicitly disable a test timeout).
+internal fun parseTestTimeoutSetting(raw: String, settingName: String): TestTimeoutSetting =
+	if (raw.trim().equals("none", ignoreCase = true)) TestTimeoutSetting.Unlimited else TestTimeoutSetting.Fixed(parseReactorDuration(raw, settingName))
+
+/// Optional TestNG `<suite>` parallelism attributes (`parallel`, `thread-count`).
+internal data class TestNgSuiteParallelism(val parallel: String?, val threadCount: Int?)
+
+private const val TEST_SUITE_TASK_PREFIX = "testSuite"
+private val SUITE_OPEN_TAG_REGEX = Regex("""<suite\b([^>]*)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val SUITE_PARALLELISM_ATTR_REGEX = Regex("""\b(parallel|thread-count)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+private val SUITE_EXCLUDE_TAG_REGEX = Regex("""<exclude\b[^>]*\bname\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+private val SUITE_SLUG_SPLIT_REGEX = Regex("[^A-Za-z0-9]+")
+
+/// Reads optional `parallel` and `thread-count` attributes from a TestNG suite XML header.
+internal fun parseTestNgSuiteParallelism(suiteFile: File): TestNgSuiteParallelism? {
+	val attrs = SUITE_OPEN_TAG_REGEX.find(readPrefix(suiteFile, 4096))?.groupValues?.get(1) ?: return null
+	val values = SUITE_PARALLELISM_ATTR_REGEX.findAll(attrs).associate { it.groupValues[1].lowercase() to it.groupValues[2].trimmedOrNull() }
+	val parallel = values["parallel"]?.takeUnless { it.equals("none", ignoreCase = true) || it.equals("false", ignoreCase = true) }
+	val threadCount = values["thread-count"]?.toIntOrNull()?.takeIf { it > 0 }
+	return if (parallel == null && threadCount == null) null else TestNgSuiteParallelism(parallel, threadCount)
+}
+
+/// Reads `<exclude name="..."/>` group names from TestNG suite XML files so CLI/DSL exclusions merge instead of replacing XML exclusions.
+internal fun parseTestNgSuiteExcludes(suiteFiles: Iterable<File>): List<String> =
+	suiteFiles.filter { it.isFile }.flatMap { file ->
+		SUITE_EXCLUDE_TAG_REGEX.findAll(file.readUtf8()).mapNotNull { it.groupValues[1].trimmedOrNull() }
+	}.distinct()
+
+/// Converts a suite slug (e.g. `timing`, `defaults-gate`, or `testSuiteSlow`) into a `testSuite<PascalSlug>` task name.
+internal fun testSuiteTaskNameFromSlug(slug: String): String? {
+	val trimmed = slug.trim()
+	if (trimmed.isEmpty()) return null
+	if (trimmed.startsWith(TEST_SUITE_TASK_PREFIX) && trimmed.length > TEST_SUITE_TASK_PREFIX.length && trimmed[TEST_SUITE_TASK_PREFIX.length].isUpperCase()) return trimmed
+	val pascal = trimmed.split(SUITE_SLUG_SPLIT_REGEX).filter { it.isNotEmpty() }.joinToString("") { part ->
+		part.replaceFirstChar { it.uppercaseChar() }
+	}
+	return if (pascal.isEmpty()) null else "$TEST_SUITE_TASK_PREFIX$pascal"
+}
+
+private fun isTestNgSuiteFile(file: File): Boolean = SUITE_OPEN_TAG_REGEX.containsMatchIn(readPrefix(file, 4096))
+
+private fun testSuiteTaskNameFromMatchedFile(fileName: String, glob: String): String? {
+	val prefix = glob.substringBefore('*', "")
+	val suffix = glob.substringAfterLast('*', "")
+	return testSuiteTaskNameFromSlug(fileName.removePrefix(prefix).removeSuffix(suffix).removePrefix("testng-"))
+}
+
+/// Derives an opt-in Gradle task name (`testSuite<PascalSlug>`) from a suite filename matching `pattern` (e.g. `*.xml` or `testng-*.xml`).
+internal fun testSuiteTaskName(fileName: String, pattern: String = ReactorConfig.DEFAULT_TEST_SUITE_PATTERN): String? {
+	val glob = pattern.substringAfterLast('/').trim()
+	if (glob.isEmpty() || !globToRegex(glob).matches(fileName)) return null
+	return testSuiteTaskNameFromMatchedFile(fileName, glob)
+}
+
+/// Discovers sibling TestNG suite files matching `patterns` relative to `baseDir` (excluding `defaultSuite` and non-TestNG XML files).
+internal fun discoverTestSuiteFiles(baseDir: File, patterns: List<String>, defaultSuite: File?): List<Pair<String, File>> {
+	val canonicalDefault = defaultSuite?.canonicalFile
+	val discovered = LinkedHashMap<String, File>()
+	patterns.forEach { raw ->
+		val normalized = raw.trim().replace('\\', '/')
+		if (normalized.isEmpty()) return@forEach
+		val slash = normalized.lastIndexOf('/')
+		val dir = if (slash >= 0) baseDir / normalized.substring(0, slash) else baseDir
+		val fileGlob = if (slash >= 0) normalized.substring(slash + 1) else normalized
+		if (!dir.isDirectory || fileGlob.isEmpty()) return@forEach
+		val regex = globToRegex(fileGlob)
+		dir.childFiles { it.canonicalFile != canonicalDefault && regex.matches(it.name) && isTestNgSuiteFile(it) }.forEach { file ->
+			val taskName = testSuiteTaskNameFromMatchedFile(file.name, fileGlob) ?: return@forEach
+			discovered.putIfAbsent(taskName, file)
+		}
+	}
+	return discovered.toList()
+}
+
+/// Registers an opt-in verification `Test` task backed by the module's `test` source set without wiring it into `test` or `check`.
+internal fun Project.registerOptInTestTask(taskName: String, taskDescription: String, configure: Test.() -> Unit) {
+	if (tasks.findByName(taskName) != null) return
+	val testSourceSet = extensions.getByType(SourceSetContainer::class.java).named("test")
+	tasks.register(taskName, Test::class.java) {
+		group = "verification"
+		description = taskDescription
+		testClassesDirs = testSourceSet.get().output.classesDirs
+		classpath += testSourceSet.get().runtimeClasspath
+		configure()
+	}
+}
+
+/// Configures TestNG listeners, report directory, optional parallelism, and extra options on a `Test` task.
+internal fun Test.configureTestNg(
+	reportsEnabled: Boolean,
+	outputSubdir: String? = name,
+	parallelism: TestNgSuiteParallelism? = null,
+	extra: TestNGOptions.() -> Unit = {}
+) {
+	val reportPath = if (outputSubdir == null) "reports/testng" else "reports/testng/$outputSubdir"
+	useTestNG {
+		useDefaultListeners = reportsEnabled
+		outputDirectory = project.layout.buildDirectory.dir(reportPath).file
+		parallelism?.parallel?.let { parallel = it }
+		parallelism?.threadCount?.let { threadCount = it }
+		extra()
+	}
+}
+
 /// Reactor configuration loaded from reactor property layers, overridable with -D / -P.
 class ReactorConfig(
 	private val values: Map<String, String>,
 	private val fileValues: Map<String, String> = values,
-	private val baseValues: Map<String, String> = fileValues
+	private val baseValues: Map<String, String> = fileValues,
+	private val profileOverrideKeys: Set<String> = emptySet()
 ) {
 	fun value(key: String, default: String = ""): String = values[key] ?: default
 
@@ -131,6 +243,49 @@ class ReactorConfig(
 	fun optionalDuration(key: String): Duration? {
 		val raw = this[key] ?: return null
 		return parseReactorDuration(raw, key)
+	}
+
+	private fun parseTimeoutKey(key: String): TestTimeoutSetting? = this[key]?.let { parseTestTimeoutSetting(it, key) }
+
+	/// Resolves the effective timeout for `(moduleName, taskName)`: active profile override > task > module > global (`none` or blank returns `null`).
+	fun resolveTestTimeout(moduleName: String, taskName: String): Duration? {
+		val taskKey = "$KEY_TEST_TIMEOUT.$moduleName.$taskName"
+		val moduleKey = "$KEY_TEST_TIMEOUT.$moduleName"
+		val setting = listOf(taskKey, moduleKey, KEY_TEST_TIMEOUT).firstOrNull { it in profileOverrideKeys }
+			?.let { parseTimeoutKey(it) ?: TestTimeoutSetting.Unlimited }
+			?: parseTimeoutKey(taskKey)
+			?: parseTimeoutKey(moduleKey)
+			?: parseTimeoutKey(KEY_TEST_TIMEOUT)
+		return (setting as? TestTimeoutSetting.Fixed)?.duration
+	}
+
+	/// Excluded TestNG groups or JUnit 5 tags for `:test`, combining global `reactor.test.exclude-groups` and per-module `reactor.test.exclude-groups.<module>`.
+	fun excludedTestGroups(moduleName: String): List<String> =
+		(csvList(KEY_TEST_EXCLUDE_GROUPS) + csvList("$KEY_TEST_EXCLUDE_GROUPS.$moduleName")).distinct()
+
+	/// Auto-discovery glob pattern(s) for sibling TestNG suites on `moduleName` (`reactor.test.suite-pattern.<mod>` > `reactor.test.suite-pattern` > `*.xml`; blank disables).
+	fun testSuitePatterns(moduleName: String): List<String> {
+		val moduleKey = "$KEY_TEST_SUITE_PATTERN.$moduleName"
+		val raw = when {
+			hasKey(moduleKey) -> value(moduleKey)
+			hasKey(KEY_TEST_SUITE_PATTERN) -> value(KEY_TEST_SUITE_PATTERN)
+			else -> DEFAULT_TEST_SUITE_PATTERN
+		}
+		return parseCsvList(raw)
+	}
+
+	/// Named opt-in suites declared via `reactor.test.suites.<name>=...` or `reactor.test.suites.<module>.<name>=...` (per-module overrides global; blank disables).
+	fun configuredTestSuites(moduleName: String): Map<String, Pair<String, Boolean>> = LinkedHashMap<String, Pair<String, Boolean>>().apply {
+		listOf(KEY_TEST_SUITES_PREFIX to false, "$KEY_TEST_SUITES_PREFIX$moduleName." to true).forEach { (prefix, moduleScoped) ->
+			this@ReactorConfig.values.forEach { (key, raw) ->
+				if (!key.startsWith(prefix)) return@forEach
+				val suffix = key.removePrefix(prefix)
+				if ('.' in suffix) return@forEach
+				val taskName = testSuiteTaskNameFromSlug(suffix) ?: fail("Invalid suite name '$suffix' in property '$key'.")
+				val spec = raw.trimmedOrNull()
+				if (spec == null) remove(taskName) else this[taskName] = spec to moduleScoped
+			}
+		}
 	}
 
 	fun ignoredDirs(): Set<String> = parseCsvSet(value(KEY_IGNORED_DIRS, reactorIgnoredDirectories.csv(",")))
@@ -194,8 +349,6 @@ class ReactorConfig(
 		const val KEY_RELEASE_PREPARE_TASKS = "reactor.release.prepare.tasks"
 		const val KEY_RELEASE_PREPARE_ROOT_TASKS = "reactor.release.prepare.tasks.root"
 		const val KEY_RELEASE_REQUIRE_OSS = "reactor.release.require-oss"
-		const val KEY_RELEASE_MANIFEST_DIR = "reactor.release.manifest.dir"
-		const val KEY_PLAN_OUTPUT_DIR = "reactor.plan.output.dir"
 		const val KEY_SCM_URL = "reactor.scm.url"
 		const val KEY_SCM_CONNECTION = "reactor.scm.connection"
 		const val KEY_SCM_DEV_CONNECTION = "reactor.scm.developer.connection"
@@ -222,6 +375,10 @@ class ReactorConfig(
 		const val KEY_EXPORT_CHECK_DOCS = "reactor.export.check-docs"
 		const val KEY_TEST_FRAMEWORK = "reactor.test.framework"
 		const val KEY_TEST_SUITE = "reactor.test.suite"
+		const val KEY_TEST_SUITE_PATTERN = "reactor.test.suite-pattern"
+		const val KEY_TEST_SUITES_PREFIX = "reactor.test.suites."
+		const val KEY_TEST_GROUPS = "reactor.test.groups"
+		const val KEY_TEST_EXCLUDE_GROUPS = "reactor.test.exclude-groups"
 		const val KEY_TEST_REQUIRE_SUITE = "reactor.test.require-suite"
 		const val KEY_TEST_USE_BUILD_JDK = "reactor.test.use-build-jdk"
 		const val KEY_PRIVATE_TEST_ROOT = "reactor.test.private.root"
@@ -240,7 +397,6 @@ class ReactorConfig(
 		const val KEY_CPD_MIN_TOKENS = "reactor.cpd.min-tokens"
 		const val KEY_COUPLING_UI_PORT = "reactor.coupling.ui.port"
 		const val KEY_NOTIFY_TIMEOUT = "reactor.notify.timeout"
-		const val KEY_NOTIFY_ALLOW_INSECURE = "reactor.notify.allow.insecure"
 		const val KEY_SECRETS_FILE = "reactor.secrets.file"
 		const val KEY_SECRETS_ENV = "reactor.secrets.env"
 		const val KEY_SECRETS_ALLOW_IN_REPO = "reactor.secrets.allow.in.repo"
@@ -266,7 +422,6 @@ class ReactorConfig(
 		const val DEFAULT_MANIFEST_DIR = "manifests"
 		const val DEFAULT_JACOCO_VERSION = "0.8.16"
 		const val DEFAULT_PMD_VERSION = "7.24.0"
-		const val DEFAULT_SPOTBUGS_VERSION = "6.4.8"
 		const val DEFAULT_JMH_VERSION = "1.37"
 		const val DEFAULT_JAVA_VERSION = 27
 		const val CATALOG_LIBS = "libs"
@@ -275,6 +430,7 @@ class ReactorConfig(
 		const val CONFIG_OPTIONAL_API = "reactorOptionalApi"
 		const val CONFIG_BOM_PLATFORM = "reactorBomPlatform"
 		const val EXTRA_BOM_EXCLUDES = "reactor.bom.excludes"
+		const val DEFAULT_TEST_SUITE_PATTERN = "*.xml"
 		const val EXTRA_STANDARD_CONVENTIONS_APPLIED = "org.jbax.standardConventions.applied"
 		const val EXTRA_PUBLISHING_CONFIGURED = "org.jbax.reactorPublishing.configured"
 		const val TASK_RENDER_DOCS = "render-docs"
@@ -525,17 +681,22 @@ internal fun File.invariantRelativePath(baseDir: File): String {
 /// Returns the forward-slash relative path from this directory to `target`.
 internal fun File.relativeUnixPathTo(target: File): String = canonicalFile.toPath().relativize(target.canonicalFile.toPath()).toString().replace('\\', '/')
 
-/// OS-aware Gradle wrapper executable inside `dir`.
-internal fun wrapperFile(dir: File): File = dir / if (System.getProperty("os.name").lowercase().contains("win")) "gradlew.bat" else "gradlew"
+/// True when the current JVM runs on Windows.
+internal fun isWindowsOs(osName: String = System.getProperty("os.name").orEmpty()): Boolean = osName.startsWith("windows", ignoreCase = true)
 
-/// Executes `command` in `dir` and returns `(exitCode, output)` (output is empty when `inheritIo` is true).
-/// Runs `command` in `dir` (optional), returning `(exitCode, combinedOutput)`. Fails on timeout when `timeoutSeconds > 0`.
-fun runCommand(dir: File? = null, command: List<String>, inheritIo: Boolean = false, timeoutSeconds: Long = 0L, gitEnv: Boolean = false, env: Map<String, String> = emptyMap(), label: String = command.firstOrNull() ?: "command"): Pair<Int, String> {
-	val builder = ProcessBuilder(command).apply {
+/// OS-aware Gradle wrapper executable inside `dir`.
+internal fun wrapperFile(dir: File): File = dir / if (isWindowsOs()) "gradlew.bat" else "gradlew"
+
+private fun processBuilder(dir: File?, command: List<String>, gitEnv: Boolean, env: Map<String, String> = emptyMap()): ProcessBuilder =
+	ProcessBuilder(command).apply {
 		if (dir != null) directory(dir)
 		if (gitEnv) { environment()["GIT_TERMINAL_PROMPT"] = "0"; environment()["GIT_EDITOR"] = "true" }
 		if (env.isNotEmpty()) environment().putAll(env)
 	}
+
+/// Runs `command` in `dir` (optional), returning `(exitCode, combinedOutput)` (empty output when `inheritIo` is true). Fails on timeout when `timeoutSeconds > 0`.
+fun runCommand(dir: File? = null, command: List<String>, inheritIo: Boolean = false, timeoutSeconds: Long = 0L, gitEnv: Boolean = false, env: Map<String, String> = emptyMap(), label: String = command.firstOrNull() ?: "command"): Pair<Int, String> {
+	val builder = processBuilder(dir, command, gitEnv, env)
 	if (inheritIo) {
 		val proc = builder.inheritIO().start()
 		if (timeoutSeconds > 0L && !proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) { proc.destroyForcibly(); fail("${label}_TIMEOUT: process timed out after ${timeoutSeconds}s: ${command.joinToString(" ")}") }
@@ -561,11 +722,7 @@ fun runCommand(dir: File? = null, command: List<String>, inheritIo: Boolean = fa
 
 /// Runs `command` with separate stdout bytes and trimmed UTF-8 stderr, failing on timeout when `timeoutSeconds > 0`.
 fun runCommandBytes(dir: File? = null, command: List<String>, timeoutSeconds: Long = 30L, gitEnv: Boolean = false, label: String = command.firstOrNull() ?: "command"): Triple<Int, ByteArray, String> {
-	val builder = ProcessBuilder(command).redirectErrorStream(false).apply {
-		if (dir != null) directory(dir)
-		if (gitEnv) { environment()["GIT_TERMINAL_PROMPT"] = "0"; environment()["GIT_EDITOR"] = "true" }
-	}
-	val proc = builder.start()
+	val proc = processBuilder(dir, command, gitEnv).redirectErrorStream(false).start()
 	val stdoutBuf = ByteArrayOutputStream()
 	val stderrBuf = ByteArrayOutputStream()
 	fun drainAsync(stream: InputStream, buf: ByteArrayOutputStream): Thread = Thread { stream.use { it.copyTo(buf) } }.apply { isDaemon = true; start() }
@@ -671,9 +828,6 @@ fun Settings.resolveLibsCatalogFile(): File {
 /// Resolves `release.versions.toml` from this build's `gradle/`, `<modulesDir>/gradle/`, or a sibling reactor, or null when absent.
 fun Settings.resolveReleaseCatalogFile(): File? =
 	catalogSearchDirs().map { it / "release.versions.toml" }.firstOrNull { it.isFile }
-
-/// Locates the `gradle/` directory containing `libs.versions.toml` for this build or its sibling reactor.
-fun Settings.resolveCatalogDirectory(): File = resolveLibsCatalogFile().parentFile
 
 /// Discovers Git-backed private test directories for all modules in `plan`.
 internal fun discoverPrivateTestRepos(rootDir: File, config: ReactorConfig, moduleDirs: Map<String, File>, logger: Logger): Map<String, File> = buildMap {
@@ -804,7 +958,8 @@ private fun loadReactorConfig(
 	if (activeProfile != null) {
 		val effectiveLocked = activeProfile.locked || defaultProfileLocked
 		if (effectiveLocked) {
-			forbidCliKeys(cliKeys, activeProfile.propertyOverrides.keys + ReactorConfig.KEY_TEST_TIMEOUT) {
+			val lockedTimeoutKeys = cliKeys.filter { it == ReactorConfig.KEY_TEST_TIMEOUT || it.startsWith("${ReactorConfig.KEY_TEST_TIMEOUT}.") }
+			forbidCliKeys(cliKeys, activeProfile.propertyOverrides.keys + lockedTimeoutKeys) {
 				"Profile '${activeProfile.name}' is locked and forbids CLI override(s) $it."
 			}
 		}
@@ -814,7 +969,7 @@ private fun loadReactorConfig(
 			applyCliOverrides(values, knownKeys, projectProperties, skipKeys)
 		}
 	}
-	return ReactorConfig(values, fileValues, baseValues)
+	return ReactorConfig(values, fileValues, baseValues, activeProfile?.propertyOverrides?.keys.orEmpty())
 }
 
 private const val REACTOR_CACHE_KEY = "org.jbax.reactor.cache"
@@ -975,24 +1130,17 @@ internal fun Project.applyConfiguredDependencies(configKey: String, vararg targe
 	val entries = getReactorConfig().csvList(configKey)
 	if (entries.isEmpty()) return
 	val catalog = getCatalog(ReactorConfig.CATALOG_LIBS)
+	fun requireLib(alias: String) = catalog.findLibrary(alias).orElseThrow { GradleException("Build Error: Library '$alias' (from $configKey) is missing from libs.versions.toml") }
 	entries.forEach { entry ->
-		when {
+		val depProvider: Provider<*> = when {
 			entry.startsWith("bundle:") -> {
 				val alias = entry.removePrefix("bundle:").trim()
-				val bundle = catalog.findBundle(alias).orElseThrow { GradleException("Build Error: Bundle '$alias' (from $configKey) is missing from libs.versions.toml") }
-				targetConfigs.forEach { dependencies.addProvider(it, bundle) }
+				catalog.findBundle(alias).orElseThrow { GradleException("Build Error: Bundle '$alias' (from $configKey) is missing from libs.versions.toml") }
 			}
-			entry.startsWith("platform:") -> {
-				val alias = entry.removePrefix("platform:").trim()
-				val lib = catalog.findLibrary(alias).orElseThrow { GradleException("Build Error: Library '$alias' (from $configKey) is missing from libs.versions.toml") }
-				val plat = dependencies.platform(lib)
-				targetConfigs.forEach { dependencies.addProvider(it, plat) }
-			}
-			else -> {
-				val lib = catalog.findLibrary(entry).orElseThrow { GradleException("Build Error: Library '$entry' (from $configKey) is missing from libs.versions.toml") }
-				targetConfigs.forEach { dependencies.addProvider(it, lib) }
-			}
+			entry.startsWith("platform:") -> dependencies.platform(requireLib(entry.removePrefix("platform:").trim()))
+			else -> requireLib(entry)
 		}
+		targetConfigs.forEach { dependencies.addProvider(it, depProvider) }
 	}
 }
 
@@ -1516,20 +1664,12 @@ fun Project.reactorViewKind(): ReactorViewKind {
 		qualifier.isBlank() -> ReactorViewKind.SHARED
 		else -> ReactorViewKind.WORKTREE
 	}
-	when (kind) {
-		ReactorViewKind.REACTOR -> if (view.isNotBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=reactor cannot be used with ${ReactorConfig.KEY_VIEW}=$view.")
-		ReactorViewKind.SHARED -> {
-			if (view.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=shared requires ${ReactorConfig.KEY_VIEW} to name the target module(s).")
-			if (qualifier.isNotBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=shared requires a blank ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
-		}
-		ReactorViewKind.WORKTREE -> {
-			if (view.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=worktree requires ${ReactorConfig.KEY_VIEW} to name the target module(s).")
-			if (qualifier.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=worktree requires a ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
-		}
-		ReactorViewKind.RELEASE_TAG -> {
-			if (view.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=release-tag requires ${ReactorConfig.KEY_VIEW} to name the target module(s).")
-			if (qualifier.isNotBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=release-tag requires a blank ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
-		}
+	if (kind == ReactorViewKind.REACTOR) {
+		if (view.isNotBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=reactor cannot be used with ${ReactorConfig.KEY_VIEW}=$view.")
+	} else {
+		if (view.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=${kind.id} requires ${ReactorConfig.KEY_VIEW} to name the target module(s).")
+		if (kind == ReactorViewKind.WORKTREE && qualifier.isBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=worktree requires a ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
+		if (kind != ReactorViewKind.WORKTREE && qualifier.isNotBlank()) fail("${ReactorConfig.KEY_VIEW_KIND}=${kind.id} requires a blank ${ReactorConfig.KEY_VERSION_QUALIFIER}.")
 	}
 	return kind
 }

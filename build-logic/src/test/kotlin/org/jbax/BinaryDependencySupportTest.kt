@@ -51,19 +51,7 @@ class BinaryDependencySupportTest {
 			reactor.version.initial=1.0.0
 			"""
 		)
-		root.writeLines(
-			"settings.gradle.kts",
-			"""
-			rootProject.name = "bin-lab"
-			plugins { id("org.jbax.reactor-view") }
-			dependencyResolutionManagement {
-				repositories { mavenCentral() }
-				versionCatalogs {
-					create("release") { from(files("gradle/release.versions.toml")) }
-				}
-			}
-			"""
-		)
+		root.writeReactorViewSettings("bin-lab")
 		root.writeReactorBuildScript()
 
 		val coreDir = root.dir("modules/core")

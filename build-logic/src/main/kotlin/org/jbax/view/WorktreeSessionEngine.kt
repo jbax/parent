@@ -5,7 +5,6 @@ import org.gradle.api.logging.*
 import org.jbax.*
 import java.io.*
 import java.time.*
-import java.time.format.*
 
 /// Participating Git repository tracked inside a pure Git worktree session.
 internal data class SessionRepoEntry(
@@ -226,8 +225,6 @@ internal data class SessionCloneRequest(
 
 /// Pure Git worktree session engine with zero language, build-tool, or domain assumptions.
 internal object WorktreeSessionEngine {
-	private val SESSION_STAMP_FORMAT = DateTimeFormatter.ofPattern("yyMMddHHmm")
-
 	/// Resolves slot names from `--batches`, `--count`, or single-clone defaults.
 	fun resolveSlotNames(batchesCsv: String?, countRaw: String?, fallbackSingle: String): List<String> {
 		val parsed = batchesCsv.trimmedOrNull()?.let(::parseCsvList).orEmpty()
@@ -310,7 +307,7 @@ internal object WorktreeSessionEngine {
 			SessionRepoEntry(name, repoPath, baseBranch, baseCommit)
 		}
 
-		val stamp = LocalDateTime.now().format(SESSION_STAMP_FORMAT)
+		val stamp = LocalDateTime.now().format(VIEW_STAMP_FORMAT)
 		val sessionName = (request.sessionName.trimmedOrNull() ?: "${resolvedTargetDir.name}-$stamp").also(::validateSlug)
 		val sessionDir = request.viewsRoot / sessionName
 		if (sessionDir.exists()) fail("Session directory already exists: ${sessionDir.absolutePath}")

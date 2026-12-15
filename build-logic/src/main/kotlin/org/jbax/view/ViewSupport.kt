@@ -5,7 +5,10 @@ import org.jbax.*
 import org.jbax.plan.*
 import java.io.*
 import java.nio.file.*
+import java.time.format.*
 import java.util.concurrent.*
+
+internal val VIEW_STAMP_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyMMddHHmm")
 
 internal const val DIR_RETIRED = ".retired"
 internal const val DIR_PARENT_SCAFFOLD = "parent-scaffold"

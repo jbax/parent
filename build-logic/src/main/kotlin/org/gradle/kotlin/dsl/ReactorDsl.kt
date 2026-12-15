@@ -118,13 +118,7 @@ fun Project.automaticModuleName(name: String) {
 }
 
 /// Excludes specific sibling module names from auto-populated BOM constraints in `org.jbax.bom-conventions`.
-@Suppress("UNCHECKED_CAST")
 fun Project.bomExcludes(vararg modules: String) {
-	val key = ReactorConfig.EXTRA_BOM_EXCLUDES
-	val set = if (extensions.extraProperties.has(key)) {
-		extensions.extraProperties[key] as MutableSet<String>
-	} else {
-		linkedSetOf<String>().also { extensions.extraProperties[key] = it }
-	}
+	val set = getOrPutExtra(ReactorConfig.EXTRA_BOM_EXCLUDES) { linkedSetOf<String>() }
 	modules.forEach { set += it.removePrefix(":").trim() }
 }

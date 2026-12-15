@@ -172,11 +172,6 @@ private fun resolveBaseAndExtensionProfilesFiles(rootDir: File, configValues: Ma
 	return listOf(mainFile, siblingLocalProfilesFile(mainFile)).filter { it.isFile } to extensionLocalSettingsFiles(rootDir, configValues, localReactorProfilesFileName)
 }
 
-/// Resolves the configured profiles file, its sibling local overlay, and any `profiles.local.properties`
-/// carried by `reactor.extensions.dir` folders (in declaration order, so later folders win).
-internal fun resolveProfilesFiles(rootDir: File, configValues: Map<String, String>): List<File> =
-	resolveBaseAndExtensionProfilesFiles(rootDir, configValues).let { (base, ext) -> base + ext }
-
 /// Sibling overlay next to the configured profiles file (`profiles.properties` -> `profiles.local.properties`).
 internal fun siblingLocalProfilesFile(mainFile: File): File =
 	mainFile.parentFile / if (mainFile.name.endsWith(".properties")) mainFile.name.removeSuffix(".properties") + ".local.properties" else mainFile.name + ".local"

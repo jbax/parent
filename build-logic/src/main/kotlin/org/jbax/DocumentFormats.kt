@@ -259,8 +259,6 @@ class TomlDocument private constructor() {
 
 		fun read(file: File): TomlDocument = file.ifFile()?.let { parse(it.readUtf8()) } ?: TomlDocument()
 
-		fun quote(value: String): String = quoteStringLiteral(value)
-
 		fun unquote(raw: String): String {
 			val trimmed = raw.trim()
 			if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {

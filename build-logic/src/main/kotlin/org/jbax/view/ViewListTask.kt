@@ -80,14 +80,7 @@ abstract class ViewListTask : ViewTask() {
 					if (!wtDir.isDirectory) { anomalies += "missing-worktree"; return@forEach }
 					GitRepo.resolveGitDir(wtDir)?.ifDir()?.let { gitDir ->
 						latestMillis = maxOf(latestMillis, gitMetadataLastModified(gitDir))
-						val (branch, op) = GitRepo.staticWorktreeState(wtDir)
-						if (op == GitRepo.FILE_MERGE_HEAD) anomalies += "merge-conflict"
-						if (op == GitRepo.DIR_REBASE_MERGE || op == GitRepo.DIR_REBASE_APPLY) anomalies += "rebase-in-progress"
-						if (op == GitRepo.FILE_CHERRY_PICK_HEAD || op == GitRepo.FILE_BISECT_LOG) anomalies += op.lowercase()
-						if (readTrimmedOrNull(gitDir / ReactorConfig.HEAD) != null) {
-							if (branch == null) anomalies += "detached-head"
-							else if (branch != slot.branch) anomalies += "branch-drift"
-						}
+						collectStaticGitStates(wtDir, gitDir, slot.branch, includeOtherOps = true, anomalies)
 						val headSha = GitRepo.staticHeadSha(wtDir)
 						verifyStates += WorktreeSessionEngine.verificationState(slot, repo.name, headSha, dirty = false)
 					} ?: run { anomalies += "missing-worktree" }
@@ -126,13 +119,8 @@ abstract class ViewListTask : ViewTask() {
 
 				GitRepo.resolveGitDir(participantDir)?.ifDir()?.let { gitDir ->
 					latestMillis = maxOf(latestMillis, gitMetadataLastModified(gitDir))
-					val (branch, op) = GitRepo.staticWorktreeState(participantDir)
-					if (op == GitRepo.FILE_MERGE_HEAD) states += "merge-conflict"
-					if (op == GitRepo.DIR_REBASE_MERGE || op == GitRepo.DIR_REBASE_APPLY) states += "rebase-in-progress"
-					if (manifest.kind == ReactorViewKind.WORKTREE && manifest.branch.isNotBlank() && readTrimmedOrNull(gitDir / ReactorConfig.HEAD) != null) {
-						if (branch == null) states += "detached-head"
-						else if (branch != manifest.branch) states += "branch-drift"
-					}
+					val expectedBranch = manifest.branch.takeIf { manifest.kind == ReactorViewKind.WORKTREE && it.isNotBlank() }
+					collectStaticGitStates(participantDir, gitDir, expectedBranch, includeOtherOps = false, states)
 				}
 
 				val scanDirs = if (p.isMonorepo) manifest.modules.map { (manifest.modulesDir ?: participantDir) / it }.filter { it.isDirectory } else listOf(participantDir)
@@ -148,6 +136,17 @@ abstract class ViewListTask : ViewTask() {
 
 			val updatedAt = maxInstant(createdAt, Instant.ofEpochMilli(latestMillis))
 			return ViewEntry(canonical.name, manifest.rawKind.ifEmpty { "?" }, if (states.isEmpty()) "clean" else states.csv(), createdAt, updatedAt, canonical.absolutePath, manifest.targets)
+		}
+
+		private fun collectStaticGitStates(worktreeDir: File, gitDir: File, expectedBranch: String?, includeOtherOps: Boolean, out: MutableSet<String>) {
+			val (branch, op) = GitRepo.staticWorktreeState(worktreeDir)
+			if (op == GitRepo.FILE_MERGE_HEAD) out += "merge-conflict"
+			if (op == GitRepo.DIR_REBASE_MERGE || op == GitRepo.DIR_REBASE_APPLY) out += "rebase-in-progress"
+			if (includeOtherOps && (op == GitRepo.FILE_CHERRY_PICK_HEAD || op == GitRepo.FILE_BISECT_LOG)) out += op.lowercase()
+			if (expectedBranch != null && readTrimmedOrNull(gitDir / ReactorConfig.HEAD) != null) {
+				if (branch == null) out += "detached-head"
+				else if (branch != expectedBranch) out += "branch-drift"
+			}
 		}
 
 		private fun resolveCreatedAt(dir: File, manifestFile: File, createdAtIso: String?): Instant {

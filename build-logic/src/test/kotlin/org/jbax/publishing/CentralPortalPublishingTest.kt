@@ -79,17 +79,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 	): GitRepo {
 		dir.mkdirs()
 		dir.writeStandardGitIgnore()
-		File(dir, "settings.gradle.kts").writeText(
-			"""
-			rootProject.name = "demo-lib"
-			dependencyResolutionManagement {
-				versionCatalogs {
-					create("release") { version("revision", "1.0") }
-					create("libs") { version("java", "27") }
-				}
-			}
-			""".trimIndent()
-		)
+		dir.writeInlineCatalogSettings("demo-lib")
 		File(dir, "build.gradle.kts").writeText(
 			"""
 			plugins {

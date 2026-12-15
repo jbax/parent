@@ -7,7 +7,6 @@ import org.jbax.*
 import org.jbax.plan.*
 import java.io.*
 import java.time.*
-import java.time.format.*
 
 /// Creates a `.view.json` reactor worktree clone from a shared plain view, or provisions a pure Git worktree session
 /// for any Git repository, nested subdirectory, or multi-repo directory.
@@ -112,7 +111,7 @@ abstract class ViewCloneTask : ViewTask() {
 		val plan = planReactorModules(discoverReactorModules(sourceModules, taskConfig.ignoredDirs()), slugValue, manifest.targets, manifest.mode ?: ReactorViewPlanner.MODE_DEPENDENCIES, reactorName = taskConfig.baseReactorName)
 		val planKind = plan.participants.associate { it.name to it.kind }
 		val privateSources = discoverPrivateTestRepos(taskRootDir, taskConfig, plan.modules.associateWith { sourceModules / it }, logger)
-		val stamp = LocalDateTime.now().format(CLONE_STAMP_FORMAT)
+		val stamp = LocalDateTime.now().format(VIEW_STAMP_FORMAT)
 		val targetBranch = explicitBranch ?: "view/$stamp-$slugValue"
 		val sourceParticipants = manifest.participants.associateBy { it.name }
 		val created = mutableListOf<Pair<File, File>>()
@@ -213,9 +212,5 @@ abstract class ViewCloneTask : ViewTask() {
 			if (profileSelection.locked) put(ReactorConfig.KEY_PROFILE_LOCK, "true")
 		}
 		writeProperties(targetDir, props)
-	}
-
-	companion object {
-		private val CLONE_STAMP_FORMAT = DateTimeFormatter.ofPattern("yyMMddHHmm")
 	}
 }

@@ -164,22 +164,10 @@ class RenderDocsDriftTest {
 			reactor.test.framework=none
 			"""
 		)
-		reactor.writeLines(
-			"settings.gradle.kts",
-			"""
-			rootProject.name = "deploy-lab"
-			dependencyResolutionManagement {
-				versionCatalogs {
-					create("libs") { version("java", "27") }
-					create("release") {
-						version("revision", "1.0")
-						version("internal-release", "AUTO")
-					}
-				}
-			}
-			include(":alpha")
-			project(":alpha").projectDir = file("modules/alpha")
-			"""
+		reactor.writeInlineCatalogSettings(
+			"deploy-lab",
+			afterCatalog = "include(\":alpha\")\nproject(\":alpha\").projectDir = file(\"modules/alpha\")",
+			includeInternalRelease = true
 		)
 		reactor.writeReactorBuildScript()
 		modDir.writeLines(
