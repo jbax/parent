@@ -84,8 +84,22 @@ Every property lives in @@LINK(gradle/reactor.properties) and accepts CLI overri
 | `reactor.jmh.enabled` | `true` | Enables auto-detected `src/jmh` source sets and `jmh` `JavaExec` tasks |
 | `reactor.jmh.extend-test-classpath` | `false` | Extends `jmh` compile and runtime classpaths with `test` outputs and dependencies |
 | `reactor.test.framework` | `testng` (`testng`, `junit`, `none`) | Wires TestNG or JUnit Platform across `test` and `testFixtures` |
-| `reactor.test.max-heap` | blank | Sets `maxHeapSize` (for example `2g`) on all `Test` tasks |
-| `reactor.test.jvm-args` | blank | Extra JVM flags forwarded to every `Test` task (such as `--add-opens=...`) |
+| `reactor.test.max-heap` | blank | Default `maxHeapSize` (for example `2g`) on `Test` tasks unless overridden by `-Xmx` in `reactor.test.jvm-args` |
+| `reactor.test.jvm-args` | blank | Cascading `Test` JVM flags (`reactor.test.jvm-args.<module>[.<task>]`); applies `-Xms`/`-Xmx` to heap size and forwards remaining flags |
+| `reactor.module.forbid-custom-tasks` | `false` | Fails module builds that register custom gradle tasks in `build.gradle.kts`, including delegated `registering`/`creating`, `tasks { ... }`, and local `apply(from = ...)` scripts (CLI overrides fail with `PROFILE_LOCKED` under a locked profile) |
+| `reactor.module.allow-custom-tasks.<module>` | blank | Per-module allowlist for `reactor.module.forbid-custom-tasks`: comma-separated task names or `true` (CLI overrides fail with `PROFILE_LOCKED` under a locked profile) |
+
+### Scoped test JVM flags
+
+`reactor.test.jvm-args` resolves in strict precedence: active profile override, then `reactor.test.jvm-args.<module>.<task>`, then `reactor.test.jvm-args.<module>`, then global `reactor.test.jvm-args`. Setting `none` or blank clears inherited flags. `-Xms<size>` and `-Xmx<size>` tokens set `minHeapSize` and `maxHeapSize` (overriding global `reactor.test.max-heap`), and remaining tokens pass through as JVM arguments:
+
+```properties
+reactor.test.jvm-args=--add-opens=java.base/java.lang=ALL-UNNAMED
+reactor.test.jvm-args.app=-Xmx64m
+reactor.test.suites.app.stress=stress
+reactor.test.jvm-args.app.testSuiteStress=-XX:+UseSerialGC -Xmx16m
+reactor.test.jvm-args.core=none
+```
 
 ## Part 4: Module Kotlin DSL reference
 

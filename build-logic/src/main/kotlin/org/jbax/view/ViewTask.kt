@@ -45,6 +45,23 @@ abstract class ViewTask : DefaultTask() {
 
 	internal fun resolveProfileOptions(profile: Property<String>, lockProfile: Property<Boolean>, inheritedProps: Map<String, String>): ViewProfileSelection =
 		resolveViewProfileSettings(taskRootDir, taskConfig.allValues(), profile.orNull, lockProfile.orNull, inheritedProps)
+
+	internal fun MutableMap<String, String>.applySharedViewSettings(
+		profileSelection: ViewProfileSelection,
+		fallbackProps: Map<String, String> = emptyMap(),
+		preserved: Map<String, String> = emptyMap()
+	) {
+		val extDirs = extensionDirectories(taskRootDir, taskConfig.allValues())
+			.map { it.canonicalFile.unixPath }
+			.ifEmpty { parseCsvList(fallbackProps[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty()) }
+		if (extDirs.isNotEmpty()) put(ReactorConfig.KEY_EXTENSIONS_DIR, extDirs.csv(","))
+		val explicitCatalog = taskConfig[ReactorConfig.KEY_CATALOG_FILE]?.let { resolvePath(taskRootDir, it).canonicalFile.unixPath }
+			?: fallbackProps.trimmed(ReactorConfig.KEY_CATALOG_FILE)
+		if (explicitCatalog != null) put(ReactorConfig.KEY_CATALOG_FILE, explicitCatalog)
+		putAll(preserved)
+		if (profileSelection.profile != null) put(ReactorConfig.KEY_PROFILE, profileSelection.profile) else remove(ReactorConfig.KEY_PROFILE)
+		if (profileSelection.locked) put(ReactorConfig.KEY_PROFILE_LOCK, "true") else remove(ReactorConfig.KEY_PROFILE_LOCK)
+	}
 }
 
 /// Shared base task for operations targeting an existing view directory via `--view` or a session via `--session`.

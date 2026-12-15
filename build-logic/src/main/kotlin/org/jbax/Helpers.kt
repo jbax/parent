@@ -95,16 +95,6 @@ fun formatReactorDuration(duration: Duration): String {
 	}
 }
 
-/// Resolved timeout policy for a test task: explicit duration or explicit unlimited (`none`).
-internal sealed class TestTimeoutSetting {
-	data class Fixed(val duration: Duration) : TestTimeoutSetting()
-	data object Unlimited : TestTimeoutSetting()
-}
-
-/// Parses a positive duration or `none` (to explicitly disable a test timeout).
-internal fun parseTestTimeoutSetting(raw: String, settingName: String): TestTimeoutSetting =
-	if (raw.trim().equals("none", ignoreCase = true)) TestTimeoutSetting.Unlimited else TestTimeoutSetting.Fixed(parseReactorDuration(raw, settingName))
-
 /// Optional TestNG `<suite>` parallelism attributes (`parallel`, `thread-count`).
 internal data class TestNgSuiteParallelism(val parallel: String?, val threadCount: Int?)
 
@@ -245,18 +235,31 @@ class ReactorConfig(
 		return parseReactorDuration(raw, key)
 	}
 
-	private fun parseTimeoutKey(key: String): TestTimeoutSetting? = this[key]?.let { parseTestTimeoutSetting(it, key) }
+	/// Resolves the most specific configured raw value for `(baseKey, moduleName, taskName)`:
+	/// active profile override (task > module > global) > task > module > global; returns `null` when unset, blank, or `none`.
+	private fun resolveScopedSetting(baseKey: String, moduleName: String, taskName: String): Pair<String, String>? {
+		val keys = listOf("$baseKey.$moduleName.$taskName", "$baseKey.$moduleName", baseKey)
+		val chosenKey = keys.firstOrNull { it in profileOverrideKeys }
+			?: keys.firstOrNull { hasKey(it) }
+			?: return null
+		val raw = this[chosenKey] ?: return null
+		return if (raw.equals("none", ignoreCase = true)) null else chosenKey to raw
+	}
 
 	/// Resolves the effective timeout for `(moduleName, taskName)`: active profile override > task > module > global (`none` or blank returns `null`).
-	fun resolveTestTimeout(moduleName: String, taskName: String): Duration? {
-		val taskKey = "$KEY_TEST_TIMEOUT.$moduleName.$taskName"
-		val moduleKey = "$KEY_TEST_TIMEOUT.$moduleName"
-		val setting = listOf(taskKey, moduleKey, KEY_TEST_TIMEOUT).firstOrNull { it in profileOverrideKeys }
-			?.let { parseTimeoutKey(it) ?: TestTimeoutSetting.Unlimited }
-			?: parseTimeoutKey(taskKey)
-			?: parseTimeoutKey(moduleKey)
-			?: parseTimeoutKey(KEY_TEST_TIMEOUT)
-		return (setting as? TestTimeoutSetting.Fixed)?.duration
+	fun resolveTestTimeout(moduleName: String, taskName: String): Duration? =
+		resolveScopedSetting(KEY_TEST_TIMEOUT, moduleName, taskName)?.let { (key, raw) -> parseReactorDuration(raw, key) }
+
+	/// Resolves effective JVM flags for `(moduleName, taskName)`: active profile override > task > module > global (`none` or blank clears inherited flags).
+	fun resolveTestJvmArgs(moduleName: String, taskName: String): List<String> =
+		resolveScopedSetting(KEY_TEST_JVM_ARGS, moduleName, taskName)?.let { (_, raw) -> parseWhitespaceArgs(raw) }.orEmpty()
+
+	/// Allowed custom task names for `moduleName` (`null` means all custom tasks are allowed via `true`; empty set means none).
+	fun allowedCustomTasks(moduleName: String): Set<String>? {
+		val raw = this["$KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX$moduleName"] ?: return emptySet()
+		if (raw.equals("true", ignoreCase = true)) return null
+		if (raw.equals("false", ignoreCase = true)) return emptySet()
+		return parseCsvSet(raw)
 	}
 
 	/// Excluded TestNG groups or JUnit 5 tags for `:test`, combining global `reactor.test.exclude-groups` and per-module `reactor.test.exclude-groups.<module>`.
@@ -392,6 +395,8 @@ class ReactorConfig(
 		const val KEY_TEST_FORWARD_PROPERTIES = "reactor.test.forward-properties"
 		const val KEY_TEST_JVM_ARGS = "reactor.test.jvm-args"
 		const val KEY_TEST_MAX_HEAP = "reactor.test.max-heap"
+		const val KEY_MODULE_FORBID_CUSTOM_TASKS = "reactor.module.forbid-custom-tasks"
+		const val KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX = "reactor.module.allow-custom-tasks."
 		const val KEY_JMH_ENABLED = "reactor.jmh.enabled"
 		const val KEY_JMH_EXTEND_TEST_CLASSPATH = "reactor.jmh.extend-test-classpath"
 		const val KEY_CPD_MIN_TOKENS = "reactor.cpd.min-tokens"
@@ -958,8 +963,13 @@ private fun loadReactorConfig(
 	if (activeProfile != null) {
 		val effectiveLocked = activeProfile.locked || defaultProfileLocked
 		if (effectiveLocked) {
-			val lockedTimeoutKeys = cliKeys.filter { it == ReactorConfig.KEY_TEST_TIMEOUT || it.startsWith("${ReactorConfig.KEY_TEST_TIMEOUT}.") }
-			forbidCliKeys(cliKeys, activeProfile.propertyOverrides.keys + lockedTimeoutKeys) {
+			val lockedGuardKeys = cliKeys.filter {
+				it == ReactorConfig.KEY_TEST_TIMEOUT ||
+					it.startsWith("${ReactorConfig.KEY_TEST_TIMEOUT}.") ||
+					it == ReactorConfig.KEY_MODULE_FORBID_CUSTOM_TASKS ||
+					it.startsWith(ReactorConfig.KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX)
+			}
+			forbidCliKeys(cliKeys, activeProfile.propertyOverrides.keys + lockedGuardKeys) {
 				"Profile '${activeProfile.name}' is locked and forbids CLI override(s) $it."
 			}
 		}
@@ -1707,11 +1717,187 @@ internal fun Project.markDefaultOss() {
 	if (!extensions.extraProperties.has("isOss")) extensions.extraProperties["isOss"] = true
 }
 
+private enum class BuildTokenKind { IDENT, STRING, SYMBOL }
+private data class BuildToken(val kind: BuildTokenKind, val text: String) {
+	fun isSym(s: String): Boolean = kind == BuildTokenKind.SYMBOL && text == s
+	fun isIdent(s: String): Boolean = kind == BuildTokenKind.IDENT && text == s
+}
+
+private val CUSTOM_TASK_CALL_NAMES = setOf("register", "create", "maybeCreate", "replace")
+private val CUSTOM_TASK_DELEGATE_NAMES = setOf("registering", "creating")
+
+/// Tokenizes Kotlin/Groovy build script source into identifiers, string literals, and punctuation while skipping comments.
+private fun tokenizeBuildScript(source: String): List<BuildToken> {
+	val tokens = mutableListOf<BuildToken>()
+	var i = 0
+	val n = source.length
+	while (i < n) {
+		val c = source[i]
+		when {
+			c.isWhitespace() -> i++
+			source.startsWith("//", i) -> i = source.indexOf('\n', i + 2).let { if (it < 0) n else it }
+			source.startsWith("/*", i) -> {
+				var depth = 1
+				i += 2
+				while (i < n && depth > 0) {
+					when {
+						source.startsWith("/*", i) -> { depth++; i += 2 }
+						source.startsWith("*/", i) -> { depth--; i += 2 }
+						else -> i++
+					}
+				}
+			}
+			source.startsWith("\"\"\"", i) -> {
+				val start = i + 3
+				val end = source.indexOf("\"\"\"", start).let { if (it < 0) n else it }
+				tokens += BuildToken(BuildTokenKind.STRING, source.substring(start, end))
+				i = (end + 3).coerceAtMost(n)
+			}
+			c == '"' || c == '\'' -> {
+				val buf = StringBuilder()
+				i++
+				while (i < n && source[i] != c) {
+					if (source[i] == '\\' && i + 1 < n) { buf.append(source[i + 1]); i += 2 }
+					else { buf.append(source[i]); i++ }
+				}
+				if (i < n) i++
+				tokens += BuildToken(BuildTokenKind.STRING, buf.toString())
+			}
+			c.isLetter() || c == '_' -> {
+				val start = i
+				i++
+				while (i < n && (source[i].isLetterOrDigit() || source[i] == '_')) i++
+				tokens += BuildToken(BuildTokenKind.IDENT, source.substring(start, i))
+			}
+			else -> {
+				tokens += BuildToken(BuildTokenKind.SYMBOL, c.toString())
+				i++
+			}
+		}
+	}
+	return tokens
+}
+
+/// Scans a Gradle build script (and any local `apply(from = ...)` scripts) for custom task registrations.
+internal fun findDeclaredCustomTasks(file: File, visited: MutableSet<File> = mutableSetOf()): List<String> {
+	val canonical = runCatching { file.canonicalFile }.getOrDefault(file)
+	if (!canonical.isFile || !visited.add(canonical)) return emptyList()
+	val tokens = tokenizeBuildScript(canonical.readUtf8())
+	val found = mutableListOf<String>()
+	val tasksBlockDepths = ArrayDeque<Int>()
+	var braceDepth = 0
+
+	fun sym(idx: Int, s: String): Boolean = tokens.getOrNull(idx)?.isSym(s) == true
+	fun ident(idx: Int, s: String): Boolean = tokens.getOrNull(idx)?.isIdent(s) == true
+	fun isDelegateName(idx: Int): Boolean = tokens.getOrNull(idx)?.let { it.kind == BuildTokenKind.IDENT && it.text in CUSTOM_TASK_DELEGATE_NAMES } == true
+
+	fun skipTypeArgs(from: Int): Int {
+		if (!sym(from, "<")) return from
+		var depth = 0
+		for (idx in from until tokens.size) {
+			if (sym(idx, "<")) depth++
+			else if (sym(idx, ">") && --depth == 0) return idx + 1
+		}
+		return from
+	}
+
+	fun extractCallTaskName(openParenIdx: Int): String {
+		val first = tokens.getOrNull(openParenIdx + 1) ?: return "<dynamic>"
+		if (first.kind == BuildTokenKind.STRING && first.text.isNotEmpty()) return first.text
+		if (first.isIdent("name") && sym(openParenIdx + 2, "=") && tokens.getOrNull(openParenIdx + 3)?.kind == BuildTokenKind.STRING) {
+			return tokens[openParenIdx + 3].text.ifEmpty { "<dynamic>" }
+		}
+		return "<dynamic>"
+	}
+
+	fun isTasksReceiver(dotIdx: Int): Boolean =
+		ident(dotIdx - 1, "tasks") || (sym(dotIdx - 1, ")") && sym(dotIdx - 2, "(") && ident(dotIdx - 3, "getTasks"))
+
+	for (i in tokens.indices) {
+		val tok = tokens[i]
+		if (tok.isSym("{")) {
+			braceDepth++
+			if (ident(i - 1, "tasks")) tasksBlockDepths.addLast(braceDepth)
+			continue
+		}
+		if (tok.isSym("}")) {
+			if (tasksBlockDepths.lastOrNull() == braceDepth) tasksBlockDepths.removeLast()
+			braceDepth = (braceDepth - 1).coerceAtLeast(0)
+			continue
+		}
+		if (tok.kind != BuildTokenKind.IDENT) continue
+		val afterDot = sym(i - 1, ".")
+		val inTasksBlock = tasksBlockDepths.isNotEmpty()
+
+		when {
+			(tok.text in CUSTOM_TASK_CALL_NAMES && ((afterDot && isTasksReceiver(i - 1)) || (inTasksBlock && !afterDot))) ||
+				(tok.text == "task" && !afterDot) -> {
+				val parenIdx = skipTypeArgs(i + 1)
+				if (sym(parenIdx, "(")) found += extractCallTaskName(parenIdx)
+			}
+			tok.text == "by" -> {
+				val isDelegate = (ident(i + 1, "tasks") && sym(i + 2, ".") && isDelegateName(i + 3)) ||
+					(inTasksBlock && isDelegateName(i + 1))
+				if (isDelegate) {
+					var nameIdx = i - 1
+					if (sym(nameIdx, ">")) {
+						var d = 0
+						while (nameIdx >= 0) {
+							if (sym(nameIdx, ">")) d++
+							else if (sym(nameIdx, "<") && --d == 0) { nameIdx--; break }
+							nameIdx--
+						}
+					}
+					while (nameIdx >= 2 && sym(nameIdx - 1, ".")) nameIdx -= 2
+					val colonIdx = if (nameIdx >= 1 && sym(nameIdx - 1, ":")) nameIdx - 2 else nameIdx
+					found += tokens.getOrNull(colonIdx)?.takeIf { it.kind == BuildTokenKind.IDENT }?.text ?: "<dynamic>"
+				}
+			}
+			tok.text == "apply" && !afterDot && sym(i + 1, "(") -> {
+				var idx = i + 2
+				var parenDepth = 1
+				while (idx < tokens.size && parenDepth > 0) {
+					when {
+						sym(idx, "(") -> parenDepth++
+						sym(idx, ")") -> parenDepth--
+						parenDepth == 1 && ident(idx, "from") && sym(idx + 1, "=") -> {
+							val target = tokens.getOrNull(idx + 2)
+							if (target?.kind == BuildTokenKind.STRING && target.text.isNotBlank()) {
+								val applied = resolvePath(canonical.parentFile, target.text)
+								if (applied.isFile) found += findDeclaredCustomTasks(applied, visited) else found += "<apply-from:${target.text}>"
+							} else {
+								found += "<apply-from>"
+							}
+						}
+					}
+					idx++
+				}
+			}
+		}
+	}
+	return found.distinct()
+}
+
+/// Fails module configuration when `reactor.module.forbid-custom-tasks=true` and `build.gradle.kts` registers unapproved custom tasks.
+internal fun Project.enforceModuleCustomTaskGuard() {
+	val config = getReactorConfig()
+	if (!config.boolean(ReactorConfig.KEY_MODULE_FORBID_CUSTOM_TASKS)) return
+	val allowed = config.allowedCustomTasks(name) ?: return
+	val declared = findDeclaredCustomTasks(buildFile)
+	val forbidden = declared.filterNot { it in allowed }
+	if (forbidden.isEmpty()) return
+	val allowKey = "${ReactorConfig.KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX}$name"
+	val suggested = (allowed + forbidden.filterNot { it.startsWith("<") }).sorted()
+	val allowHint = if (suggested.isNotEmpty() && forbidden.none { it.startsWith("<") }) "$allowKey=${suggested.csv(",")} (or $allowKey=true)" else "$allowKey=true"
+	fail("Forbidden custom task(s) ${forbidden.csv()} in :$name (${buildFile.name}). Remove custom task registration or allow via $allowHint.")
+}
+
 /// Shared standard module conventions applied by both `org.jbax.internal-conventions` and top-level `org.jbax.publishing-conventions`.
 internal fun Project.applyStandardModuleConventions(defaultIsOss: Boolean) {
 	if (defaultIsOss) markDefaultOss()
 	if (extraBoolean(ReactorConfig.EXTRA_STANDARD_CONVENTIONS_APPLIED)) return
 	extensions.extraProperties[ReactorConfig.EXTRA_STANDARD_CONVENTIONS_APPLIED] = true
+	enforceModuleCustomTaskGuard()
 	listOf(
 		"org.jbax.java-conventions",
 		"maven-publish",

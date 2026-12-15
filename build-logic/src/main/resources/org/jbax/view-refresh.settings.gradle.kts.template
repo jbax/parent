@@ -33,36 +33,49 @@ fun buildHash(files: List<File>, base: File): String {
 }
 
 /// Copies a file only when it actually differs, to avoid needless VFS churn.
-fun copyIfChanged(from: File, to: File) {
-	if (to.isFile && from.length() == to.length() && from.readBytes().contentEquals(to.readBytes())) return
+fun copyIfChanged(from: File, to: File): Boolean {
+	if (to.isFile && from.length() == to.length() && from.readBytes().contentEquals(to.readBytes())) return false
 	to.parentFile?.mkdirs()
 	from.copyTo(to, overwrite = true)
+	return true
 }
 
 /// Copies files from `from` into `to`, leaving generated output and local noise alone.
-fun syncBuildTree(from: File, to: File) {
-	val files = from.walkTopDown()
-		.onEnter { it.name !in refreshExcludedDirs }
-		.filter { it.isFile && !isExcludedRefreshFile(it) }
-		.map { it.relativeTo(from) }
-		.toList()
-	files.forEach { relative ->
-		copyIfChanged(File(from, relative.path), File(to, relative.path))
+fun syncBuildTree(from: File, to: File): Boolean {
+	var changed = false
+	collectBuildFiles(from).forEach { src ->
+		if (copyIfChanged(src, File(to, src.relativeTo(from).path))) changed = true
 	}
-	to.walkTopDown()
-		.onEnter { it.name !in refreshExcludedDirs }
-		.filter { it.isFile && !isExcludedRefreshFile(it) && !it.name.endsWith(".local.properties") && !File(from, it.relativeTo(to).path).exists() }
-		.toList()
-		.forEach { it.delete() }
+	collectBuildFiles(to)
+		.filter { !it.name.endsWith(".local.properties") && !File(from, it.relativeTo(to).path).exists() }
+		.forEach { if (it.delete()) changed = true }
+	return changed
+}
+
+/// Copies Gradle wrapper scripts into `target` when changed and ensures `gradlew` stays executable.
+fun syncWrappers(target: File) {
+	copyIfChanged(File(realParent, "gradlew"), File(target, "gradlew"))
+	File(target, "gradlew").setExecutable(true)
+	File(realParent, "gradlew.bat").takeIf { it.isFile }?.let { copyIfChanged(it, File(target, "gradlew.bat")) }
+}
+
+/// Rewrites `includeBuild("build-logic")` to the scaffold's copy when nested-build scaffolding exists.
+fun rewriteScaffoldBuildLogic(text: String): String {
+	val buildDirName = reactorBuildDirName()
+	return if (File(viewDir, "modules/$buildDirName/build-logic").isDirectory) {
+		includeBuildLogicPattern.replace(text, "includeBuild(\"modules/$buildDirName/build-logic\")")
+	} else text
 }
 
 /// Rewrites this view's settings from the real one, appending the refresh hook after the `plugins` block.
-fun writeViewSettings() {
+fun writeViewSettings(): Boolean {
 	val realSettings = File(realParent, "settings.gradle.kts").readText()
 	val hook = "apply(from = \"../.view-refresh/${viewDir.name}.settings.gradle.kts\")"
-	val content = realSettings.trimEnd() + "\n" + hook + "\n"
+	val content = rewriteScaffoldBuildLogic(realSettings.trimEnd() + "\n" + hook + "\n")
 	val target = File(viewDir, "settings.gradle.kts")
-	if (!target.isFile || target.readText() != content) target.writeText(content)
+	if (target.isFile && target.readText() == content) return false
+	target.writeText(content)
+	return true
 }
 
 /// `reactor.build.dir` from the view's own property layers, defaulting to `parent`.
@@ -82,10 +95,8 @@ fun reactorBuildDirName(): String {
 fun alignScaffoldBuildLogic() {
 	val settings = File(viewDir, "settings.gradle.kts")
 	if (!settings.isFile) return
-	val buildDirName = reactorBuildDirName()
-	if (!File(viewDir, "modules/$buildDirName/build-logic").isDirectory) return
 	val text = settings.readText()
-	val rewritten = includeBuildLogicPattern.replace(text, "includeBuild(\"modules/$buildDirName/build-logic\")")
+	val rewritten = rewriteScaffoldBuildLogic(text)
 	if (rewritten != text) settings.writeText(rewritten)
 }
 
@@ -129,36 +140,31 @@ val storedHashes = if (stateFile.isFile) {
 }
 
 if (storedHashes != currentHashes) {
-	syncBuildTree(File(realParent, "build-logic"), File(viewDir, "build-logic"))
+	val buildLogicDiskChanged = syncBuildTree(File(realParent, "build-logic"), File(viewDir, "build-logic"))
 	syncBuildTree(File(realParent, "gradle"), File(viewDir, "gradle"))
-	copyIfChanged(File(realParent, "gradlew"), File(viewDir, "gradlew"))
-	File(viewDir, "gradlew").setExecutable(true)
-	File(realParent, "gradlew.bat").takeIf { it.isFile }?.let { copyIfChanged(it, File(viewDir, "gradlew.bat")) }
+	syncWrappers(viewDir)
 	copyIfChanged(File(realParent, "build.gradle.kts"), File(viewDir, "build.gradle.kts"))
 	val parentScaffold = File(viewDir, "parent-scaffold")
 	if (parentScaffold.isDirectory) {
 		syncBuildTree(File(realParent, "build-logic"), File(parentScaffold, "build-logic"))
 		syncBuildTree(File(realParent, "gradle"), File(parentScaffold, "gradle"))
-		copyIfChanged(File(realParent, "gradlew"), File(parentScaffold, "gradlew"))
-		File(parentScaffold, "gradlew").setExecutable(true)
-		File(realParent, "gradlew.bat").takeIf { it.isFile }?.let { copyIfChanged(it, File(parentScaffold, "gradlew.bat")) }
+		syncWrappers(parentScaffold)
 		copyIfChanged(File(realParent, "gradle.properties"), File(parentScaffold, "gradle.properties"))
 	}
 	writeViewGradleProperties()
-	writeViewSettings()
-	alignScaffoldBuildLogic()
+	val settingsDiskChanged = writeViewSettings()
 
-	val settingsChanged = storedHashes.getOrNull(0) != settingsHash
-	val buildLogicChanged = storedHashes.getOrNull(1) != buildLogicHash
+	val settingsChanged = settingsDiskChanged || (storedHashes.isNotEmpty() && storedHashes.getOrNull(0) != settingsHash)
+	val buildLogicChanged = buildLogicDiskChanged || (storedHashes.isNotEmpty() && storedHashes.getOrNull(1) != buildLogicHash)
 	stateFile.writeText(currentHashes.joinToString("\n") + "\n")
 
-	if (storedHashes.isEmpty()) {
-		println("View build definition tracked from ${realParent.absolutePath}")
-	} else if (settingsChanged || buildLogicChanged) {
+	if (settingsChanged || buildLogicChanged) {
 		throw IllegalStateException(
 			"View build definition changed in ${realParent.absolutePath} and was refreshed. " +
 				"Run the build/sync again to use the new definition."
 		)
+	} else if (storedHashes.isEmpty()) {
+		println("View build definition tracked from ${realParent.absolutePath}")
 	} else {
 		println("View build definition refreshed from ${realParent.absolutePath}; continuing.")
 	}

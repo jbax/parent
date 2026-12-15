@@ -5,6 +5,7 @@ import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
 import java.io.*
+import java.util.zip.*
 
 class BuildHygieneTest {
 	@TempDir lateinit var tempDir: File
@@ -199,5 +200,25 @@ class BuildHygieneTest {
 		assertFalse(isWindowsOs("Mac OS X"))
 		assertFalse(isWindowsOs("Linux"))
 		assertFalse(isWindowsOs(""))
+	}
+
+	@Test
+	fun `build-logic runtime classpath contains only directories and readable jar archives`() {
+		val cp = System.getProperty("buildLogic.runtimeClasspath") ?: fail("Missing buildLogic.runtimeClasspath system property")
+		val invalid = mutableListOf<String>()
+		cp.split(File.pathSeparatorChar).filter { it.isNotBlank() }.forEach { entry ->
+			val file = File(entry)
+			if (file.isDirectory) return@forEach
+			if (!file.isFile || !file.name.endsWith(".jar", ignoreCase = true)) {
+				invalid += "${file.name} (not a .jar archive)"
+				return@forEach
+			}
+			runCatching { ZipFile(file).use { it.entries().hasMoreElements() } }
+				.onFailure { invalid += "${file.name} (${it.javaClass.simpleName}: ${it.message})" }
+		}
+		assertTrue(
+			invalid.isEmpty(),
+			"Non-JAR or unreadable archives on build-logic runtimeClasspath (breaks Kotlin script compiler FastJarFileSystem):\n${invalid.joinToString("\n")}"
+		)
 	}
 }

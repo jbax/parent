@@ -17,9 +17,6 @@ class GeneralizedViewCloneTest {
 
 	private fun hostProject(): Project = root.dir("host").testProject()
 
-	private inline fun <reified T : Task> Project.regTask(name: String, block: T.() -> Unit = {}): T =
-		tasks.register(name, T::class.java).get().apply(block)
-
 	private fun cloneSession(
 		proj: Project,
 		taskName: String,
@@ -30,7 +27,7 @@ class GeneralizedViewCloneTest {
 		batchList: String? = null,
 		extra: ViewCloneTask.() -> Unit = {}
 	): Pair<File, WorktreeSessionManifest> {
-		proj.regTask<ViewCloneTask>(taskName) {
+		proj.registerTestTask<ViewCloneTask>(taskName) {
 			target.set(targetDir.absolutePath)
 			session.set(sessionName)
 			slotCount?.let { count.set(it.toString()) }
@@ -44,7 +41,7 @@ class GeneralizedViewCloneTest {
 
 	private fun expectCloneFailure(proj: Project, taskName: String, repo: File, sessionName: String, views: File, baseRef: String? = null, vararg expected: String): GradleException =
 		expectGradleFailure(*expected) {
-			proj.regTask<ViewCloneTask>(taskName) {
+			proj.registerTestTask<ViewCloneTask>(taskName) {
 				target.set(repo.absolutePath)
 				session.set(sessionName)
 				baseRef?.let { base.set(it) }
@@ -54,7 +51,7 @@ class GeneralizedViewCloneTest {
 
 	private fun expectVerifyFailure(proj: Project, taskName: String, sessionName: String, batchName: String, views: File, verifyCommand: String? = null, vararg expected: String): GradleException =
 		expectGradleFailure(*expected) {
-			proj.regTask<ViewVerifyTask>(taskName) {
+			proj.registerTestTask<ViewVerifyTask>(taskName) {
 				session.set(sessionName)
 				batch.set(batchName)
 				verifyCommand?.let { verifyCmd.set(it) }
@@ -64,7 +61,7 @@ class GeneralizedViewCloneTest {
 
 	private fun expectMergeFailure(proj: Project, taskName: String, sessionName: String, views: File, vararg expected: String): GradleException =
 		expectGradleFailure(*expected) {
-			proj.regTask<ViewMergeTask>(taskName) {
+			proj.registerTestTask<ViewMergeTask>(taskName) {
 				session.set(sessionName)
 				viewsRoot.set(views.absolutePath)
 			}.mergeView()
@@ -75,7 +72,7 @@ class GeneralizedViewCloneTest {
 		val buf = ByteArrayOutputStream()
 		System.setOut(PrintStream(buf, true, Charsets.UTF_8))
 		try {
-			proj.regTask<ViewStatusTask>(taskName) {
+			proj.registerTestTask<ViewStatusTask>(taskName) {
 				if (sessionName != null) session.set(sessionName)
 				if (asJson) json.set(true)
 				viewsRoot.set(views.absolutePath)
@@ -113,7 +110,7 @@ class GeneralizedViewCloneTest {
 		GitRepo(manifest.slot("batch-3").path).commitFile("chapters/ch3.md", "Chapter 3\n", "add ch3")
 
 		// Pure Git verification spawns zero external shell commands.
-		proj.regTask<ViewVerifyTask>("viewVerifyDocs") {
+		proj.registerTestTask<ViewVerifyTask>("viewVerifyDocs") {
 			session.set("docs-wave")
 			viewsRoot.set(views.absolutePath)
 		}.verifyView()
@@ -157,7 +154,7 @@ class GeneralizedViewCloneTest {
 		assertTrue(statusOut2.contains("Slot: batch-3 [VERIFIED]"), statusOut2)
 
 		// Merge with --verify re-verifies stale batch-2, skips already-verified batch-1 & batch-3, merges all 3, and prunes cleanly.
-		proj.regTask<ViewMergeTask>("viewMergeDocs") {
+		proj.registerTestTask<ViewMergeTask>("viewMergeDocs") {
 			session.set("docs-wave")
 			verify.set(true)
 			viewsRoot.set(views.absolutePath)
@@ -176,7 +173,7 @@ class GeneralizedViewCloneTest {
 
 	@Test
 	fun `nested subdirectory with spaces and bin view-clone callerDir auto-discovery work end-to-end`() {
-		if (GitViewHookConfig.isWindows()) return
+		if (isWindowsOs()) return
 		val cli = parentRepoDir() / "bin/view-clone"
 		assertTrue(cli.isFile && cli.canExecute(), "Expected executable POSIX wrapper at ${cli.absolutePath}")
 		assertTrue((parentRepoDir() / "bin/view-clone.cmd").isFile, "Expected Windows launcher at bin/view-clone.cmd")
@@ -269,7 +266,7 @@ class GeneralizedViewCloneTest {
 
 		// Advance upstream base branch on docs-repo and sync all slots.
 		docsGit.commitFile("upstream.md", "Upstream note\n", "upstream docs commit")
-		proj.regTask<ViewSyncTask>("viewSyncMulti") {
+		proj.registerTestTask<ViewSyncTask>("viewSyncMulti") {
 			session.set("multi-sess")
 			viewsRoot.set(views.absolutePath)
 		}.sync()
@@ -277,7 +274,7 @@ class GeneralizedViewCloneTest {
 		assertTrue((manifest.slot("slot-b").path / "docs-repo/upstream.md").isFile)
 
 		// Verify all slots across both repos.
-		proj.regTask<ViewVerifyTask>("viewVerifyMulti") {
+		proj.registerTestTask<ViewVerifyTask>("viewVerifyMulti") {
 			session.set("multi-sess")
 			viewsRoot.set(views.absolutePath)
 		}.verifyView()
@@ -286,7 +283,7 @@ class GeneralizedViewCloneTest {
 		assertEquals(GitRepo(slotAAssets).requireHeadSha(), verified.slot("slot-a").verifiedCommits["assets-repo"])
 
 		// Merge both slots atomically back into main across both repos.
-		proj.regTask<ViewMergeTask>("viewMergeMulti") {
+		proj.registerTestTask<ViewMergeTask>("viewMergeMulti") {
 			session.set("multi-sess")
 			viewsRoot.set(views.absolutePath)
 		}.mergeView()
@@ -349,7 +346,7 @@ class GeneralizedViewCloneTest {
 		b2Git.run("add", "shared.txt")
 		b2Git.run("commit", "--no-edit")
 
-		proj.regTask<ViewMergeTask>("mergeResume") {
+		proj.registerTestTask<ViewMergeTask>("mergeResume") {
 			session.set("conflict-sess")
 			viewsRoot.set(views.absolutePath)
 		}.mergeView()
@@ -405,7 +402,7 @@ class GeneralizedViewCloneTest {
 		(manifest.slot("s1").path / "leftover.tmp").delete()
 
 		// Clean verify runs the local hook from <gitCommonDir>/gitview.properties for both slots.
-		proj.regTask<ViewVerifyTask>("verifyHooksClean") {
+		proj.registerTestTask<ViewVerifyTask>("verifyHooksClean") {
 			session.set("hook-sess")
 			viewsRoot.set(views.absolutePath)
 		}.verifyView()
@@ -413,7 +410,7 @@ class GeneralizedViewCloneTest {
 
 		// viewMerge --verify skips re-running verify hook because both clean slots are already at verifiedCommit,
 		// and executes the external pre-merge script to fold shards into canonical.txt inside each merge commit.
-		proj.regTask<ViewMergeTask>("mergeHooks") {
+		proj.registerTestTask<ViewMergeTask>("mergeHooks") {
 			session.set("hook-sess")
 			verify.set(true)
 			viewsRoot.set(views.absolutePath)
@@ -473,7 +470,7 @@ class GeneralizedViewCloneTest {
 
 	@Test
 	fun `symlinked bin view-clone on PATH uses GIT_VIEW_ROOT default and resolves parent cleanly`() {
-		if (GitViewHookConfig.isWindows()) return
+		if (isWindowsOs()) return
 		val binOnPath = root.dir("local-bin")
 		val symlink = binOnPath / "view-clone"
 		java.nio.file.Files.createSymbolicLink(symlink.toPath(), (parentRepoDir() / "bin/view-clone").toPath())
@@ -521,12 +518,12 @@ class GeneralizedViewCloneTest {
 		val slot = ignoredManifest.slot("batch-1")
 		GitRepo(slot.path).commitFile("note.md", "v2\n", "update note")
 
-		proj.regTask<ViewVerifyTask>("verifyIgnoredViews") {
+		proj.registerTestTask<ViewVerifyTask>("verifyIgnoredViews") {
 			session.set("ok-in-repo")
 			viewsRoot.set(unignoredViews.absolutePath)
 		}.verifyView()
 
-		proj.regTask<ViewMergeTask>("mergeIgnoredViews") {
+		proj.registerTestTask<ViewMergeTask>("mergeIgnoredViews") {
 			session.set("ok-in-repo")
 			viewsRoot.set(unignoredViews.absolutePath)
 		}.mergeView()
@@ -562,14 +559,14 @@ class GeneralizedViewCloneTest {
 		cloneSession(proj, "cloneSubpathHooks", subDir, "sub-sess", views, batchList = "s1")
 
 		// Subpath .gitview.properties overrides root .gitview.properties and exposes GIT_VIEW_REPO/BRANCH/BASE_BRANCH.
-		proj.regTask<ViewVerifyTask>("verifySubpathHook") {
+		proj.registerTestTask<ViewVerifyTask>("verifySubpathHook") {
 			session.set("sub-sess")
 			viewsRoot.set(views.absolutePath)
 		}.verifyView()
 		assertEquals(listOf("subpath-hook-repo|view/sub-sess/s1|main"), hookLog.readUtf8Lines())
 
 		// --verify-cmd=none bypasses the file-configured hook for that run.
-		proj.regTask<ViewVerifyTask>("verifyBypassNone") {
+		proj.registerTestTask<ViewVerifyTask>("verifyBypassNone") {
 			session.set("sub-sess")
 			verifyCmd.set("none")
 			viewsRoot.set(views.absolutePath)
@@ -583,7 +580,7 @@ class GeneralizedViewCloneTest {
 
 		// Add an unmerged commit and verify viewDestroy --force removes both worktree AND unmerged slot branch.
 		GitRepo(WorktreeSessionManifest.read(views / "sub-sess").slot("s1").path).commitFile("unmerged.txt", "wip\n", "wip")
-		proj.regTask<ViewDestroyTask>("destroyForce") {
+		proj.registerTestTask<ViewDestroyTask>("destroyForce") {
 			session.set("sub-sess")
 			force.set(true)
 			viewsRoot.set(views.absolutePath)
@@ -605,7 +602,7 @@ class GeneralizedViewCloneTest {
 			verifyCmd.set("printf '%s|%s\\n' \"\$GIT_VIEW_REPO\" \"\$GIT_VIEW_SCRATCH_DIR\" >> \"${scratchLog.absolutePath}\"")
 		}
 		assertEquals(listOf("clients__api", "services__api"), colManifest.repos.map { it.name })
-		proj.regTask<ViewVerifyTask>("verifyColliding") {
+		proj.registerTestTask<ViewVerifyTask>("verifyColliding") {
 			session.set("col-sess")
 			viewsRoot.set(multiViews.absolutePath)
 		}.verifyView()
@@ -637,7 +634,7 @@ class GeneralizedViewCloneTest {
 		assertTrue(repoGit.branchExists("view/abandon-sess/batch-3"))
 
 		// Abandoning the rest with --force must skip batch-1's deleted branch and remove batch-2, batch-3, and sessionDir.
-		proj.regTask<ViewDestroyTask>("destroyAbandonForce") {
+		proj.registerTestTask<ViewDestroyTask>("destroyAbandonForce") {
 			session.set("abandon-sess")
 			force.set(true)
 			viewsRoot.set(views.absolutePath)

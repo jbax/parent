@@ -62,9 +62,16 @@ class TestTimeoutAndSuitesTest {
 
 	@Test
 	fun `timeout, suite naming, parallelism, and custom pattern discovery helpers work across conventions`() {
-		assertEquals(TestTimeoutSetting.Unlimited, parseTestTimeoutSetting("none", "reactor.test.timeout.heavy"))
-		assertEquals(TestTimeoutSetting.Unlimited, parseTestTimeoutSetting(" NONE ", "reactor.test.timeout.heavy"))
-		assertEquals(TestTimeoutSetting.Fixed(Duration.ofMinutes(30)), parseTestTimeoutSetting("30m", "reactor.test.timeout.heavy"))
+		val timeoutCfg = ReactorConfig(
+			values = mapOf(
+				"${ReactorConfig.KEY_TEST_TIMEOUT}.heavy" to "none",
+				"${ReactorConfig.KEY_TEST_TIMEOUT}.padded" to " NONE ",
+				"${ReactorConfig.KEY_TEST_TIMEOUT}.long" to "30m"
+			)
+		)
+		assertNull(timeoutCfg.resolveTestTimeout("heavy", "test"))
+		assertNull(timeoutCfg.resolveTestTimeout("padded", "test"))
+		assertEquals(Duration.ofMinutes(30), timeoutCfg.resolveTestTimeout("long", "test"))
 
 		assertEquals("testSuiteTiming", testSuiteTaskName("testng-timing.xml"))
 		assertEquals("testSuiteDefaultsGate", testSuiteTaskName("testng-defaults-gate.xml"))
@@ -100,6 +107,10 @@ class TestTimeoutAndSuitesTest {
 				"${ReactorConfig.KEY_TEST_TIMEOUT}.heavy" to "none",
 				"${ReactorConfig.KEY_TEST_TIMEOUT}.heavy.testSuiteTiming" to "45m",
 				"${ReactorConfig.KEY_TEST_TIMEOUT}.slow" to "20m",
+				ReactorConfig.KEY_TEST_JVM_ARGS to "-Dscope=global",
+				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy" to "-Xmx64m -Dscope=module",
+				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy.testSuiteTiming" to "-XX:+UseSerialGC -Xmx16m -Dscope=task",
+				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy.allTests" to "none",
 				ReactorConfig.KEY_TEST_EXCLUDE_GROUPS to "slow, flaky",
 				"${ReactorConfig.KEY_TEST_EXCLUDE_GROUPS}.heavy" to "decompile, slow",
 				ReactorConfig.KEY_TEST_SUITE_PATTERN to "testng-*.xml",
@@ -115,6 +126,10 @@ class TestTimeoutAndSuitesTest {
 		assertNull(base.resolveTestTimeout("heavy", "allTests"))
 		assertEquals(Duration.ofMinutes(45), base.resolveTestTimeout("heavy", "testSuiteTiming"))
 		assertEquals(Duration.ofMinutes(20), base.resolveTestTimeout("slow", "test"))
+		assertEquals(listOf("-Dscope=global"), base.resolveTestJvmArgs("normal", "test"))
+		assertEquals(listOf("-Xmx64m", "-Dscope=module"), base.resolveTestJvmArgs("heavy", "test"))
+		assertEquals(listOf("-XX:+UseSerialGC", "-Xmx16m", "-Dscope=task"), base.resolveTestJvmArgs("heavy", "testSuiteTiming"))
+		assertTrue(base.resolveTestJvmArgs("heavy", "allTests").isEmpty())
 		assertEquals(listOf("slow", "flaky", "decompile"), base.excludedTestGroups("heavy"))
 		assertEquals(listOf("slow", "flaky"), base.excludedTestGroups("normal"))
 		assertEquals(listOf("testng-*.xml"), base.testSuitePatterns("heavy"))
@@ -126,36 +141,50 @@ class TestTimeoutAndSuitesTest {
 		val profiled = ReactorConfig(
 			values = mapOf(
 				ReactorConfig.KEY_TEST_TIMEOUT to "15s",
-				"${ReactorConfig.KEY_TEST_TIMEOUT}.heavy" to "none"
+				"${ReactorConfig.KEY_TEST_TIMEOUT}.heavy" to "none",
+				ReactorConfig.KEY_TEST_JVM_ARGS to "-Dprofile=on",
+				"${ReactorConfig.KEY_TEST_JVM_ARGS}.heavy" to "-Xmx64m"
 			),
-			profileOverrideKeys = setOf(ReactorConfig.KEY_TEST_TIMEOUT)
+			profileOverrideKeys = setOf(ReactorConfig.KEY_TEST_TIMEOUT, ReactorConfig.KEY_TEST_JVM_ARGS)
 		)
 		assertEquals(Duration.ofSeconds(15), profiled.resolveTestTimeout("heavy", "test"))
+		assertEquals(listOf("-Dprofile=on"), profiled.resolveTestJvmArgs("heavy", "test"))
 	}
 
-	private fun createTestNgReactor(name: String): File {
-		val root = tempDir.dir(name)
-		root.writeMinimalVersionCatalog(framework = "testng")
-		root.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=timeout-suite-lab
+	private fun createReactor(dirName: String, reactorName: String, framework: String, extraProps: String): File {
+		val root = tempDir.dir(dirName)
+		root.writeMinimalVersionCatalog(framework = framework)
+		val baseProps = """
+			reactor.name=$reactorName
 			reactor.group=org.example
 			reactor.base.package=org.example
 			reactor.modules.dir=modules
-			reactor.test.framework=testng
+			reactor.test.framework=$framework
+			reactor.test.require-executed=true
+			reactor.test.strict=true
+			reactor.test.reports=false
+		""".trimIndent()
+		root.writeFile("gradle/reactor.properties", "$baseProps\n${extraProps.trimIndent()}\n")
+		root.writeReactorViewSettings(reactorName)
+		root.writeReactorBuildScript()
+		return root
+	}
+
+	private fun createTestNgReactor(name: String): File {
+		val root = createReactor(
+			dirName = name,
+			reactorName = "timeout-suite-lab",
+			framework = "testng",
+			extraProps = """
 			reactor.test.suite-pattern=testng-*.xml
 			reactor.test.suite-pattern.custom=suites/*.xml
 			reactor.test.suites.custom.smoke=src/test/resources/custom-smoke.xml
 			reactor.test.exclude-groups=slow
 			reactor.test.require-suite=true
-			reactor.test.require-executed=true
-			reactor.test.strict=true
 			reactor.test.timeout=5m
 			reactor.test.timeout.heavy=none
 			reactor.test.timeout.heavy.testSuiteTiming=45m
 			reactor.test.timeout.custom=12m
-			reactor.test.reports=false
 			reactor.profiles.file=gradle/profiles.properties
 			"""
 		)
@@ -173,8 +202,6 @@ class TestTimeoutAndSuitesTest {
 			quickcheck.reactor.test.timeout=15s
 			"""
 		)
-		root.writeReactorViewSettings("timeout-suite-lab")
-		root.writeReactorBuildScript()
 
 		val heavy = root.dir("modules/heavy")
 		heavy.writeTimeoutProbeBuild(includeTestNgParallelism = true)
@@ -275,29 +302,19 @@ class TestTimeoutAndSuitesTest {
 
 	@Test
 	fun `JUnit 5 reactor configures exclude-groups, named tag suites, timeouts, allTests, and -PtestGroups purely via properties`() {
-		val root = tempDir.dir("junit-tags")
 		val taggedClass = "org.example.demo.TaggedTest"
-		root.writeMinimalVersionCatalog()
-		root.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=junit-tags-lab
-			reactor.group=org.example
-			reactor.base.package=org.example
-			reactor.modules.dir=modules
-			reactor.test.framework=junit
+		val root = createReactor(
+			dirName = "junit-tags",
+			reactorName = "junit-tags-lab",
+			framework = "junit",
+			extraProps = """
 			reactor.test.exclude-groups=slow
 			reactor.test.exclude-groups.demo=integration
 			reactor.test.suites.slow=slow
 			reactor.test.timeout=5m
 			reactor.test.timeout.demo=none
-			reactor.test.require-executed=true
-			reactor.test.strict=true
-			reactor.test.reports=false
 			"""
 		)
-		root.writeReactorViewSettings("junit-tags-lab")
-		root.writeReactorBuildScript()
 
 		val demo = root.dir("modules/demo")
 		demo.writeTimeoutProbeBuild()
@@ -339,5 +356,90 @@ class TestTimeoutAndSuitesTest {
 
 		runGradle(root, ":demo:allTests", "--tests", "TaggedTest.integrationTest", "--rerun").build().assertSucceeded(":demo:allTests")
 		root.assertTestResult("demo", "allTests", taggedClass, included = listOf("integrationTest"), excluded = listOf("fastTest"))
+	}
+
+	@Test
+	fun `cascading reactor test jvm-args apply global, module, task, and none overrides with zero module Gradle code`() {
+		val root = createReactor(
+			dirName = "jvm-args-cascade",
+			reactorName = "jvm-args-lab",
+			framework = "testng",
+			extraProps = """
+			reactor.test.suite-pattern=*.xml
+			reactor.test.require-suite=true
+			reactor.test.jvm-args=-Dscope.flag=global
+			reactor.test.jvm-args.stress=-Xmx64m -Dscope.flag=module
+			reactor.test.jvm-args.stress.testSuiteStress=-XX:+UseSerialGC -Xms16m -Xmx16m -Dscope.flag=task
+			reactor.test.jvm-args.stress.allTests=none
+			reactor.module.forbid-custom-tasks=true
+			"""
+		)
+
+		val plain = root.dir("modules/plain")
+		plain.writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n")
+		plain.writeTestNgSuite("src/test/resources/testng.xml", "plain", "org.example.plain")
+		plain.writeLines(
+			"src/test/java/org/example/plain/PlainJvmArgsTest.java",
+			"""
+			package org.example.plain;
+			import org.testng.annotations.*;
+			import static org.testng.Assert.*;
+			public class PlainJvmArgsTest {
+				@Test public void usesGlobalJvmArgs() {
+					assertEquals(System.getProperty("scope.flag"), "global");
+				}
+			}
+			"""
+		)
+
+		val stress = root.dir("modules/stress")
+		stress.writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n")
+		stress.writeTestNgSuite("src/test/resources/testng.xml", "stress-default", "org.example.stress", excludeGroups = listOf("stress"))
+		stress.writeTestNgSuite("src/test/resources/testng-stress.xml", "stress-only", "org.example.stress", includeGroups = listOf("stress"))
+		stress.writeLines(
+			"src/test/java/org/example/stress/StressJvmArgsTest.java",
+			"""
+			package org.example.stress;
+			import org.testng.annotations.*;
+			import java.lang.management.*;
+			import java.util.*;
+			import static org.testng.Assert.*;
+			public class StressJvmArgsTest {
+				@Test public void defaultTestUsesModuleOrClearedArgs() {
+					String flag = System.getProperty("scope.flag");
+					if (flag != null) {
+						assertEquals(flag, "module");
+						assertTrue(Runtime.getRuntime().maxMemory() <= 80L * 1024 * 1024, "maxMemory=" + Runtime.getRuntime().maxMemory());
+					}
+				}
+				@Test(groups = "stress") public void stressSuiteUsesTaskOverrideJvmArgs() {
+					assertEquals(System.getProperty("scope.flag"), "task");
+					List<String> args = ManagementFactory.getRuntimeMXBean().getInputArguments();
+					assertTrue(args.contains("-XX:+UseSerialGC"), "args=" + args);
+					assertTrue(Runtime.getRuntime().maxMemory() <= 24L * 1024 * 1024, "maxMemory=" + Runtime.getRuntime().maxMemory());
+				}
+			}
+			"""
+		)
+
+		runGradle(root, ":plain:test", ":stress:test", ":stress:testSuiteStress").build()
+			.assertSucceeded(":plain:test", ":stress:test", ":stress:testSuiteStress")
+
+		// Verify `none` clears inherited module/global jvm-args on :stress:allTests.
+		val clearProbe = stress.writeLines(
+			"src/test/java/org/example/stress/ClearArgsTest.java",
+			"""
+			package org.example.stress;
+			import org.testng.annotations.*;
+			import static org.testng.Assert.*;
+			public class ClearArgsTest {
+				@Test(groups = "cleared") public void allTestsClearsInheritedJvmArgs() {
+					assertNull(System.getProperty("scope.flag"));
+				}
+			}
+			"""
+		)
+		assertTrue(clearProbe.isFile)
+		runGradle(root, ":stress:allTests", "--tests", "ClearArgsTest").build().assertSucceeded(":stress:allTests")
 	}
 }

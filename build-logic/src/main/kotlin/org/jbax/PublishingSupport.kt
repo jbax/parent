@@ -609,6 +609,7 @@ private fun Project.autoPopulateBomConstraints() {
 class BomConventionsPlugin : Plugin<Project> {
 	override fun apply(project: Project) = with(project) {
 		markDefaultOss()
+		enforceModuleCustomTaskGuard()
 		listOf("java-platform", "maven-publish", "signing", "org.jbax.versioning-conventions").forEach(pluginManager::apply)
 		configureReactorPublishing(componentName = "javaPlatform")
 		gradle.projectsEvaluated { autoPopulateBomConstraints() }

@@ -31,6 +31,7 @@ Place machine-local overrides in gitignored `gradle/reactor.local.properties` or
 | Property | Default | What it controls |
 |---|---|---|
 | `reactor.test.timeout` | `5m` | Per-module `test` duration limit (`ms`, `s`, `m`, `h`; `none` or blank removes the limit). Override via `reactor.test.timeout.<module>` or `reactor.test.timeout.<module>.<task>`. |
+| `reactor.test.jvm-args` | blank | Cascading `Test` JVM flags (`active profile > reactor.test.jvm-args.<module>.<task> > reactor.test.jvm-args.<module> > reactor.test.jvm-args`; `none` or blank clears inherited flags). Maps `-Xms<size>` / `-Xmx<size>` to `minHeapSize` / `maxHeapSize` (overriding `reactor.test.max-heap`). |
 | `reactor.test.suite-pattern` | `*.xml` | Comma-separated globs relative to `reactor.test.suite`'s folder registering `testSuite<Name>` tasks for matching TestNG `<suite>` xml files (per-module: `reactor.test.suite-pattern.<module>`; blank disables discovery). |
 | `reactor.test.suites.<name>` | unset | Declares a `testSuite<Name>` task from TestNG groups, JUnit 5 tags, or a TestNG xml path (per-module: `reactor.test.suites.<module>.<name>`). |
 | `reactor.test.exclude-groups` | blank | Comma-separated TestNG groups or JUnit 5 `@Tag` values excluded from `:test`, merged with `<exclude>` rules in `testng.xml` (per-module: `reactor.test.exclude-groups.<module>`). |
@@ -99,7 +100,7 @@ For non-test choices declared in `<name>.choose`, pass `--choose=<entry>`.
 | `<name>.reject` | `javadoc, spotbugs*, --rerun-tasks, --no-daemon, --rerun` | Comma-separated task globs (`*` / `?`) or CLI flags that fail the build when present. |
 | `<name>.require` | `--offline, --no-build-cache, compileJava` | Comma-separated CLI flags or task globs that fail the build when absent. |
 | `<name>.timeout` | `15s` or `30m` | Whole-command wall-clock budget (`ms`, `s`, `m`, `h`). Clamps every `Test` task's `timeout` to the remaining budget and fails with `PROFILE_TIMEOUT_EXCEEDED` and `TOP_TASKS` durations. |
-| `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` tampering (profile keys, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout*`, `<name>.reactor.*`), bare `./gradlew`, and direct `:test` bypasses (failing with `PROFILE_LOCKED`). |
+| `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` tampering (profile keys, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout*`, `reactor.module.forbid-custom-tasks`, `reactor.module.allow-custom-tasks.*`, `<name>.reactor.*`), bare `./gradlew`, and direct `:test` bypasses (failing with `PROFILE_LOCKED`). |
 | `<name>.reactor.<key>` | `quickcheck.reactor.test.reports=false` | Profile default for any `reactor.*` key (CLI `-P`/`-D` wins unless locked). |
 
 ### Enforcing a profile in guard mode

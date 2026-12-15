@@ -8,60 +8,18 @@ Declarative multi-module Java build reactor and git worktree view manager built 
 
 @@EMBED(docs/assets/overview-part1.gif, Repositories beside parent become one reactor then focused views parallel clones and one atomic merge)
 
-## Before and after
+## Case study: Resilience4j
 
-Traditional multi-module gradle builds scatter manual `include(...)` lists, imperative `allprojects`/`subprojects` loops, `afterEvaluate` hooks, and 80-line manual BOMs:
+The [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j/tree/case-study-resilience4j) fork ([compare diff](https://github.com/jbax/case-study-resilience4j/compare/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d...92f494378fd6b322c1755bcd2a30f6fc3a02e8ad)) migrates all `29` modules of [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) (`27` published jars, `1` BOM, `1` internal helper) onto `parent` with full maven, OSGi, and JMH parity. Read the full scorecard, snippets, and reproduction commands in @@SECTION_LINK(case-study-resilience4j.md, Case study: migrating resilience4j onto parent).
 
-```groovy
-// Before: settings.gradle (34 LOC) + build.gradle (146 LOC) + publishing.gradle (108 LOC)
-include("acme-core", "acme-annotations", "acme-spring6", "acme-bom") // ...25 more
-allprojects { apply plugin: "jacoco"; group = "io.acme" }
-configure(subprojects.findAll { !it.name.endsWith("-bom") }) {
-    apply plugin: "java-library"; apply plugin: "maven-publish"; apply from: "publishing.gradle"
-    afterEvaluate { jar { manifest.attributes("Automatic-Module-Name": moduleName) } }
-}
-
-// Before: acme-bom/build.gradle (80 LOC)
-dependencies { constraints { api project(":acme-core"); /* ...23 more */ } }
-```
-
-With `parent`, root settings live in @@LINK(gradle/reactor.properties), the BOM is one line, and each module declares only its dependencies:
-
-```properties
-# After: parent/gradle/reactor.properties
-reactor.name=acme
-reactor.group=io.acme
-reactor.base.package=io.acme
-reactor.modules.dir=../acme
-reactor.target.jdk=21
-reactor.test.framework=junit
-reactor.java.automatic-module-name=auto
-reactor.osgi.enabled=true
-reactor.bom.auto-include=true
-```
-
-```kotlin
-// After: acme-bom/build.gradle.kts (1 LOC)
-plugins { id("org.jbax.bom-conventions") }
-```
-
-```kotlin
-// After: acme-spring6/build.gradle.kts (15 LOC, was 38 LOC)
-plugins { id("org.jbax.publishing-conventions") }
-
-dependencies {
-	apiModules("annotations", "consumer", "framework-common")
-	optionalModules("metrics", "reactor", "rxjava2", "rxjava3")
-	optionalImplementation(libs.aspectj.rt, libs.reactor.core, libs.spring6.context)
-	testFixturesModules("micrometer")
-	testImplementation(libs.spring.boot3.test)
-}
-```
-
-> Verified on [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) at [87b88b1b](https://github.com/resilience4j/resilience4j/commit/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d) (29 modules: 27 published jars, 1 BOM, 1 internal helper). See [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j/tree/case-study-resilience4j) ([92f49437](https://github.com/jbax/case-study-resilience4j/commit/92f494378fd6b322c1755bcd2a30f6fc3a02e8ad), [compare diff](https://github.com/jbax/case-study-resilience4j/compare/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d...92f494378fd6b322c1755bcd2a30f6fc3a02e8ad)) and @@SECTION_LINK(case-study-resilience4j.md, Case study: migrating resilience4j onto parent):
-> - Build scripts shrank `855 -> 323 LOC (-62.2%)`, imperative blocks `37 -> 0`, and `resilience4j-bom` `80 -> 1 LOC`
-> - Full test suite dropped `4m 46s -> 48s` (`2,611/2,611` tests passing, `+74` micronaut tests fixed); `5/5` JMH modules (`29` benchmarks) compiled via built-in JMH support
-> - Partial view (`circuitbreaker` + `retry`) configured `4/29` modules in `387 ms` and ran all `386` tests in `9.95s`
+| Metric | Upstream | With `parent` | Result |
+|---|---:|---:|---|
+| Total build scripts (`29` modules) | `855` LOC | `323` LOC | `-62.2%` |
+| Root scripts / imperative blocks | `288` LOC / `37` | `0` LOC / `0` | `-100%` |
+| `resilience4j-bom` | `80` LOC | `1` LOC | Auto-populated BOM |
+| Full test suite | `4m 46s` | `48s` | `3.9x-5.9x` faster (`2,611/2,611` pass, `+74` Micronaut tests fixed) |
+| JMH benchmarks (`src/jmh`) | Third-party plugin | Built-in | `5/5` modules (`29` benchmarks) |
+| Partial view (`circuitbreaker` + `retry`) | `29` modules (`18s`) | `4/29` modules | Configured in `387 ms`, all `386` tests in `9.95s` |
 
 ## Three adoption paths
 
@@ -102,20 +60,6 @@ view-clone verify
 view-clone merge --verify
 view-clone destroy --session wave-1 --force
 ```
-
-## Guides and reference docs
-
-| Guide | What it covers |
-|---|---|
-| @@SECTION_LINK(migration.md, Migrating existing gradle, maven, and monorepo projects) | Scaffolding with `initializeModule`, wave-by-wave gradle and maven migration, monorepos, and nested composite builds |
-| @@SECTION_LINK(case-study-resilience4j.md, Case study: migrating resilience4j onto parent) | Before/after scorecard, module snippets, and reproduction commands on 29 Resilience4j modules |
-| @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones) | `-Preactor.view` filtering, shared IDE views, multi-repo and monorepo `viewClone`, atomic `viewMerge`, structural refactors, and `bin/view-clone` |
-| @@SECTION_LINK(configuration-and-audits.md, Configuration, module DSL, and workspace audits) | Layered `reactor.properties` keys, `ReactorDsl` helpers, `checkReactorHealth`, `auditBuildSystem`, heap tuning, and gradle upgrades |
-| @@SECTION_LINK(fast-builds-and-profiles.md, Fast builds, named profiles, and binary dependencies) | Opt-in JaCoCo/SpotBugs/CPD, `-P`/`-D` overrides, named profiles (`quickcheck`, `deployall`), and binary jar substitution (`reactor.deps.binary`) |
-| @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing) | Open-source vs. private versioning, `prepareRelease`, `viewFromTag`, `-PtargetJdk` backports, PGP signing, and private test repos |
-| @@SECTION_LINK(shading-and-jpms.md, Shading and non-modular dependencies) | Relocating non-JPMS jars (`shadeEmbed`), SPI bundles (`shadeBundle`), and runnable/agent jars (`postShadeJar`) |
-| @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits) | Dependency reports, SpotBugs, PMD CPD, JaCoCo coverage, `analyzeCoupling` / `couplingUi`, and `build-logic` self-tests |
-| @@SECTION_LINK(writing-documentation.md, Writing live documentation with render-docs) | Verified `@@LINK`, `@@SECTION_LINK`, `@@INCLUDE_*`, `@@PROPERTY`, and `@@EMBED` templates with drift checks |
 
 <details>
 <summary>More demos: fast profiles, binary substitution, and JDK backport releases</summary>
