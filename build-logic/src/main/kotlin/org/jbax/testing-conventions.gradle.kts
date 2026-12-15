@@ -21,7 +21,6 @@ val requestedTestGroups = parseCsvList(prop("testGroups") ?: reactorConfig.value
 val excludedTestGroups = reactorConfig.excludedTestGroups(moduleName)
 val testReportsEnabled = reactorConfig.boolean(ReactorConfig.KEY_TEST_REPORTS, true)
 val forwardedTestProperties = reactorConfig.csvList(ReactorConfig.KEY_TEST_FORWARD_PROPERTIES)
-val configuredTestMaxHeap = reactorConfig[ReactorConfig.KEY_TEST_MAX_HEAP]
 val jacocoExplicitlyRequested = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("jacoco", ignoreCase = true) }
 
 val privateTestDir = project.privateTestDirectory()
@@ -40,9 +39,10 @@ tasks.withType<Test>().configureEach {
 	if (configuredTestFramework == TestFramework.JUNIT) useJUnitPlatform()
 	reports.html.required.set(testReportsEnabled)
 	reports.junitXml.required.set(true)
-	reactorConfig.resolveTestTimeout(moduleName, name)?.let { timeout.set(it) }
-	reactorConfig.resolveTestMaxParallelForks(moduleName, name)?.let { maxParallelForks = it }
-	val taskJvmArgs = reactorConfig.resolveTestJvmArgs(moduleName, name)
+	val taskConfig = reactorConfig.forTask(name)
+	taskConfig.optionalDuration(ReactorConfig.KEY_TEST_TIMEOUT)?.let { timeout.set(it) }
+	taskConfig.optionalBoundedInt(ReactorConfig.KEY_TEST_MAX_PARALLEL_FORKS, min = 1)?.let { maxParallelForks = it }
+	val taskJvmArgs = taskConfig.whitespaceArgs(ReactorConfig.KEY_TEST_JVM_ARGS)
 	val extraJvmArgs = mutableListOf<String>()
 	var explicitMaxHeap: String? = null
 	taskJvmArgs.forEach { arg ->
@@ -52,7 +52,7 @@ tasks.withType<Test>().configureEach {
 			else -> extraJvmArgs += arg
 		}
 	}
-	(explicitMaxHeap ?: configuredTestMaxHeap)?.let { maxHeapSize = it }
+	(explicitMaxHeap ?: taskConfig[ReactorConfig.KEY_TEST_MAX_HEAP])?.let { maxHeapSize = it }
 	if (extraJvmArgs.isNotEmpty()) jvmArgs(extraJvmArgs)
 	forwardedTestProperties.forEach { forwardConfiguredProperty(it) }
 }

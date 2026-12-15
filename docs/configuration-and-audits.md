@@ -21,7 +21,7 @@ reactor.common.properties
 | File | Required? | Purpose |
 |---|---|---|
 | [gradle/reactor.properties](../gradle/reactor.properties) | Yes | Identity (`reactor.name`, `reactor.group`, `reactor.base.package`), `reactor.target.jdk`, `reactor.test.framework`, vendor/developer/SCM metadata, OSGi, shared dependencies, and publishing rules; starter profiles live in `templates/reactor.properties.*` |
-| [gradle/libs.versions.toml](../gradle/libs.versions.toml) | Optional if `<modulesDir>/gradle/libs.versions.toml` exists | Shared dependency, bundle, plugin, and JDK (`java`) version catalog; when omitted in `parent/`, [ReactorViewSettingsPlugin](../build-logic/src/main/kotlin/org/jbax/Helpers.kt) reads `<modulesDir>/gradle/libs.versions.toml` (or `reactor.catalog.file`) |
+| [gradle/libs.versions.toml](../gradle/libs.versions.toml) | Optional if `<modulesDir>/gradle/libs.versions.toml` exists | Shared dependency, bundle, plugin, and JDK (`java`) version catalog; falls back to `<modulesDir>/gradle/libs.versions.toml` (or `reactor.catalog.file`) via [ReactorViewSettingsPlugin](../build-logic/src/main/kotlin/org/jbax/Helpers.kt) |
 | `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides (`reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, `reactor.profile`); `reactor.local.properties` and `profiles.local.properties` in each `reactor.extensions.dir` folder layer on top (conflicting values across folders fail fast) |
 | [gradle/profiles.properties](../gradle/profiles.properties) | Optional | Named build profiles (`quickcheck`, `deployall`) with task guardrails and wall-clock timeouts |
 | [gradle/release.versions.toml](../gradle/release.versions.toml) | Optional | Default `revision` and `internal-release` version settings |
@@ -49,10 +49,10 @@ Each module applies one of three plugins:
 Automatic conventions wired by [java-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/java-conventions.gradle.kts):
 
 - `src/testFixtures`: applies `java-test-fixtures`, wires `reactor.test.framework` and `reactor.dependencies.*` onto `testFixturesImplementation`, and omits `testFixturesApiElements`/`testFixturesRuntimeElements` from published maven poms unless `reactor.publish.test-fixtures=true`
-- `src/jmh`: registers a `jmh` source set extending `main`, wires `jmh-core` and `jmh-generator-annprocess` (catalog `jmh` version or `1.37` fallback), and registers a lazy `jmh` `JavaExec` task accepting `-PjmhIncludes=<regex>` and `-PjmhArgs=<args>`
-- `src/main/groovy` or `src/test/groovy`: applies gradle's bundled `groovy` plugin and propagates `reactor.target.jdk` to `GroovyCompile`
-- Kotlin JVM: when a module applies `org.jetbrains.kotlin.jvm`, `java-conventions` propagates `reactor.target.jdk` to the Kotlin JVM toolchain
-- Annotation processors: lazily orders `compileJava` after `processResources` whenever `annotationProcessor` has dependencies
+- `src/jmh`: registers a `jmh` source set extending `main`, wires `jmh-core` and `jmh-generator-annprocess` (catalog `jmh` version or `1.37` fallback), and adds a lazy `jmh` `JavaExec` task accepting `-PjmhIncludes=<regex>` and `-PjmhArgs=<args>`
+- `src/main/groovy` or `src/test/groovy`: applies gradle's `groovy` plugin and sets `reactor.target.jdk` on `GroovyCompile`
+- Kotlin JVM: propagates `reactor.target.jdk` to the Kotlin JVM toolchain when a module applies `org.jetbrains.kotlin.jvm`
+- Annotation processors: orders `compileJava` after `processResources` whenever `annotationProcessor` has dependencies
 - Reproducible archives: sets `isPreserveFileTimestamps = false` and `isReproducibleFileOrder = true` on all `AbstractArchiveTask` tasks
 
 ### Open-source vs. private modules
@@ -61,7 +61,7 @@ Open-source modules (`org.jbax.publishing-conventions` or `ext["isOss"] = true`)
 
 ## Part 3: Declarative open-source and build properties
 
-Every property lives in [gradle/reactor.properties](../gradle/reactor.properties) and accepts CLI overrides via `-P<key>=<value>`:
+Every property lives in [gradle/reactor.properties](../gradle/reactor.properties), accepts `-P<key>=<value>` overrides, and supports `.<module>` and `.<module>.<task>` scoping (see [Module and task scoping](#module-and-task-scoping)):
 
 | Property | Default | What it controls |
 |---|---|---|
@@ -84,22 +84,36 @@ Every property lives in [gradle/reactor.properties](../gradle/reactor.properties
 | `reactor.jmh.enabled` | `true` | Enables auto-detected `src/jmh` source sets and `jmh` `JavaExec` tasks |
 | `reactor.jmh.extend-test-classpath` | `false` | Extends `jmh` compile and runtime classpaths with `test` outputs and dependencies |
 | `reactor.test.framework` | `testng` (`testng`, `junit`, `none`) | Wires TestNG or JUnit Platform across `test` and `testFixtures` |
-| `reactor.test.max-heap` | blank | Default `maxHeapSize` (for example `2g`) on `Test` tasks unless overridden by `-Xmx` in `reactor.test.jvm-args` |
-| `reactor.test.jvm-args` | blank | Scoped `Test` JVM flags (`reactor.test.jvm-args.<module>[.<task>]`); see below |
-| `reactor.test.max-parallel-forks` | blank (gradle default `1`) | Scoped `Test` worker JVM count (`reactor.test.max-parallel-forks.<module>[.<task>]`); see below |
-| `reactor.module.forbid-custom-tasks` | `false` | Fails module builds that register custom gradle tasks in `build.gradle.kts`, including delegated `registering`/`creating`, `tasks { ... }`, and local `apply(from = ...)` scripts (CLI overrides fail with `PROFILE_LOCKED` under a locked profile) |
-| `reactor.module.allow-custom-tasks.<module>` | blank | Per-module allowlist for `reactor.module.forbid-custom-tasks`: comma-separated task names or `true` (CLI overrides fail with `PROFILE_LOCKED` under a locked profile) |
+| `reactor.test.max-heap` | blank | Default `maxHeapSize` (for example `2g`) on `Test` tasks unless `-Xmx` is set in `reactor.test.jvm-args` |
+| `reactor.test.jvm-args` | blank | `Test` JVM flags (`-Xms`/`-Xmx` override `reactor.test.max-heap`) |
+| `reactor.test.max-parallel-forks` | blank (`1`) | `Test` worker JVM count (positive integer) |
+| `reactor.module.forbid-custom-tasks` | `false` | Fails module builds that register custom gradle tasks in `build.gradle.kts` (including `registering`/`creating`, `tasks { ... }`, and local `apply(from = ...)`) |
+| `reactor.module.allow-custom-tasks.<module>` | blank | Per-module allowlist for `reactor.module.forbid-custom-tasks` (comma-separated task names or `true`); locked profiles reject CLI overrides to either custom-task key with `PROFILE_LOCKED` |
 
-### Scoped test JVM flags and parallel forks
+### Module and task scoping
 
-`reactor.test.jvm-args` and `reactor.test.max-parallel-forks` resolve by precedence: active profile override, then `<key>.<module>.<task>`, then `<key>.<module>`, then global `<key>` (a more specific entry replaces inherited values).
+Any `reactor.<key>` can be scoped to a module (`reactor.<key>.<module>`) or, on `Test` tasks (`reactor.test.timeout`, `reactor.test.max-heap`, `reactor.test.jvm-args`, `reactor.test.max-parallel-forks`), to a specific task (`reactor.<key>.<module>.<task>`). Resolution is specificity-first, with `CLI > profile > file` inside each scope (locked profiles reject CLI overrides):
 
-- `reactor.test.jvm-args`: `none` or blank clears inherited flags; `-Xms<size>` and `-Xmx<size>` set `minHeapSize` and `maxHeapSize` (overriding `reactor.test.max-heap`), and remaining tokens pass through as JVM flags
+```text
+module + task:  reactor.<key>.<module>.<task>   (CLI > profile > file)
+module:         reactor.<key>.<module>          (CLI > profile > file)
+global:         reactor.<key>                   (CLI > profile > file)
+```
+
+In named profiles, module-scoped properties accept `<profile>.<module>.reactor.<key>[.<task>]` (checked first) or `<profile>.reactor.<key>.<module>[.<task>]`, and global defaults use `<profile>.reactor.<key>`.
+
+- List keys (`reactor.test.exclude-groups`, `reactor.test.jvm-args`, `reactor.java.compiler.args`, `reactor.test.suite-pattern`, `reactor.dependencies.*`, and other list properties): bare `=` replaces the inherited list, leading `+` appends (deduplicated), and `none` or blank clears it
+- Clearable optional scalars (`reactor.test.timeout`, `reactor.test.max-parallel-forks`, and similar optional keys): `none` or blank clears the inherited value
+- `reactor.test.jvm-args`: `-Xms<size>` and `-Xmx<size>` set `minHeapSize` and `maxHeapSize` (overriding `reactor.test.max-heap`); remaining tokens pass through as JVM flags
 - `reactor.test.max-parallel-forks`: `none` or blank leaves gradle's default `1`; non-positive or non-integer values fail configuration
 
 ```properties
+reactor.test.exclude-groups=slow
+reactor.test.exclude-groups.app=+flaky
+reactor.test.exclude-groups.core=none
+
 reactor.test.jvm-args=--add-opens=java.base/java.lang=ALL-UNNAMED
-reactor.test.jvm-args.app=-Xmx64m
+reactor.test.jvm-args.app=+-Xmx64m
 reactor.test.suites.app.stress=stress
 reactor.test.jvm-args.app.testSuiteStress=-XX:+UseSerialGC -Xmx16m
 reactor.test.jvm-args.core=none
@@ -130,7 +144,7 @@ See [Running all tests (allTests), opt-in suites (testSuite*), and group runs (-
 | `optionalApi(libs.a, ...)` | `dependencies {}` | Adds external dependencies to `compileOnlyApi` and `testImplementation` |
 | `jmhImplementation(libs.a, ...)` | `dependencies {}` | Adds dependencies to `jmhImplementation` (no-op when JMH is disabled) |
 | `bomPlatform(libs.micronaut.platform)` | `dependencies {}` | Applies `platform(...)` across `implementation`, `compileOnly`, `testImplementation`, `annotationProcessor`, `testAnnotationProcessor`, and `testFixturesImplementation` |
-| `testArtifacts(":base")` | `dependencies {}` | Resolves the `testArtifacts` configuration of another reactor module |
+| `testArtifacts(":core")` | `dependencies {}` | Resolves the `testArtifacts` configuration of another reactor module |
 | `testMaxHeap("2g")` | top-level | Configures `maxHeapSize` on all `Test` tasks in the module |
 | `automaticModuleName("com.acme.core")` | top-level | Overrides `Automatic-Module-Name` on a non-JPMS module |
 | `bomExcludes("skip", ...)` | top-level | Excludes exact or short-name sibling modules from auto-populated BOM constraints |
