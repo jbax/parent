@@ -33,7 +33,8 @@ internal data class ReactorProfile(
 	val require: List<String> = emptyList(),
 	val timeout: Duration?,
 	val propertyOverrides: Map<String, String>,
-	val locked: Boolean = false
+	val locked: Boolean = false,
+	val moduleRejects: Map<String, List<String>> = emptyMap()
 ) {
 	fun expandedRunTasks(): List<String> = expandProfileTasks(run)
 	fun hasTestChoice(): Boolean = choose.any { it is ProfileChoice.FilteredTests || it is ProfileChoice.AllTests }
@@ -42,6 +43,8 @@ internal data class ReactorProfile(
 	private fun List<String>.splitFlags(flags: Boolean): List<String> = filter { it.startsWith("--") == flags }
 	fun rejectedFlags(): List<String> = reject.splitFlags(true)
 	fun rejectedTaskPatterns(): List<String> = reject.splitFlags(false)
+	fun rejectedFlagsFor(moduleName: String): List<String> = moduleRejects[moduleName].orEmpty().splitFlags(true)
+	fun rejectedTaskPatternsFor(moduleName: String): List<String> = moduleRejects[moduleName].orEmpty().splitFlags(false)
 	fun requiredFlags(): List<String> = require.splitFlags(true)
 	fun requiredTaskPatterns(): List<String> = require.splitFlags(false)
 }
@@ -218,7 +221,10 @@ internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String
 		val profileName = fullKey.substring(0, dot)
 		val field = fullKey.substring(dot + 1)
 		if (!PROFILE_NAME_REGEX.matches(profileName)) fail("Invalid profile name '$profileName' in '$fullKey'; expected [A-Za-z][A-Za-z0-9_-]*.")
-		if (field !in PROFILE_STANDARD_KEYS && !field.startsWith("reactor.")) fail("Unknown profile property '$fullKey' in $primaryPath. Expected <profile>.{run|choose|reject|require|timeout|lock} or <profile>.reactor.<property>.")
+		val isModuleReject = field.startsWith("reject.") && field.length > "reject.".length && '.' !in field.removePrefix("reject.")
+		if (field !in PROFILE_STANDARD_KEYS && !isModuleReject && !field.startsWith("reactor.")) {
+			fail("Unknown profile property '$fullKey' in $primaryPath. Expected <profile>.{run|choose|reject|reject.<module>|require|timeout|lock} or <profile>.reactor.<property>.")
+		}
 		grouped.computeIfAbsent(profileName) { LinkedHashMap() }[field] = value
 	}
 
@@ -228,6 +234,9 @@ internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String
 			run = fields["run"]?.let(::parseProfileRunTokens).orEmpty(),
 			choose = fields["choose"]?.let(::parseProfileCsv).orEmpty().map(::parseProfileChoice),
 			reject = fields["reject"]?.let(::parseProfileCsv).orEmpty(),
+			moduleRejects = fields.filterKeys { it.startsWith("reject.") }
+				.entries.associate { (k, v) -> k.removePrefix("reject.") to parseProfileCsv(v) }
+				.filterValues { it.isNotEmpty() },
 			require = fields["require"]?.let(::parseProfileCsv).orEmpty(),
 			timeout = fields.trimmed("timeout")?.let { parseReactorDuration(it, "$name.timeout") },
 			propertyOverrides = fields.filterKeys { it.startsWith("reactor.") },
@@ -413,7 +422,8 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 
 private val REJECT_FLAG_HINTS = mapOf(
 	"--rerun-tasks" to " Use Gradle's single-task '--rerun' option instead (e.g. ':module:test --rerun --tests FooTest').",
-	"--no-daemon" to " Reuse the Gradle daemon instead of spawning a single-use JVM."
+	"--no-daemon" to " Reuse the Gradle daemon instead of spawning a single-use JVM.",
+	"--no-build-cache" to " Keep the Gradle build cache enabled; use single-task '--rerun' only when forcing a test task to re-execute."
 )
 
 private val UPSTREAM_ARTIFACT_TASK_NAMES = setOf("jar", "shadowJar", "testJar")
@@ -460,6 +470,21 @@ private fun Project.enforceActiveProfile(profile: ReactorProfile, locked: Boolea
 	enforceFlags(profile.requiredFlags(), requireActive = true, sourceLabel = label)
 	enforceRejectedTasks(profile.rejectedTaskPatterns(), label, "${profile.name}.reject", profile.name, taskGraph, graphTasks)
 	enforceRequiredTasks(profile.requiredTaskPatterns(), label, "${profile.name}.require", graphTasks)
+	if (profile.moduleRejects.isNotEmpty()) {
+		val explicitModules = gradle.startParameter.taskNames
+			.mapNotNull { raw -> raw.trim().takeIf { ':' in it }?.substringBeforeLast(':')?.substringAfterLast(':')?.takeIf { it.isNotEmpty() } }
+			.toSet()
+		val flagTargetModules = explicitModules.ifEmpty { graphTasks.map { it.project.name }.toSet() }
+		profile.moduleRejects.keys.forEach { mod ->
+			if (mod in flagTargetModules) {
+				enforceFlags(profile.rejectedFlagsFor(mod), requireActive = false, sourceLabel = "$label (module ':$mod')")
+			}
+			val modTasks = graphTasks.filter { it.project.name == mod }
+			if (modTasks.isNotEmpty()) {
+				enforceRejectedTasks(profile.rejectedTaskPatternsFor(mod), label, "${profile.name}.reject.$mod", profile.name, taskGraph, modTasks)
+			}
+		}
+	}
 
 	val invokedProfileTasks = graphTasks.filterIsInstance<ProfileTask>().filter { it.profileName == profile.name }
 	val multiModuleUnqualified = invokedProfileTasks.count { it.project.path != ":" } > 1 && gradle.startParameter.taskNames.none { it.contains(':') }
