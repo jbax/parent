@@ -87,32 +87,16 @@ class ModuleCustomTaskGuardTest {
 		assertEquals(emptySet<String>(), config.allowedCustomTasks("strict"))
 	}
 
-	private fun createGuardReactor(name: String, extraProps: String = ""): File {
-		val root = tempDir.dir(name)
-		root.writeMinimalVersionCatalog()
-		root.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=guard-lab
-			reactor.group=org.example
-			reactor.base.package=org.example
-			reactor.modules.dir=modules
-			reactor.test.framework=none
-			reactor.profiles.file=gradle/profiles.properties
-			$extraProps
-			"""
-		)
-		root.writeLines(
-			"gradle/profiles.properties",
-			"""
+	private fun createGuardReactor(name: String, extraProps: String = ""): File =
+		tempDir.dir(name).writeTestReactor(
+			reactorName = "guard-lab",
+			framework = "none",
+			extraProps = extraProps,
+			profiles = """
 			default.reject=clean
 			default.lock=true
 			"""
 		)
-		root.writeReactorViewSettings("guard-lab")
-		root.writeReactorBuildScript()
-		return root
-	}
 
 	@Test
 	fun `custom task guard defaults off, fails forbidden module tasks when on, honors per-module allowlist, and respects locked profiles`() {

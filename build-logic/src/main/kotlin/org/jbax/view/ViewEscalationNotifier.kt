@@ -129,12 +129,12 @@ internal object ExternalDiff {
 	internal var launcher: ((File, File, Logger) -> Boolean)? = null
 
 	private fun candidates(): List<List<String>> = buildList {
-		val os = System.getProperty("os.name").lowercase()
+		val os = System.getProperty("os.name").orEmpty().lowercase()
 		if ("mac" in os) add(listOf("/Applications/IntelliJ IDEA.app/Contents/MacOS/idea", "diff"))
 		add(listOf("idea", "diff"))
 		add(listOf("code", "--diff"))
 		add(listOf("meld"))
-		if ("windows" in os) System.getenv("LOCALAPPDATA").trimmedOrNull()?.let { add(listOf("$it\\Programs\\Microsoft VS Code\\bin\\code.cmd", "--diff")) }
+		if (isWindowsOs(os)) System.getenv("LOCALAPPDATA").trimmedOrNull()?.let { add(listOf("$it\\Programs\\Microsoft VS Code\\bin\\code.cmd", "--diff")) }
 	}
 
 	fun launch(left: File, right: File, logger: Logger): Boolean {

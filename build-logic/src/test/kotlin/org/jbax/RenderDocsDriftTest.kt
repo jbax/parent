@@ -203,7 +203,7 @@ class RenderDocsDriftTest {
 		val publishOk = reactor.gradleRunner(":alpha:publish").build()
 		assertTrue(publishOk.output.contains(":alpha:render-docs"), publishOk.output)
 
-		val exportOk = reactor.gradleRunner("publicExport", "--module=alpha", "--output=${exportOut.absolutePath}").buildOk()
+		reactor.gradleRunner("publicExport", "--module=alpha", "--output=${exportOut.absolutePath}").buildOk()
 		assertTrue(File(exportOut, "README.md").isFile)
 
 		/// 4. Direct edit to README.md blocks publish AND rescues prose back to template!
@@ -220,7 +220,7 @@ class RenderDocsDriftTest {
 		assertFalse(publishOptOut.output.contains(":alpha:render-docs"), publishOptOut.output)
 
 		val exportOptOutDir = File(root, "exported-alpha-opt-out")
-		val exportOptOut = reactor.gradleRunner("publicExport", "--module=alpha", "--output=${exportOptOutDir.absolutePath}", "-Preactor.export.check-docs=false").buildOk()
+		reactor.gradleRunner("publicExport", "--module=alpha", "--output=${exportOptOutDir.absolutePath}", "-Preactor.export.check-docs=false").buildOk()
 		assertTrue(exportOptOutDir.isDirectory)
 
 		/// 6. Invalid boolean for reactor.export.check-docs fails loudly instead of defaulting silently.

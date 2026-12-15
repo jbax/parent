@@ -30,8 +30,9 @@ Put machine-local overrides in gitignored `gradle/reactor.local.properties`, `gr
 
 | Property | Default | What it controls |
 |---|---|---|
-| `reactor.test.timeout` | `5m` | Per-module `test` duration limit (`ms`, `s`, `m`, `h`; `none` or blank removes the limit). Override via `reactor.test.timeout.<module>` or `reactor.test.timeout.<module>.<task>`. |
-| `reactor.test.jvm-args` | blank | Cascading `Test` JVM flags (`active profile > reactor.test.jvm-args.<module>.<task> > reactor.test.jvm-args.<module> > reactor.test.jvm-args`; `none` or blank clears inherited flags). Maps `-Xms<size>` / `-Xmx<size>` to `minHeapSize` / `maxHeapSize` (overriding `reactor.test.max-heap`). |
+| `reactor.test.timeout` | `5m` | Per-module `test` duration limit (`ms`, `s`, `m`, `h`; `none` or blank removes the limit). Supports `.<module>[.<task>]` overrides. |
+| `reactor.test.jvm-args` | blank | Scoped `Test` JVM flags (`-Xms`/`-Xmx` map to `minHeapSize`/`maxHeapSize`). See [Scoped test JVM flags and parallel forks](configuration-and-audits.md#scoped-test-jvm-flags-and-parallel-forks). |
+| `reactor.test.max-parallel-forks` | blank (gradle default `1`) | Scoped `Test` worker JVM count (positive integer, `none`, or blank). See [Scoped test JVM flags and parallel forks](configuration-and-audits.md#scoped-test-jvm-flags-and-parallel-forks). |
 | `reactor.test.suite-pattern` | `*.xml` | Comma-separated globs relative to `reactor.test.suite`'s folder registering `testSuite<Name>` tasks for matching TestNG `<suite>` xml files (per-module: `reactor.test.suite-pattern.<module>`; blank disables discovery). |
 | `reactor.test.suites.<name>` | unset | Declares a `testSuite<Name>` task from TestNG groups, JUnit 5 tags, or a TestNG xml path (per-module: `reactor.test.suites.<module>.<name>`). |
 | `reactor.test.exclude-groups` | blank | Comma-separated TestNG groups or JUnit 5 `@Tag` values excluded from `:test`, merged with `<exclude>` rules in `testng.xml` (per-module: `reactor.test.exclude-groups.<module>`). |
@@ -57,7 +58,12 @@ Every TestNG or JUnit 5 module also exposes `allTests` to run every group and ta
 ./gradlew :app:allTests --tests SlowIntegrationTest
 ./gradlew :app:testSuiteIntegration
 ./gradlew :app:test -PtestGroups=slow,smoke --tests SlowIntegrationTest
+./gradlew :app:allTests -Preactor.test.max-parallel-forks=4
 ```
+
+`reactor.test.max-parallel-forks` distributes test classes across separate worker JVMs for JUnit 5 tasks and TestNG class-discovery tasks (`allTests`, `-PtestGroups`, and group-based `testSuite*`). TestNG xml-suite tasks (`:test` with `testng.xml` and xml-based `testSuite*`) run in one worker JVM and use `<suite parallel="..." thread-count="...">`.
+
+> NOTE: each fork launches its own JVM with the configured heap and TestNG thread count.
 
 ## Part 3: Named build profiles
 

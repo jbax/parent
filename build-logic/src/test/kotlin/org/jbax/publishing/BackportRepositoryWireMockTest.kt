@@ -60,7 +60,7 @@ class BackportRepositoryWireMockTest : WireMockPublishingTest() {
 	fun `unauthorized repository fails without leaking password`() {
 		fixture()
 		server.resetAll()
-		server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(401)))
+		server.stubPutStatus("/repo/.*", 401)
 		val result = runCatching { publish() }.exceptionOrNull()
 		assertTrue(result != null)
 		val text = result!!.message.orEmpty()

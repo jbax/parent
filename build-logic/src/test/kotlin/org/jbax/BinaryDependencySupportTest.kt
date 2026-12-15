@@ -32,16 +32,10 @@ class BinaryDependencySupportTest {
 	}
 
 	private fun createMultiModuleReactor(name: String, withTestArtifacts: Boolean = true): File {
-		val root = tempDir.dir(name)
-		root.writeMinimalVersionCatalog(jacoco = "0.8.14")
-		root.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=bin-lab
-			reactor.group=org.example
-			reactor.base.package=org.example
-			reactor.modules.dir=modules
-			reactor.test.framework=junit
+		val root = tempDir.dir(name).writeTestReactor(
+			reactorName = "bin-lab",
+			jacoco = "0.8.14",
+			extraProps = """
 			reactor.test.timeout=5m
 			reactor.test.reports=true
 			reactor.cpd.min-tokens=15
@@ -51,8 +45,6 @@ class BinaryDependencySupportTest {
 			reactor.version.initial=1.0.0
 			"""
 		)
-		root.writeReactorViewSettings("bin-lab")
-		root.writeReactorBuildScript()
 
 		val coreDir = root.dir("modules/core")
 		coreDir.writeLines(

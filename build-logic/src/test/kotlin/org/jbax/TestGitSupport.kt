@@ -21,6 +21,11 @@ internal fun File.dir(relativePath: String): File = File(this, relativePath).app
 internal fun File.writeFile(relativePath: String, content: String): File =
 	File(this, relativePath).apply { parentFile?.mkdirs(); writeText(content) }
 
+internal fun String.trimmedBlock(prefix: String = "", suffix: String = "\n"): String {
+	val block = trimIndent().trimEnd('\n')
+	return if (block.isBlank()) "" else "$prefix$block$suffix"
+}
+
 internal fun File.writeLines(relativePath: String, content: String): File =
 	writeFile(relativePath, content.trimIndent() + "\n")
 
@@ -48,8 +53,8 @@ internal fun File.writeInlineCatalogSettings(
 	includeInternalRelease: Boolean = false
 ): File {
 	val internalLine = if (includeInternalRelease) "\n\t\t\tversion(\"internal-release\", \"AUTO\")" else ""
-	val before = if (beforeCatalog.isBlank()) "" else "\n$beforeCatalog"
-	val after = if (afterCatalog.isBlank()) "" else "\n$afterCatalog"
+	val before = beforeCatalog.trimmedBlock(prefix = "\n", suffix = "")
+	val after = afterCatalog.trimmedBlock(prefix = "\n", suffix = "")
 	return writeFile(
 		"settings.gradle.kts",
 		"rootProject.name = \"$rootName\"$before\ndependencyResolutionManagement {\n\tversionCatalogs {\n\t\tcreate(\"libs\") { version(\"java\", \"$javaVersion\") }\n\t\tcreate(\"release\") {\n\t\t\tversion(\"revision\", \"$revision\")$internalLine\n\t\t}\n\t}\n}$after\n"
@@ -108,6 +113,31 @@ internal fun File.writeMinimalVersionCatalog(framework: String = "junit", jacoco
 		"[versions]\njava = \"27\"\npmd = \"7.26.0\"\nspotbugs = \"4.9.8\"\njacoco = \"$jacoco\"\n$testEntries\n"
 	)
 	writeMinimalReleaseToml()
+}
+
+internal fun File.writeTestReactor(
+	reactorName: String,
+	framework: String = "junit",
+	modulesDir: String? = "modules",
+	group: String = "org.example",
+	basePackage: String = group,
+	jacoco: String = "0.8.16",
+	extraProps: String = "",
+	profiles: String? = null
+): File = apply {
+	writeMinimalVersionCatalog(framework = if (framework == "testng") "testng" else "junit", jacoco = jacoco)
+	val baseProps = buildList {
+		add("reactor.name=$reactorName")
+		add("reactor.group=$group")
+		add("reactor.base.package=$basePackage")
+		if (modulesDir != null) add("reactor.modules.dir=$modulesDir")
+		add("reactor.test.framework=$framework")
+		if (profiles != null) add("reactor.profiles.file=gradle/profiles.properties")
+	}.joinToString("\n")
+	writeFile("gradle/reactor.properties", "$baseProps\n${extraProps.trimmedBlock()}")
+	if (profiles != null) writeLines("gradle/profiles.properties", profiles)
+	writeReactorViewSettings(reactorName)
+	writeReactorBuildScript()
 }
 
 internal fun File.writeFakeWrapper(body: String = "#!/bin/sh\n"): File =
@@ -237,8 +267,12 @@ internal inline fun withDynamicWireMock(block: (WireMockServer) -> Unit) {
 	}
 }
 
+internal fun WireMockServer.stubPutStatus(urlPattern: String, status: Int = 201) {
+	stubFor(put(urlMatching(urlPattern)).willReturn(aResponse().withStatus(status)))
+}
+
 internal fun startWireMockPutStub(urlPattern: String): WireMockServer = startDynamicWireMock().apply {
-	stubFor(put(urlMatching(urlPattern)).willReturn(aResponse().withStatus(201)))
+	stubPutStatus(urlPattern)
 }
 
 abstract class WireMockPublishingTest(private val putStubPattern: String = "/repo/.*") {

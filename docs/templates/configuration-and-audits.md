@@ -85,13 +85,17 @@ Every property lives in @@LINK(gradle/reactor.properties) and accepts CLI overri
 | `reactor.jmh.extend-test-classpath` | `false` | Extends `jmh` compile and runtime classpaths with `test` outputs and dependencies |
 | `reactor.test.framework` | `testng` (`testng`, `junit`, `none`) | Wires TestNG or JUnit Platform across `test` and `testFixtures` |
 | `reactor.test.max-heap` | blank | Default `maxHeapSize` (for example `2g`) on `Test` tasks unless overridden by `-Xmx` in `reactor.test.jvm-args` |
-| `reactor.test.jvm-args` | blank | Cascading `Test` JVM flags (`reactor.test.jvm-args.<module>[.<task>]`); see scoped resolution below |
+| `reactor.test.jvm-args` | blank | Scoped `Test` JVM flags (`reactor.test.jvm-args.<module>[.<task>]`); see below |
+| `reactor.test.max-parallel-forks` | blank (gradle default `1`) | Scoped `Test` worker JVM count (`reactor.test.max-parallel-forks.<module>[.<task>]`); see below |
 | `reactor.module.forbid-custom-tasks` | `false` | Fails module builds that register custom gradle tasks in `build.gradle.kts`, including delegated `registering`/`creating`, `tasks { ... }`, and local `apply(from = ...)` scripts (CLI overrides fail with `PROFILE_LOCKED` under a locked profile) |
 | `reactor.module.allow-custom-tasks.<module>` | blank | Per-module allowlist for `reactor.module.forbid-custom-tasks`: comma-separated task names or `true` (CLI overrides fail with `PROFILE_LOCKED` under a locked profile) |
 
-### Scoped test JVM flags
+### Scoped test JVM flags and parallel forks
 
-`reactor.test.jvm-args` resolves in strict precedence: active profile override, then `reactor.test.jvm-args.<module>.<task>`, then `reactor.test.jvm-args.<module>`, then global `reactor.test.jvm-args`. Setting `none` or blank clears inherited flags. `-Xms<size>` and `-Xmx<size>` tokens set `minHeapSize` and `maxHeapSize` (overriding global `reactor.test.max-heap`), and remaining tokens pass through as JVM arguments:
+`reactor.test.jvm-args` and `reactor.test.max-parallel-forks` resolve by precedence: active profile override, then `<key>.<module>.<task>`, then `<key>.<module>`, then global `<key>` (a more specific entry replaces inherited values).
+
+- `reactor.test.jvm-args`: `none` or blank clears inherited flags; `-Xms<size>` and `-Xmx<size>` set `minHeapSize` and `maxHeapSize` (overriding `reactor.test.max-heap`), and remaining tokens pass through as JVM flags
+- `reactor.test.max-parallel-forks`: `none` or blank leaves gradle's default `1`; non-positive or non-integer values fail configuration
 
 ```properties
 reactor.test.jvm-args=--add-opens=java.base/java.lang=ALL-UNNAMED
@@ -99,7 +103,14 @@ reactor.test.jvm-args.app=-Xmx64m
 reactor.test.suites.app.stress=stress
 reactor.test.jvm-args.app.testSuiteStress=-XX:+UseSerialGC -Xmx16m
 reactor.test.jvm-args.core=none
+
+reactor.test.max-parallel-forks=2
+reactor.test.max-parallel-forks.app=4
+reactor.test.max-parallel-forks.app.allTests=2
+reactor.test.max-parallel-forks.core=none
 ```
+
+See @@SECTION_LINK(fast-builds-and-profiles.md, Running all tests (allTests), opt-in suites (testSuite*), and group runs (-PtestGroups)) for how parallel forks behave across JUnit 5, TestNG class-discovery tasks, and TestNG xml suites.
 
 ## Part 4: Module Kotlin DSL reference
 

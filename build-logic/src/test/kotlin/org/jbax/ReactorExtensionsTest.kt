@@ -10,21 +10,15 @@ class ReactorExtensionsTest {
 	@TempDir lateinit var root: File
 
 	private fun setupWorkspace(extraReactorProps: String = ""): Pair<File, File> {
-		val parent = root.dir("parent")
-		val modA = root.dir("mod-a")
-		parent.writeMinimalVersionCatalog(jacoco = "0.8.14")
-		parent.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=ext-test
-			reactor.base.package=com.example
-			reactor.group=org.example
-			reactor.test.framework=none
-			$extraReactorProps
-			"""
+		val parent = root.dir("parent").writeTestReactor(
+			reactorName = "ext-test",
+			framework = "none",
+			modulesDir = null,
+			basePackage = "com.example",
+			jacoco = "0.8.14",
+			extraProps = extraReactorProps
 		)
-		parent.writeReactorViewSettings("ext-test")
-		parent.writeReactorBuildScript()
+		val modA = root.dir("mod-a")
 		modA.writeFixtureSettings("mod-a")
 		modA.writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n")
 		modA.writeFile("docs/templates/README.md", "# mod-a\n\nhello world\n")

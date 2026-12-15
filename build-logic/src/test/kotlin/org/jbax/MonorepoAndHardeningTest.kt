@@ -24,8 +24,8 @@ class MonorepoAndHardeningTest {
 	}
 
 	private fun File.writeJunitLibsCatalog(extraLibraries: String = "", junitBomVersion: String = "5.10.2", extraSections: String = "") {
-		val prefix = if (extraLibraries.isBlank()) "" else extraLibraries.trimIndent() + "\n"
-		val suffix = if (extraSections.isBlank()) "" else "\n" + extraSections.trimIndent() + "\n"
+		val prefix = extraLibraries.trimmedBlock()
+		val suffix = extraSections.trimmedBlock(prefix = "\n")
 		writeFile(
 			"gradle/libs.versions.toml",
 			"[libraries]\n${prefix}junit-bom = { module = \"org.junit:junit-bom\", version = \"$junitBomVersion\" }\njunit-jupiter = { module = \"org.junit.jupiter:junit-jupiter\" }\njunit-platform-launcher = { module = \"org.junit.platform:junit-platform-launcher\" }\n$suffix"
