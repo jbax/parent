@@ -254,6 +254,10 @@ class ReactorConfig(
 	fun resolveTestJvmArgs(moduleName: String, taskName: String): List<String> =
 		resolveScopedSetting(KEY_TEST_JVM_ARGS, moduleName, taskName)?.let { (_, raw) -> parseWhitespaceArgs(raw) }.orEmpty()
 
+	/// Resolves effective Gradle `maxParallelForks` for `(moduleName, taskName)`: active profile override > task > module > global (`none` or blank leaves Gradle default).
+	fun resolveTestMaxParallelForks(moduleName: String, taskName: String): Int? =
+		resolveScopedSetting(KEY_TEST_MAX_PARALLEL_FORKS, moduleName, taskName)?.let { (key, raw) -> parseBoundedInt(raw, key, min = 1) }
+
 	/// Allowed custom task names for `moduleName` (`null` means all custom tasks are allowed via `true`; empty set means none).
 	fun allowedCustomTasks(moduleName: String): Set<String>? {
 		val raw = this["$KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX$moduleName"] ?: return emptySet()
@@ -394,6 +398,7 @@ class ReactorConfig(
 		const val KEY_TEST_REQUIRE_EXECUTED = "reactor.test.require-executed"
 		const val KEY_TEST_FORWARD_PROPERTIES = "reactor.test.forward-properties"
 		const val KEY_TEST_JVM_ARGS = "reactor.test.jvm-args"
+		const val KEY_TEST_MAX_PARALLEL_FORKS = "reactor.test.max-parallel-forks"
 		const val KEY_TEST_MAX_HEAP = "reactor.test.max-heap"
 		const val KEY_MODULE_FORBID_CUSTOM_TASKS = "reactor.module.forbid-custom-tasks"
 		const val KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX = "reactor.module.allow-custom-tasks."
@@ -998,9 +1003,7 @@ private fun reactorConfigWatchedFiles(rootDir: File, buildDir: String?, configVa
 	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { base -> inheritedReactorPropertyFileNames.forEach { add(base / it) } }
 	reactorPropertyFileNames.forEach { add(rootDir / it) }
 	extensionDirectories(rootDir, configValues).forEach { dir -> add(dir / localReactorPropertyFileName); add(dir / localReactorProfilesFileName) }
-	val profiles = resolvePath(rootDir, configValues.trimmed(ReactorConfig.KEY_PROFILES_FILE) ?: ReactorConfig.DEFAULT_PROFILES_FILE)
-	add(profiles)
-	add(siblingLocalProfilesFile(profiles))
+	addAll(baseProfilesFiles(rootDir, configValues))
 }.distinct()
 
 @Suppress("UNCHECKED_CAST")
@@ -1130,9 +1133,7 @@ private fun sanitizeJavaModuleSegment(segment: String): String {
 internal fun deriveAutomaticModuleName(config: ReactorConfig, moduleName: String): String {
 	val reactorName = config.baseReactorName
 	val stripped = if (!reactorName.isNullOrBlank()) moduleName.removePrefix("$reactorName-") else moduleName
-	val baseSegments = config.basePackage.split('.').map(::sanitizeJavaModuleSegment).filter { it.isNotEmpty() }
-	val suffixSegments = stripped.split('.').map(::sanitizeJavaModuleSegment).filter { it.isNotEmpty() }
-	return (baseSegments + suffixSegments).joinToString(".")
+	return (config.basePackage.split('.') + stripped.split('.')).map(::sanitizeJavaModuleSegment).filter { it.isNotEmpty() }.joinToString(".")
 }
 
 /// Resolves and adds comma-separated catalog aliases (`alias`, `bundle:<name>`, `platform:<name>`) from `configKey` to `targetConfigs`.

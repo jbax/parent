@@ -41,6 +41,7 @@ tasks.withType<Test>().configureEach {
 	reports.html.required.set(testReportsEnabled)
 	reports.junitXml.required.set(true)
 	reactorConfig.resolveTestTimeout(moduleName, name)?.let { timeout.set(it) }
+	reactorConfig.resolveTestMaxParallelForks(moduleName, name)?.let { maxParallelForks = it }
 	val taskJvmArgs = reactorConfig.resolveTestJvmArgs(moduleName, name)
 	val extraJvmArgs = mutableListOf<String>()
 	var explicitMaxHeap: String? = null

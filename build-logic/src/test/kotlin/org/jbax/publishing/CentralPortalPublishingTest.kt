@@ -211,7 +211,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 
 		listOf(401, 403, 409, 429, 503).forEach { status ->
 			server.resetAll()
-			server.stubFor(put(urlMatching("/central/.*")).willReturn(aResponse().withStatus(status)))
+			server.stubPutStatus("/central/.*", status)
 			val failed = runPublish().buildAndFail()
 			assertFalse(failed.output.contains("central-token-888"), "Portal token leaked on HTTP $status")
 			assertFalse(failed.output.contains("retry-pass-888"), "PGP passphrase leaked on HTTP $status")
@@ -224,7 +224,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 		assertFalse(resetFail.output.contains("retry-pass-888"))
 
 		server.resetAll()
-		server.stubFor(put(urlMatching("/central/.*")).willReturn(aResponse().withStatus(201)))
+		server.stubPutStatus("/central/.*")
 		runPublish().buildOk()
 	}
 
@@ -232,7 +232,7 @@ class CentralPortalPublishingTest : WireMockPublishingTest("/central/.*") {
 	fun `publishToMavenLocal succeeds with zero signing key or secrets configured even when Central URL is set`() {
 		val proj = File(root, "local-no-secrets")
 		createModuleFixture(proj, secrets = null)
-		val result = proj.gradleRunner("publishToMavenLocal").buildOk()
+		proj.gradleRunner("publishToMavenLocal").buildOk()
 		assertTrue(server.allServeEvents.isEmpty())
 	}
 }

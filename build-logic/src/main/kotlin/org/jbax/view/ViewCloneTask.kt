@@ -104,7 +104,7 @@ abstract class ViewCloneTask : ViewTask() {
 		if (!source.viewManifestFile.isFile) fail("Not a shared plain view: $source\n${availableLine("Shared views", availableViews(root, setOf(ReactorViewKind.SHARED)))}")
 		val sourceViewProps = readPropertiesFile(source.viewPropsFile)
 		val profileSelection = resolveProfileOptions(profile, lockProfile, sourceViewProps)
-		if (targetDir.exists()) fail("Clone already exists: $targetDir")
+		targetDir.requireAbsent("Clone")
 		val manifest = ViewManifest.read(source)
 		manifest.requireKind(ReactorViewKind.SHARED, source)
 		val sourceModules = manifest.modulesDir?.ifDir() ?: fail("Source modulesDir missing: ${manifest.modulesDir}")

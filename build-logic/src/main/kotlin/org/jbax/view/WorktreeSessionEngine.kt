@@ -310,7 +310,7 @@ internal object WorktreeSessionEngine {
 		val stamp = LocalDateTime.now().format(VIEW_STAMP_FORMAT)
 		val sessionName = (request.sessionName.trimmedOrNull() ?: "${resolvedTargetDir.name}-$stamp").also(::validateSlug)
 		val sessionDir = request.viewsRoot / sessionName
-		if (sessionDir.exists()) fail("Session directory already exists: ${sessionDir.absolutePath}")
+		sessionDir.requireAbsent("Session directory", sessionDir.absolutePath)
 		val canonicalSessionDir = request.viewsRoot.canonicalFile / sessionName
 		repoEntries.forEach { repo -> requireViewsLocationNotUntrackedInRepo(canonicalSessionDir, repo.path) }
 		if (request.explicitBranch != null && request.slots.size > 1) fail("Cannot use a single explicit --branch across multiple slots.")
@@ -529,6 +529,10 @@ internal object WorktreeSessionEngine {
 
 			val preMergeHeads = modifiedRepos.associateWith { GitRepo(it.path).requireHeadSha() }
 			val committedInSlot = mutableListOf<SessionRepoEntry>()
+			fun rollbackSlot(repoGit: GitRepo) {
+				repoGit.abortMerge()
+				committedInSlot.reversed().forEach { done -> GitRepo(done.path).resetHard(preMergeHeads.getValue(done)) }
+			}
 
 			modifiedRepos.forEach { repo ->
 				val repoGit = GitRepo(repo.path)
@@ -536,8 +540,7 @@ internal object WorktreeSessionEngine {
 				val mergeAttempt = runCatching { repoGit.run("merge", "--no-ff", "--no-commit", slot.branch) }
 				if (mergeAttempt.isFailure) {
 					val conflicts = repoGit.conflictedFiles()
-					repoGit.abortMerge()
-					committedInSlot.reversed().forEach { done -> GitRepo(done.path).resetHard(preMergeHeads.getValue(done)) }
+					rollbackSlot(repoGit)
 					val remaining = selected.drop(idx)
 					val conflictList = conflicts.ifEmpty { listOf("<merge-conflict>") }.csv()
 					val remainingSummary = remaining.joinToString("\n") { "  - ${it.name}: ${it.path.absolutePath} (${it.branch})" }
@@ -562,8 +565,7 @@ internal object WorktreeSessionEngine {
 					repoGit.run("commit", "-m", "merge view ${manifest.session}/${slot.name} into ${repo.baseBranch}")
 					committedInSlot += repo
 				} catch (e: Exception) {
-					repoGit.abortMerge()
-					committedInSlot.reversed().forEach { done -> GitRepo(done.path).resetHard(preMergeHeads.getValue(done)) }
+					rollbackSlot(repoGit)
 					throw e
 				}
 			}

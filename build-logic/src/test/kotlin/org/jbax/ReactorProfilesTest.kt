@@ -52,25 +52,14 @@ class ReactorProfilesTest {
 	}
 
 	private fun createSampleReactor(name: String, includeSlowTest: Boolean = false): File {
-		val root = tempDir.dir(name)
-		root.writeMinimalVersionCatalog()
-		root.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=profile-lab
-			reactor.group=org.example
-			reactor.base.package=org.example
-			reactor.modules.dir=modules
-			reactor.test.framework=junit
+		val root = tempDir.dir(name).writeTestReactor(
+			reactorName = "profile-lab",
+			extraProps = """
 			reactor.test.timeout=5m
 			reactor.test.reports=true
 			reactor.cpd.min-tokens=15
-			reactor.profiles.file=gradle/profiles.properties
-			"""
-		)
-		root.writeLines(
-			"gradle/profiles.properties",
-			"""
+			""",
+			profiles = """
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test # comma selects filtered or all
 			quickcheck.reject=javadoc, jar, shadowJar, spotbugs*, cpd*, jacoco*, check, build, publish*, render-docs, --rerun-tasks
@@ -80,8 +69,6 @@ class ReactorProfilesTest {
 			deployall.timeout=10m
 			"""
 		)
-		root.writeReactorViewSettings("profile-lab")
-		root.writeReactorBuildScript()
 
 		val appDir = root.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
@@ -290,33 +277,21 @@ class ReactorProfilesTest {
 
 	@Test
 	fun `quickcheck profile also works end-to-end with TestNG suite`() {
-		val root = tempDir.dir("testng-profile")
-		root.writeMinimalVersionCatalog(framework = "testng")
-		root.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=testng-lab
-			reactor.group=org.example
-			reactor.base.package=org.example
-			reactor.modules.dir=modules
-			reactor.test.framework=testng
+		val root = tempDir.dir("testng-profile").writeTestReactor(
+			reactorName = "testng-lab",
+			framework = "testng",
+			extraProps = """
 			reactor.test.require-suite=true
 			reactor.test.timeout=5m
 			reactor.test.reports=true
-			reactor.profiles.file=gradle/profiles.properties
-			"""
-		)
-		root.writeLines(
-			"gradle/profiles.properties",
-			"""
+			""",
+			profiles = """
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test
 			quickcheck.reject=javadoc, jar, jacoco*, --rerun-tasks
 			quickcheck.timeout=30s
 			"""
 		)
-		root.writeReactorViewSettings("testng-lab")
-		root.writeReactorBuildScript()
 		val appDir = root.dir("modules/app")
 		File(appDir, "build.gradle.kts").writeText("plugins { id(\"org.jbax.internal-conventions\") }\n")
 		appDir.writeFile(

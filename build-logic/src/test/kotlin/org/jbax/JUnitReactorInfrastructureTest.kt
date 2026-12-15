@@ -11,18 +11,11 @@ import java.io.*
 class JUnitReactorInfrastructureTest {
 	@TempDir lateinit var tempDir: File
 
-	private fun createPureJUnitReactor(name: String, viewsDir: File): File {
-		val root = tempDir.dir(name)
-		root.writeMinimalVersionCatalog()
-		root.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=junit-lab
-			reactor.group=org.example
-			reactor.base.package=org.example
-			reactor.modules.dir=modules
+	private fun createPureJUnitReactor(name: String, viewsDir: File): File =
+		tempDir.dir(name).writeTestReactor(
+			reactorName = "junit-lab",
+			extraProps = """
 			reactor.views.root=${viewsDir.absolutePath}
-			reactor.test.framework=junit
 			reactor.test.require-suite=true
 			reactor.test.timeout=5m
 			reactor.test.reports=true
@@ -31,22 +24,14 @@ class JUnitReactorInfrastructureTest {
 			reactor.release.prepare.tasks=render-docs,test,javadoc
 			reactor.release.prepare.tasks.root=
 			reactor.version.initial=1.0.0
-			reactor.profiles.file=gradle/profiles.properties
-			"""
-		)
-		root.writeLines(
-			"gradle/profiles.properties",
-			"""
+			""",
+			profiles = """
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test
 			quickcheck.reject=javadoc, jar, jacoco*, --rerun-tasks
 			quickcheck.timeout=30s
 			"""
 		)
-		root.writeReactorViewSettings("junit-lab")
-		root.writeReactorBuildScript()
-		return root
-	}
 
 	@Test
 	fun `junit reactor supports initializeModule, private tests, prepareRelease, and real viewList test-failure plus non-src update detection`() {

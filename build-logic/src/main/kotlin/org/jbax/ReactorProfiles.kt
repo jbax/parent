@@ -167,13 +167,17 @@ internal fun parseProfileChoice(entry: String): ProfileChoice {
 	}
 }
 
-private fun resolveBaseAndExtensionProfilesFiles(rootDir: File, configValues: Map<String, String>): Pair<List<File>, List<File>> {
+/// Configured profiles file and its sibling local overlay (`profiles.properties` and `profiles.local.properties`).
+internal fun baseProfilesFiles(rootDir: File, configValues: Map<String, String>): List<File> {
 	val mainFile = resolvePath(rootDir, configValues.trimmed(ReactorConfig.KEY_PROFILES_FILE) ?: ReactorConfig.DEFAULT_PROFILES_FILE)
-	return listOf(mainFile, siblingLocalProfilesFile(mainFile)).filter { it.isFile } to extensionLocalSettingsFiles(rootDir, configValues, localReactorProfilesFileName)
+	return listOf(mainFile, siblingLocalProfilesFile(mainFile))
 }
 
+private fun resolveBaseAndExtensionProfilesFiles(rootDir: File, configValues: Map<String, String>): Pair<List<File>, List<File>> =
+	baseProfilesFiles(rootDir, configValues).filter { it.isFile } to extensionLocalSettingsFiles(rootDir, configValues, localReactorProfilesFileName)
+
 /// Sibling overlay next to the configured profiles file (`profiles.properties` -> `profiles.local.properties`).
-internal fun siblingLocalProfilesFile(mainFile: File): File =
+private fun siblingLocalProfilesFile(mainFile: File): File =
 	mainFile.parentFile / if (mainFile.name.endsWith(".properties")) mainFile.name.removeSuffix(".properties") + ".local.properties" else mainFile.name + ".local"
 
 /// Loads all profiles from `profiles.properties` (plus local overlays and `-D`/`-P` overrides). Profile entries
@@ -236,8 +240,7 @@ internal fun cachedReactorProfiles(gradle: Gradle, rootDir: File, config: Reacto
 	val configValues = config.allValues()
 	val projectProps = gradle.startParameter.projectProperties
 	val baseKey = listOf(sortedPropertiesKey(projectProps), configValues[ReactorConfig.KEY_PROFILES_FILE].orEmpty(), configValues[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty(), configValues[ReactorConfig.KEY_PROFILE].orEmpty(), configValues[ReactorConfig.KEY_PROFILE_LOCK].orEmpty()).joinToString("|")
-	val main = resolvePath(rootDir, configValues.trimmed(ReactorConfig.KEY_PROFILES_FILE) ?: ReactorConfig.DEFAULT_PROFILES_FILE)
-	val watched = (listOf(main, siblingLocalProfilesFile(main)) + extensionDirectories(rootDir, configValues).map { it / localReactorProfilesFileName }).distinct()
+	val watched = (baseProfilesFiles(rootDir, configValues) + extensionDirectories(rootDir, configValues).map { it / localReactorProfilesFileName }).distinct()
 	return cachedOnGradle(
 		gradle = gradle,
 		cacheKey = "profiles:${rootDir.canonicalPath}",
