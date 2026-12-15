@@ -90,7 +90,7 @@ Generated layout inside `../core/`:
 
 - `settings.gradle.kts` sets `rootProject.name = "core"`
 - `OSS` modules set `ext["isOss"] = true` (or apply `org.jbax.publishing-conventions`); `INTERNAL` modules stay private
-- When `reactor.test.framework=testng`, `src/test/resources/testng.xml` is generated automatically
+- Generates `src/test/resources/testng.xml` automatically when `reactor.test.framework=testng`
 - Run `git -C ../core init` for per-module git history, or pass `--target=/path/to/folder` to scaffold elsewhere
 
 ### Step 4: Connect modules, verify health, and run tests
@@ -159,7 +159,7 @@ Verify from `parent/` (or open `parent/` in intellij, VS Code, or eclipse):
 
 ### Migrating maven modules one at a time
 
-1. Preserve coordinates by setting `reactor.group` in @@LINK(gradle/reactor.properties) to your `<groupId>`. Each folder name becomes `<artifactId>` (with `-jdk<N>` appended only when `-PtargetJdk` is below `reactor.baseline.jdk`)
+1. Set `reactor.group` in @@LINK(gradle/reactor.properties) to your `<groupId>`. Each folder name becomes `<artifactId>`, with `-jdk<N>` appended only when `-PtargetJdk` is below `reactor.baseline.jdk`
 2. Add `settings.gradle.kts` (`rootProject.name = "core"`) and `build.gradle.kts` (`plugins { id("org.jbax.publishing-conventions") }`) beside existing `src/main/java` and `src/test/java`
 3. Inspect the generated pom via @@LINK(PublishingSupport.kt):
    ```bash
@@ -184,7 +184,7 @@ my-monorepo/               # one git repository
     app/                   # build.gradle.kts declares apiModules("core")
 ```
 
-- Every folder under `reactor.modules.dir` auto-discovers; `-Preactor.view=app` and `createView` slice identically to multi-repo workspaces
+- Every folder under `reactor.modules.dir` is discovered automatically; `-Preactor.view=app` and `createView` slice monorepos the same way as multi-repo workspaces
 - With `reactor.scm.monorepo=auto` (default), @@LINK(PublishingSupport.kt) omits `/<module>` suffixes from pom `<url>` and `<scm>` fields
 - @@LINK(ViewCloneTask.kt, viewClone) provisions one shared monorepo git worktree while keeping `reactor.view=<targets>` so only sliced modules configure and test; see @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones)
 - @@LINK(ReactorRootTasks.kt, initializeModule) scaffolds new modules into `<reactor.modules.dir>/<module>`
@@ -203,7 +203,7 @@ my-workspace/
     reports-cli/
 ```
 
-Subprojects inside `reports/` opt into `parent` conventions via `pluginManagement`, and optionally @@LINK(Helpers.kt, the shared catalog plugin) for `libs.<alias>` and Foojay toolchains:
+Subprojects inside `reports/` opt into `parent` conventions via `pluginManagement` and can apply @@LINK(Helpers.kt, the shared catalog plugin) for `libs.<alias>` and Foojay toolchains:
 
 ```kotlin
 pluginManagement { includeBuild("../parent/build-logic") }

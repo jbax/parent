@@ -2,9 +2,9 @@
 
 Three ways to slice large multi-module workspaces:
 
-1. **Filter one command:** `-Preactor.view=<module>` loads one project and its dependencies for a single gradle run
-2. **Save a shared IDE view:** [createView](../build-logic/src/main/kotlin/org/jbax/view/CreateViewTask.kt) creates a lightweight gradle folder editing your main source files
-3. **Create an isolated git worktree clone:** [viewClone](../build-logic/src/main/kotlin/org/jbax/view/ViewCloneTask.kt) checks out matching temporary branches across participating git repos to edit, test, sync, and merge atomically
+1. Filter one command: `-Preactor.view=<module>` loads one project and its dependencies for a single gradle run
+2. Save a shared IDE view: [createView](../build-logic/src/main/kotlin/org/jbax/view/CreateViewTask.kt) creates a lightweight gradle folder editing your main source files
+3. Create an isolated git worktree clone: [viewClone](../build-logic/src/main/kotlin/org/jbax/view/ViewCloneTask.kt) checks out matching temporary branches across participating git repos to edit, test, sync, and merge atomically
 
 Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
@@ -30,7 +30,7 @@ Print loaded modules or export a dependency-ordered JSON plan (handling test-onl
 
 ## Part 2: Creating a smaller workspace folder
 
-Generate a **shared view** for intellij, VS Code, or eclipse with [createView](../build-logic/src/main/kotlin/org/jbax/view/CreateViewTask.kt):
+Generate a shared view for intellij, VS Code, or eclipse with [createView](../build-logic/src/main/kotlin/org/jbax/view/CreateViewTask.kt):
 
 ```bash
 cd parent
@@ -73,7 +73,7 @@ cd build/views/text
 ### How shared views behave
 
 - Edits write directly to your main workspace via `reactor.modules.dir`
-- Each gradle invocation checks `parent/` for updates: property/catalog changes sync inline, while `settings.gradle.kts` or `build-logic/` updates sync and require a re-run; `gradle.view.properties` stays intact
+- Each gradle run checks `parent/` for updates. Property and catalog changes sync inline, while `settings.gradle.kts` or `build-logic/` updates sync and require a re-run; `gradle.view.properties` stays intact
 - Reverse-dependency and heap options:
   ```bash
   ./gradlew createView --module=base --view-name=base-dependents --dependents --jvm-args="-Xmx8g -XX:MaxMetaspaceSize=1g"
@@ -83,7 +83,7 @@ cd build/views/text
   ./gradlew createView --all
   ./gradlew viewClone --source-view=all --slug=cleanup-sweep
   ```
-- Both `publish` and `publishToMavenLocal` are blocked in shared views
+- Shared views block both `publish` and `publishToMavenLocal`
 
 ## Part 3: Full end-to-end isolated git worktree workflow
 
@@ -104,7 +104,7 @@ cd parent
 3. Points `gradle.view.properties` at `<clone>/modules` and sets `reactor.version.qualifier=<yyMMddHHmm>`
 4. Rolls back any created worktrees and branches if setup fails (for example a repo missing `.git`)
 
-For single-repo monorepos, `viewClone` creates one shared git worktree while preserving `reactor.view=<targets>` in `gradle.view.properties` so gradle configures only the sliced modules; `viewVerify`, `viewSync`, `viewMerge`, `viewRename`, and `viewDestroy` manage that single worktree.
+For single-repo monorepos, `viewClone` creates one shared git worktree and keeps `reactor.view=<targets>` in `gradle.view.properties` so gradle configures only the sliced modules. `viewVerify`, `viewSync`, `viewMerge`, `viewRename`, and `viewDestroy` all manage that single worktree.
 
 Clone layout under `<views-root>/parser-rewrite/` (alongside the standard view files from Part 2):
 
@@ -126,7 +126,7 @@ cd build/views/parser-rewrite
 ./gradlew :base:publishToMavenLocal :text:publishToMavenLocal
 ```
 
-Local installs use the clone timestamp (`1.0.14-2611251430`). Remote `publish` is blocked in clones; tag backports with [prepareRelease](../build-logic/src/main/kotlin/org/jbax/PrepareReleaseTask.kt) and publish from a detached [viewFromTag](../build-logic/src/main/kotlin/org/jbax/view/ViewFromTagTask.kt) checkout (see [Versioning, releases, backports, and publishing](releases-and-backports.md#versioning-releases-backports-and-publishing)).
+Local installs use the clone timestamp (`1.0.14-2611251430`). Clones block remote `publish`; tag backports with [prepareRelease](../build-logic/src/main/kotlin/org/jbax/PrepareReleaseTask.kt) and publish from a detached [viewFromTag](../build-logic/src/main/kotlin/org/jbax/view/ViewFromTagTask.kt) checkout (see [Versioning, releases, backports, and publishing](releases-and-backports.md#versioning-releases-backports-and-publishing)).
 
 #### Same-branch safety check
 
@@ -134,7 +134,7 @@ Every participant in a clone must stay on the uniform clone branch with no detac
 
 > NOTE: `viewStatus`, `viewDestroy`, `viewAddModule`, `viewRetireModule`, `help`, and `tasks` remain runnable on broken clones for inspection and repair.
 
-Commit edited modules only (untouched repos need no commits):
+Commit only the modules you edited; untouched repos don't need commits:
 
 ```bash
 git -C modules/base add -A && git -C modules/base commit -m "Add fast char scanner helper"
@@ -169,7 +169,7 @@ text	shared	clean	2026-11-25 14:25:10	2026-11-25 14:25:10	/path/to/my-workspace/
 | `structural-refactor` | The clone has modules added via `viewAddModule` or retired via `viewRetireModule` |
 | `corrupt-manifest` | `.view.json` exists in the view folder but cannot be parsed |
 
-Inspect per-participant branches, dirty flags, and ahead/behind counts with [viewStatus](../build-logic/src/main/kotlin/org/jbax/view/ViewListTask.kt) (`--json` supported; for [viewFromTag](../build-logic/src/main/kotlin/org/jbax/view/ViewFromTagTask.kt) views, also prints `Tag` and `owner`/`dependency`/`test-dependency` roles):
+Inspect per-participant branches, dirty flags, and ahead/behind counts with [viewStatus](../build-logic/src/main/kotlin/org/jbax/view/ViewListTask.kt) (`--json` supported). On [viewFromTag](../build-logic/src/main/kotlin/org/jbax/view/ViewFromTagTask.kt) views, it also prints `Tag` and `owner`/`dependency`/`test-dependency` roles:
 
 ```bash
 ./gradlew viewStatus --view=parser-rewrite
@@ -189,11 +189,11 @@ Flags:
 - `--fetch`: run `git fetch origin <base>` and sync from `origin/<base>`
 - `--diff`: open conflicting files in a configured visual diff tool (intellij, VS Code, meld)
 
-On conflict, `viewSync` halts before later modules and writes `.view-conflict.json`; resolve or run `git -C <worktree> rebase --abort`, then re-run `viewSync` (success deletes `.view-conflict.json`).
+On conflict, `viewSync` stops before later modules and writes `.view-conflict.json`. Resolve the conflict or run `git -C <worktree> rebase --abort`, then re-run `viewSync`; a clean run deletes `.view-conflict.json`.
 
 ### Step 5: Preview and merge your clone back into `main`
 
-Preview modified modules (untouched repos with 0 commits are skipped) and merge dependency-first with [viewMerge](../build-logic/src/main/kotlin/org/jbax/view/ViewMergeTask.kt):
+Preview modified modules and merge dependency-first with [viewMerge](../build-logic/src/main/kotlin/org/jbax/view/ViewMergeTask.kt) (skips untouched repos with 0 commits):
 
 ```bash
 ./gradlew viewMerge --view=parser-rewrite --merge-dry-run
@@ -201,13 +201,13 @@ Preview modified modules (untouched repos with 0 commits are skipped) and merge 
 ./gradlew viewMerge --view=parser-rewrite --auto-sync --verify
 ```
 
-`viewMerge` acquires `.reactor-merge.lock`, checks uniform clean branches and clean main repos, optionally rebases behind participants (`--auto-sync`, rolling back all rebased repos on any conflict), runs clone verification (`--verify`), merges via `git merge --no-ff`, and deletes the clone unless `--keep` is passed.
+`viewMerge` acquires `.reactor-merge.lock`, checks uniform clean branches and clean main repos, and optionally rebases behind participants with `--auto-sync` (rolling back all rebased repos on any conflict). It then runs clone verification when you pass `--verify`, merges with `git merge --no-ff`, and deletes the clone unless you pass `--keep`.
 
 #### All-or-nothing merging
 
-1. **In-memory preflight:** runs `git merge-tree --write-tree` via [GitRepo.kt](../build-logic/src/main/kotlin/org/jbax/GitRepo.kt) across all modified repos before mutating disk; any conflict aborts with zero mutated repos and writes `.view-conflict.json` (pass `--diff` to skip preflight and launch a visual merge tool)
-2. **Mid-merge rollback:** snapshots target commit hashes and resets merged repos with `git reset --hard` if a later merge fails
-3. **Partial `--push` reporting:** keeps the clone intact and lists pushed repos, remaining repos, and exact recovery git commands if `git push origin <base>` fails partway
+1. In-memory preflight: runs `git merge-tree --write-tree` via [GitRepo.kt](../build-logic/src/main/kotlin/org/jbax/GitRepo.kt) across all modified repos before touching disk. Any conflict aborts with zero mutated repos and writes `.view-conflict.json` (pass `--diff` to skip preflight and open a visual merge tool).
+2. Mid-merge rollback: snapshots target commit hashes and resets merged repos with `git reset --hard` if a later merge fails.
+3. Partial `--push` reporting: keeps the clone intact and lists pushed repos, remaining repos, and exact recovery git commands if `git push origin <base>` fails partway.
 
 #### Conflict reports and optional alerts
 
@@ -249,22 +249,22 @@ For nested multi-project builds (such as `--module=reports`), `viewClone` create
 
 ### Splitting and retiring inside a worktree clone
 
-1. **Add or adopt a module (`viewAddModule`):** run [viewAddModule](../build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt) from `parent/` or the clone:
+1. Add or adopt a module (`viewAddModule`): run [viewAddModule](../build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt) from `parent/` or the clone:
    ```bash
    ./gradlew viewAddModule --view=parser-rewrite --module=text-format
    ```
-   Creates or adopts `modules/text-format/` on the clone branch, records it as `clone-added` in `.view.json`, infers the base branch when uniform (otherwise pass `--base=<branch>`), and rejects names already present in the main workspace (use `viewSync --attach-new`). Make at least one commit in `modules/text-format` before merging.
-2. **Retire a module (`viewRetireModule`):** remove all `project(":legacy-text")` references across remaining modules, commit, and run [viewRetireModule](../build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt):
+   Creates or adopts `modules/text-format/` on the clone branch and records it as `clone-added` in `.view.json`. It infers the base branch when uniform (otherwise pass `--base=<branch>`) and rejects names already present in the main workspace (use `viewSync --attach-new`). Make at least one commit in `modules/text-format` before merging.
+2. Retire a module (`viewRetireModule`): remove all `project(":legacy-text")` references across remaining modules, commit, and run [viewRetireModule](../build-logic/src/main/kotlin/org/jbax/view/ViewTask.kt):
    ```bash
    ./gradlew viewRetireModule --view=parser-rewrite --module=legacy-text
    ```
-   Refuses if the module or its `<module>-tests` repo has uncommitted edits or unmerged commits (`--force` discards them), removes the worktree and clone branch, and records retirement in `.view.json` (for `clone-added` modules, deletes the clone folder without scheduling archival).
-3. **Merge, promote, and archive atomically (`viewMerge --allow-retire`):**
+   Refuses if the module or its `<module>-tests` repo has uncommitted edits or unmerged commits (`--force` discards them). Removes the worktree and clone branch and records retirement in `.view.json`; for `clone-added` modules, it deletes the clone folder without scheduling archival.
+3. Merge, promote, and archive atomically (`viewMerge --allow-retire`):
    ```bash
    ./gradlew viewMerge --view=parser-rewrite --allow-retire --merge-dry-run
    ./gradlew viewMerge --view=parser-rewrite --verify --allow-retire
    ```
-   [viewMerge](../build-logic/src/main/kotlin/org/jbax/view/ViewMergeTask.kt) requires `--allow-retire`, scans the full workspace for leftover `project(":legacy-text")` references, verifies every `clone-added` module has commits and no target collision, runs in-memory merge-tree checks, merges modified repos (`--no-ff`), promotes `clone-added` repos into the main workspace (removing temporary `origin`), and archives retired repos under `<reactor-modules-dir>/.retired/<name>-<yyMMddHHmmss>` (pass `--purge-retired` to delete archives after success). Any failure rolls back merges, promoted repos, and archived moves.
+   [viewMerge](../build-logic/src/main/kotlin/org/jbax/view/ViewMergeTask.kt) requires `--allow-retire`, scans the full workspace for leftover `project(":legacy-text")` references, and verifies every `clone-added` module has commits and no target collision. It then runs in-memory merge-tree checks, merges modified repos (`--no-ff`), promotes `clone-added` repos into the main workspace (removing temporary `origin`), and archives retired repos under `<reactor-modules-dir>/.retired/<name>-<yyMMddHHmmss>` (pass `--purge-retired` to delete archives after success). Any failure rolls back merges, promoted repos, and archived moves.
 
 ### Handling topology drift from main workspace changes
 
@@ -280,7 +280,7 @@ Sync with [viewSync](../build-logic/src/main/kotlin/org/jbax/view/ViewSyncTask.k
 - Cleanly archived repo with unmerged clone commits: `viewSync` and `viewMerge` abort, write `.view-conflict.json`, and print a `git -C <modules>/.retired/<name>-<stamp> format-patch <base>..<clone-branch> -o <salvage-dir>` command to salvage commits onto the replacement module
 - Repo deleted directly with `rm -rf` (no `.retired/` archive): copy desired files out of `<clone>/modules/<name>`, then run `./gradlew viewSync --view=feature-x --prune-removed --force`
 
-## Part 5: Standalone Git worktree sessions
+## Part 5: Standalone git worktree sessions
 
 Run [bin/view-clone](../bin/view-clone) (POSIX `sh`, symlinkable onto `PATH`) or [bin/view-clone.cmd](../bin/view-clone.cmd) (Windows) in any git repository, nested subdirectory, or multi-repo directory:
 

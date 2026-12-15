@@ -8,8 +8,8 @@ Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 
 @@LINK(testing-conventions.gradle.kts) and @@LINK(static-analysis-conventions.gradle.kts) keep `:test` runs lightweight:
 
-- JaCoCo bytecode instrumentation activates only when a `jacoco*` task is requested (for example `./gradlew :text:test :text:jacocoTestReport` or `./gradlew test jacocoRootReport`)
-- SpotBugs (`spotbugsMain`) and PMD copy/paste detection (`cpdCheck`) run only when invoked explicitly
+- JaCoCo bytecode instrumentation activates only when you request a `jacoco*` task (for example `./gradlew :text:test :text:jacocoTestReport` or `./gradlew test jacocoRootReport`)
+- SpotBugs (`spotbugsMain`) and PMD copy/paste detection (`cpdCheck`) run only when requested explicitly
 
 See @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits) for full commands.
 
@@ -24,7 +24,7 @@ Every build option lives in @@LINK(gradle/reactor.properties), @@LINK(gradle/pro
 ./gradlew couplingUi -Preactor.coupling.ui.port=9090
 ```
 
-Place machine-local overrides in gitignored `gradle/reactor.local.properties` or `gradle/profiles.local.properties`, or inside any `reactor.extensions.dir` folder (loaded in listed order; conflicting values across folders fail the build).
+Put machine-local overrides in gitignored `gradle/reactor.local.properties`, `gradle/profiles.local.properties`, or any `reactor.extensions.dir` folder. Extension folders load in listed order, and conflicting values across folders fail the build.
 
 ### Key inner-loop and runtime properties
 
@@ -61,7 +61,7 @@ Every TestNG or JUnit 5 module also exposes `allTests` to run every group and ta
 
 ## Part 3: Named build profiles
 
-Named profiles live in @@LINK(gradle/profiles.properties) (with optional local overlays in `gradle/profiles.local.properties` or `reactor.extensions.dir`) and are wired by @@LINK(ReactorProfiles.kt):
+@@LINK(ReactorProfiles.kt) loads named profiles from @@LINK(gradle/profiles.properties), with optional local overlays in `gradle/profiles.local.properties` or `reactor.extensions.dir`:
 
 @@INCLUDE_CONTENT(gradle/profiles.properties)
 
@@ -99,7 +99,7 @@ Pass `-Preactor.profile=<name>` on any gradle command to enforce `reject`, `choo
 ./gradlew -Preactor.profile=quickcheck :text:javadoc   # blocked by quickcheck.reject
 ```
 
-Pin `reactor.profile=quickcheck` in `gradle/reactor.local.properties` for a machine-local default (clear per run with `-Preactor.profile=`). Alternatively, declare a `default` profile in `gradle/profiles.properties` or `profiles.local.properties` (for example `default.reject=clean, build, check, assemble, --rerun-tasks, --no-daemon` and `default.lock=true`) to guard unprofiled commands automatically while explicit profile tasks keep precedence.
+Pin `reactor.profile=quickcheck` in `gradle/reactor.local.properties` for a machine-local default, or clear it per run with `-Preactor.profile=`. To guard unprofiled commands automatically while letting explicit profile tasks take precedence, declare a `default` profile in `gradle/profiles.properties` or `profiles.local.properties` (for example `default.reject=clean, build, check, assemble, --rerun-tasks, --no-daemon` and `default.lock=true`).
 
 ### Per-view default profiles and locking
 
@@ -110,7 +110,7 @@ Pin a default profile (and optional lock) in `gradle.view.properties` when creat
 ./gradlew viewClone --source-view=text --slug=fix-parser --profile=quickcheck --lock-profile
 ```
 
-`viewClone` inherits `reactor.profile` and `reactor.profile.lock` from the source view unless overridden with `--profile=<name>` or `--no-lock-profile`. IntelliJ gradle sync (`-Didea.sync.active=true` with no build or test tasks) is exempted automatically so locked views import cleanly.
+`viewClone` inherits `reactor.profile` and `reactor.profile.lock` from the source view unless overridden with `--profile=<name>` or `--no-lock-profile`. Locked views exempt intellij gradle sync (`-Didea.sync.active=true` with no build or test tasks) so IDE import still works.
 
 ## Part 4: Binary jar dependency substitution (`reactor.deps.binary`)
 

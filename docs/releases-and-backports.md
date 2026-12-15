@@ -26,8 +26,8 @@ ext["isOss"] = true
 
 Open-source versioning modes in [gradle/reactor.properties](../gradle/reactor.properties):
 
-1. **Commit-count mode (`reactor.version.tag-based=false`):** applies `reactor.version.format.revision` (default `{revision}.{distance}`, producing `1.0.14` at 14 commits after a tag, or `1.0.0` on an exact tag). Default `revision` lives in [gradle/release.versions.toml](../gradle/release.versions.toml); override per module with `ext["revision"] = "2.0"`.
-2. **Tag-based mode (`reactor.version.tag-based=true`):** matches git tags against `reactor.release.tag.format` (for example `v{version}` -> `v1.2.0`, or `{module}_jdk{jdk}.{version}` / blank -> `text_jdk27.1.2.0` on java 27 or `text_jdk21.1.2.0` on java 21):
+1. Commit-count mode (`reactor.version.tag-based=false`): applies `reactor.version.format.revision` (default `{revision}.{distance}`, producing `1.0.14` at 14 commits after a tag, or `1.0.0` on an exact tag). Default `revision` lives in [gradle/release.versions.toml](../gradle/release.versions.toml); override per module with `ext["revision"] = "2.0"`.
+2. Tag-based mode (`reactor.version.tag-based=true`): matches git tags against `reactor.release.tag.format` (for example `v{version}` -> `v1.2.0`, or `{module}_jdk{jdk}.{version}` / blank -> `text_jdk27.1.2.0` on java 27 or `text_jdk21.1.2.0` on java 21):
    - Exact matching tag at `HEAD`: `reactor.version.format.tag` (default `{tag}` -> `1.2.0`)
    - Commits after a tag: `reactor.version.format.untagged` (default `{tag}.{distance}` -> `1.2.0.3`)
    - Before any tag: `{tag}` falls back to `reactor.version.initial` (`1.0.0` -> `1.0.0.5`)
@@ -46,7 +46,7 @@ Inside a git worktree clone, `reactor.version.qualifier` appends a `yyMMddHHmm` 
 | `reactor.version.format.internal` | `{date:yyyy.MM.dd}` |
 | `reactor.version.format.qualified` | `{base}-{qualifier}` |
 
-Supported placeholders: `{revision}` (`ext["revision"]` or `release.versions.toml`), `{tag}` (nearest matching git tag or `reactor.version.initial`), `{initial}` (`reactor.version.initial`), `{distance}` (commits since tag or total commits), `{commits}` (total commits), `{sha}` (short hash), `{branch}` (sanitized branch or `detached`), `{jdk}` (target java version, currently 27), `{module}` (module name), `{date}` / `{date:<pattern>}` (`DateTimeFormatter`), `{qualifier}` (`reactor.version.qualifier`), and `{base}` (unqualified version).
+Git and version placeholders: `{revision}` (`ext["revision"]` or `release.versions.toml`), `{tag}` (nearest matching git tag or `reactor.version.initial`), `{initial}` (`reactor.version.initial`), `{distance}` (commits since tag or total commits), `{commits}` (total commits), `{sha}` (short hash), and `{branch}` (sanitized branch or `detached`). Build and formatting placeholders: `{jdk}` (target java version, currently 27), `{module}` (module name), `{date}` / `{date:<pattern>}` (`DateTimeFormatter`), `{qualifier}` (`reactor.version.qualifier`), and `{base}` (unqualified version).
 
 Custom examples in [gradle/reactor.properties](../gradle/reactor.properties):
 
@@ -80,7 +80,7 @@ Per-module override: `ext["versionFormat"] = "{revision}.{date:yyyyMMdd}"`. Buil
 | `--release-dry-run` | Run configured tasks and print planned version and tag without creating a tag |
 | `--push` | Push the annotated tag with `git push origin <tag>` |
 
-When no matching tag exists and `--release-version` is omitted, no bump flag tags `reactor.version.initial` as-is (`1.0.0`); `--patch`/`--minor`/`--major` increment from `reactor.version.initial` (`1.0.1`, `1.1.0`, `2.0.0`).
+When no matching tag exists and you omit `--release-version`, omitting a bump flag tags `reactor.version.initial` as-is (`1.0.0`), while `--patch`, `--minor`, and `--major` increment from `reactor.version.initial` (`1.0.1`, `1.1.0`, `2.0.0`).
 
 ### Fail-loud configuration contract
 
@@ -103,15 +103,15 @@ reactor.release.prepare.tasks.root=render-docs
 - `reactor.deps.binary` is non-empty
 - the target is not a git repo, has an active merge/rebase or uncommitted edits, or the tag already exists
 
-When `render-docs` is listed in `reactor.release.prepare.tasks*`, gradle runs it in `--check` mode automatically.
+If `reactor.release.prepare.tasks*` includes `render-docs`, gradle runs it in `--check` mode automatically.
 
 ### How `v{version}` aligns across versioning and publishing
 
 One `reactor.release.tag.format` value drives all three layers:
 
-- **Tagging (`prepareRelease`):** `v{version}` creates annotated tag `v1.2.0`
-- **Versioning ([VersionFormat.kt](../build-logic/src/main/kotlin/org/jbax/VersionFormat.kt)):** with `reactor.version.tag-based=true`, `{tag}` strips `v` to resolve `1.2.0` (and `1.2.0.3` three commits later)
-- **Publishing ([PublishingSupport.kt](../build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt)):** with `reactor.publish.require-tag=true`, remote `publish` accepts `HEAD` on `v1.2.0`
+- Tagging (`prepareRelease`): `v{version}` creates annotated tag `v1.2.0`
+- Versioning ([VersionFormat.kt](../build-logic/src/main/kotlin/org/jbax/VersionFormat.kt)): with `reactor.version.tag-based=true`, `{tag}` strips `v` to resolve `1.2.0` (and `1.2.0.3` three commits later)
+- Publishing ([PublishingSupport.kt](../build-logic/src/main/kotlin/org/jbax/PublishingSupport.kt)): with `reactor.publish.require-tag=true`, remote `publish` accepts `HEAD` on `v1.2.0`
 
 For multi-JDK backports from one repository, set `reactor.release.tag.format={module}_jdk{jdk}.{version}` so `text_jdk27.1.2.0` and `text_jdk21.1.2.0` stay distinct.
 

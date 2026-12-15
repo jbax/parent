@@ -17,14 +17,14 @@ dependencies {
 }
 ```
 
-Automatic build behavior (`./gradlew :regex:build`):
+Running `./gradlew :regex:build` handles six steps automatically:
 
-1. **Non-transitive:** embeds only explicitly declared jars
-2. **Package root calculation:** inspects `.class` entries for shortest owned roots (`relocationRoots` in [Helpers.kt](../build-logic/src/main/kotlin/org/jbax/Helpers.kt)), avoiding over-folding into JDK packages such as `org.w3c` and refusing classes already under `reactor.base.package`
-3. **Relocation:** rewrites classes into `<reactor.base.package>.<module>.shaded.<lib>` (for example `com.google.re2j.*` -> `com.acme.regex.shaded.re2j.*`)
-4. **JPMS compilation:** passes `--patch-module com.acme.regex=<relocated-classes-dir>` to `compileJava` and `javadoc` so sources import `com.acme.regex.shaded.re2j.*` directly
-5. **License metadata:** `writeShadeEmbedLicenses` copies `LICENSE*` and `NOTICE*` plus `RELOCATION.txt` into `META-INF/licenses/<lib>/`
-6. **Output jar:** `embedShadeEmbed` merges compiled and relocated classes into the main jar with zero runtime pom dependency on `com.google.re2j`
+1. Embeds only explicitly declared jars (non-transitive)
+2. Inspects `.class` entries for shortest owned package roots (`relocationRoots` in [Helpers.kt](../build-logic/src/main/kotlin/org/jbax/Helpers.kt)), avoiding over-folding into JDK packages such as `org.w3c` and refusing classes already under `reactor.base.package`
+3. Relocates classes into `<reactor.base.package>.<module>.shaded.<lib>` (for example `com.google.re2j.*` -> `com.acme.regex.shaded.re2j.*`)
+4. Passes `--patch-module com.acme.regex=<relocated-classes-dir>` to `compileJava` and `javadoc` so sources import `com.acme.regex.shaded.re2j.*` directly
+5. Runs `writeShadeEmbedLicenses` to copy `LICENSE*`, `NOTICE*`, and `RELOCATION.txt` into `META-INF/licenses/<lib>/`
+6. Runs `embedShadeEmbed` to merge compiled and relocated classes into the main jar with zero runtime pom dependency on `com.google.re2j`
 
 ## Strategy 2: Build an SPI bridge module keeping original packages (`shadeBundle`)
 
@@ -45,7 +45,7 @@ dependencies {
 }
 ```
 
-Automatic build behavior:
+When you build the module:
 
 1. Collects maven `groupId`s of `shadeBundle` dependencies (ignoring BOMs)
 2. Merges all jars from those groups into the outgoing artifact via `shadowJar` with `mergeServiceFiles()`, replacing `jar` on `apiElements` and `runtimeElements`

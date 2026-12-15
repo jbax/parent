@@ -6,7 +6,7 @@ Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 
 ## Part 1: Configuration files and layering
 
-Settings load in deterministic order; later layers override earlier ones:
+Settings load in fixed order, with later layers overriding earlier ones:
 
 ```text
 reactor.common.properties
@@ -40,7 +40,7 @@ my-workspace/
     src/main/java/                   # Java sources (plus optional src/testFixtures, src/jmh, src/*/groovy)
 ```
 
-Three top-level module plugins cover every module role:
+Each module applies one of three plugins:
 
 - `org.jbax.publishing-conventions`: public open-source library (`isOss = true`) with sources jar, javadoc jar, reproducible archives, optional OSGi manifest via `bnd`, bundled root `LICENSE*`/`COPYRIGHT*`/`NOTICE*`, maven pom metadata, and publishing tasks
 - `org.jbax.bom-conventions`: `java-platform` BOM module that auto-populates `api` constraints for every published OSS sibling module (respecting multi-repo versions and sliced views)
@@ -57,7 +57,7 @@ Automatic conventions wired by @@LINK(java-conventions.gradle.kts):
 
 ### Open-source vs. private modules
 
-Open-source modules (`org.jbax.publishing-conventions` or `ext["isOss"] = true`) receive numbered versions (`1.0.14` or git tag versions like `1.2.0`), join `releaseManifest` and `publicExport`, and populate BOMs. Private modules (`org.jbax.internal-conventions`) receive date-based versions like `2026.11.25` when `internal-release = "AUTO"` in @@LINK(gradle/release.versions.toml). See @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing).
+Open-source modules (`org.jbax.publishing-conventions` or `ext["isOss"] = true`) get numbered versions (`1.0.14` or git tag versions like `1.2.0`), join `releaseManifest` and `publicExport`, and populate BOMs. Private modules (`org.jbax.internal-conventions`) get date-based versions like `2026.11.25` when `internal-release = "AUTO"` in @@LINK(gradle/release.versions.toml). See @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing).
 
 ## Part 3: Declarative open-source and build properties
 
@@ -85,7 +85,7 @@ Every property lives in @@LINK(gradle/reactor.properties) and accepts CLI overri
 | `reactor.jmh.extend-test-classpath` | `false` | Extends `jmh` compile and runtime classpaths with `test` outputs and dependencies |
 | `reactor.test.framework` | `testng` (`testng`, `junit`, `none`) | Wires TestNG or JUnit Platform across `test` and `testFixtures` |
 | `reactor.test.max-heap` | blank | Default `maxHeapSize` (for example `2g`) on `Test` tasks unless overridden by `-Xmx` in `reactor.test.jvm-args` |
-| `reactor.test.jvm-args` | blank | Cascading `Test` JVM flags (`reactor.test.jvm-args.<module>[.<task>]`); applies `-Xms`/`-Xmx` to heap size and forwards remaining flags |
+| `reactor.test.jvm-args` | blank | Cascading `Test` JVM flags (`reactor.test.jvm-args.<module>[.<task>]`); see scoped resolution below |
 | `reactor.module.forbid-custom-tasks` | `false` | Fails module builds that register custom gradle tasks in `build.gradle.kts`, including delegated `registering`/`creating`, `tasks { ... }`, and local `apply(from = ...)` scripts (CLI overrides fail with `PROFILE_LOCKED` under a locked profile) |
 | `reactor.module.allow-custom-tasks.<module>` | blank | Per-module allowlist for `reactor.module.forbid-custom-tasks`: comma-separated task names or `true` (CLI overrides fail with `PROFILE_LOCKED` under a locked profile) |
 
@@ -103,7 +103,7 @@ reactor.test.jvm-args.core=none
 
 ## Part 4: Module Kotlin DSL reference
 
-@@LINK(ReactorDsl.kt) exposes module helpers inside `build.gradle.kts`. Each `*Modules(...)` helper resolves `<token>` as `:<token>` when that sibling folder exists, or `:<baseReactorName>-<token>` when prefixed; @@LINK(ReactorViewPlan.kt, ReactorViewPlanner) and @@LINK(CouplingReportTask.kt) trace the same edges:
+@@LINK(ReactorDsl.kt) exposes module helpers inside `build.gradle.kts`. Each `*Modules(...)` helper resolves `<token>` as `:<token>` when that sibling folder exists, or `:<baseReactorName>-<token>` when prefixed. @@LINK(ReactorViewPlan.kt, ReactorViewPlanner) and @@LINK(CouplingReportTask.kt) trace the same edges:
 
 | Helper | Scope | Behavior |
 |---|---|---|
@@ -142,7 +142,7 @@ Record the active branch and commit hash of every git repository under `reactor.
 
 ## Part 6: Adjusting memory and upgrading gradle
 
-Gradle uses a 4 GB daemon heap in @@LINK(gradle.properties). Override daemon heap for one command with `-Dorg.gradle.jvmargs`:
+Gradle uses a 4 GB daemon heap in @@LINK(gradle.properties). Override it for one command with `-Dorg.gradle.jvmargs`:
 
 ```bash
 GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx8g" ./gradlew build
