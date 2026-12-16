@@ -52,7 +52,7 @@ Check @@LINK(:base/src/main/java/com/acme/base/Strings.java, Strings).
 
 Ambiguous simple names fail the build and list every candidate. Disambiguate with a package (`com.acme.core.Greeter`), path, or module prefix (`core:Greeter`). `reactor.docs.link.mode=relative` (default) emits relative paths, while `scm` (with `reactor.scm.url` and `reactor.docs.scm.branch`) emits hosted git browse URLs and still verifies target files locally.
 
-## Step 3: Verified section links (`@@SECTION_LINK`)
+## Step 3: Verified section links (`@@SECTION_LINK`) and tables of contents (`@@TOC`)
 
 Link to same-page or cross-page headings (verified against target headings and converted to github anchor slugs):
 
@@ -60,6 +60,19 @@ Link to same-page or cross-page headings (verified against target headings and c
 Jump down to @@SECTION_LINK(Step 4: Injecting live code and config snippets).
 Or read @@SECTION_LINK(views-and-worktrees.md, Part 3: Full end-to-end isolated git worktree workflow).
 ```
+
+Generate a verified table of contents on its own line with `@@TOC`:
+
+```markdown
+@@TOC                                        # current document outline (H2..H3, default depth=3)
+@@TOC(depth=2)                               # current document outline up to H2
+@@TOC(migration.md, views-and-worktrees.md)  # multi-file titles + H2 sublists (default depth=2)
+@@TOC(*, depth=3)                            # all other templates in docs/templates/ up to H3
+```
+
+- `@@TOC` or `@@TOC()` lists the current document's `H2..H3` headings (`depth=3` by default)
+- `@@TOC(file1.md, file2.md)` or `@@TOC(*)` lists each target template's `H1` title with indented subsection links (`depth=2` by default; `*` expands to every other `.md` template in `docs/templates/`)
+- Optional `depth=N` (`1..6`) sets the maximum heading level included (`depth=1` in a multi-file TOC lists only page titles)
 
 ## Step 4: Injecting live code and config snippets
 
@@ -143,6 +156,7 @@ Live example from @@LINK(templates/reactor.properties.public):
 - missing target file or unknown module prefix (`@@LINK`, `@@INCLUDE_*`, `@@RENDER_CONTENT`, `@@EMBED`)
 - ambiguous bare filename
 - missing heading in `@@SECTION_LINK`
+- missing template file or out-of-range `depth` (outside `1..6`) in `@@TOC`
 - missing `##CODE_START`, `##CODE_END`, or tagged snippet markers
 - out-of-bounds line range in `@@INCLUDE_CONTENT`
 - unknown key in `@@PROPERTY(...)` or unknown `@@DIRECTIVE(...)`

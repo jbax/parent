@@ -271,4 +271,118 @@ class RenderDocsDriftTest {
 		assertTrue(template.readText().contains("New template intro."), "conflict must never overwrite template edits")
 		assertFalse(template.readText().contains("Direct readme closing edit."), "conflict must not blindly merge rendered prose over edited template")
 	}
+
+	@Test
+	fun `TOC directive renders self outline, multi-file nested sublists, wildcard, and depth limits`() {
+		val (parent, mod, template) = setupDocProject()
+		val templatesDir = mod.dir("docs/templates")
+		File(templatesDir, "alpha.md").writeText(
+			"""
+			# Alpha guide
+
+			## Setup
+
+			### Details
+
+			## Usage
+			""".trimIndent() + "\n"
+		)
+		File(templatesDir, "beta.md").writeText(
+			"""
+			# Beta reference
+
+			@@TOC
+
+			## Overview
+
+			### Deep note
+
+			#### Ignored at default depth
+
+			## Examples
+			""".trimIndent() + "\n"
+		)
+		template.writeText(
+			"""
+			# Demo README
+
+			## Guides
+
+			@@TOC(beta.md, alpha.md)
+
+			## All guides deep
+
+			@@TOC(*, depth=3)
+			""".trimIndent() + "\n"
+		)
+
+		runRender(parent, mod)
+		runRender(parent, mod, checkOnly = true)
+
+		val renderedReadme = File(mod, "README.md").readText()
+		assertTrue(
+			renderedReadme.contains(
+				"""
+				## Guides
+
+				- [Beta reference](docs/beta.md)
+				  - [Overview](docs/beta.md#overview)
+				  - [Examples](docs/beta.md#examples)
+				- [Alpha guide](docs/alpha.md)
+				  - [Setup](docs/alpha.md#setup)
+				  - [Usage](docs/alpha.md#usage)
+				""".trimIndent()
+			),
+			renderedReadme
+		)
+		assertTrue(
+			renderedReadme.contains(
+				"""
+				## All guides deep
+
+				- [Alpha guide](docs/alpha.md)
+				  - [Setup](docs/alpha.md#setup)
+				    - [Details](docs/alpha.md#details)
+				  - [Usage](docs/alpha.md#usage)
+				- [Beta reference](docs/beta.md)
+				  - [Overview](docs/beta.md#overview)
+				    - [Deep note](docs/beta.md#deep-note)
+				  - [Examples](docs/beta.md#examples)
+				""".trimIndent()
+			),
+			renderedReadme
+		)
+
+		val renderedBeta = File(mod, "docs/beta.md").readText()
+		assertTrue(
+			renderedBeta.contains(
+				"""
+				# Beta reference
+
+				- [Overview](#overview)
+				  - [Deep note](#deep-note)
+				- [Examples](#examples)
+				""".trimIndent()
+			),
+			renderedBeta
+		)
+		assertFalse(renderedBeta.contains("Ignored at default depth](#"), renderedBeta)
+
+		/// Reverse-sync preserves @@TOC directive while rescuing surrounding prose.
+		File(mod, "README.md").writeText(renderedReadme.replace("# Demo README", "# Updated Demo README"))
+		expectRenderFailure(parent, mod, "Direct edit detected")
+		val rescued = template.readText()
+		assertTrue(rescued.contains("# Updated Demo README"), rescued)
+		assertTrue(rescued.contains("@@TOC(beta.md, alpha.md)"), rescued)
+	}
+
+	@Test
+	fun `TOC directive rejects unknown target files and out-of-range depths`() {
+		val (parent, mod, template) = setupDocProject()
+		template.writeText("# Demo\n\n@@TOC(missing.md)\n")
+		expectRenderFailure(parent, mod, "TOC target file 'missing.md' not found")
+
+		template.writeText("# Demo\n\n@@TOC(depth=9)\n")
+		expectRenderFailure(parent, mod, "Invalid depth '9'")
+	}
 }
