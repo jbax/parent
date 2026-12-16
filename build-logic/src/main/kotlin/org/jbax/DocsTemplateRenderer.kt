@@ -33,7 +33,7 @@ internal sealed class TemplateSegment {
 	data class Injected(val lineNo: Int, val templateLine: String, val renderedLines: List<String>) : TemplateSegment()
 }
 
-internal data class HeadingInfo(val title: String, val normalizedKey: String, val slug: String)
+internal data class HeadingInfo(val title: String, val normalizedKey: String, val slug: String, val level: Int = 1)
 
 internal data class RenderedDocument(val rendered: String, val segments: List<TemplateSegment>)
 
@@ -118,7 +118,7 @@ internal fun Project.collectDocProperties(): Map<String, String> = getReactorCon
 	}
 }
 
-/// Expands Markdown documentation templates (`@@INCLUDE_*`, `@@RENDER_CONTENT`, `@@EMBED`, `@@LINK`, `@@SECTION_LINK`, `@@PROPERTY`)
+/// Expands Markdown documentation templates (`@@INCLUDE_*`, `@@RENDER_CONTENT`, `@@EMBED`, `@@TOC`, `@@LINK`, `@@SECTION_LINK`, `@@PROPERTY`)
 /// and verifies every generated relative link and heading anchor.
 internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 	private data class TemplateUnit(val lineNo: Int, val templateLine: String, var isInjected: Boolean, var renderedLines: List<String>)
@@ -196,7 +196,9 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 		forEachMarkdownLine(template.readUtf8Lines(), onFence = { lineNo, rawLine -> units += TemplateUnit(lineNo, rawLine, false, listOf(rawLine)) }) { lineNo, rawLine ->
 			at(template, lineNo) {
 				val trimmed = rawLine.trim()
-				if (trimmed.startsWith("@@") && KNOWN_INLINE_DIRECTIVES.none { trimmed.startsWith("@@$it(") }) {
+				if (trimmed == "@@TOC" || trimmed.startsWith("@@TOC(")) {
+					units += TemplateUnit(lineNo, rawLine, true, listOf(trimmed))
+				} else if (trimmed.startsWith("@@") && KNOWN_INLINE_DIRECTIVES.none { trimmed.startsWith("@@$it(") }) {
 					val blockOut = StringBuilder()
 					handleBlockDirective(blockOut, trimmed, destFile, activeStack)
 					units += TemplateUnit(lineNo, rawLine, true, splitNormalizedLines(normalizeNewlines(blockOut.toString())))
@@ -213,10 +215,14 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 		var inFence = false
 		expanded.units.forEach { unit ->
 			val updatedLines = at(expanded.template, unit.lineNo) {
-				unit.renderedLines.map { line ->
-					if (line.trim().startsWith("```")) { inFence = !inFence; line }
-					else if (inFence) line
-					else resolveSectionLinksInLine(line, expanded.headings, expanded.template, expanded.destFile, expandedByTemplate)
+				if (unit.isInjected && unit.renderedLines.size == 1 && (unit.renderedLines[0] == "@@TOC" || unit.renderedLines[0].startsWith("@@TOC("))) {
+					renderTocDirective(unit.renderedLines[0], expanded, expandedByTemplate)
+				} else {
+					unit.renderedLines.map { line ->
+						if (line.trim().startsWith("```")) { inFence = !inFence; line }
+						else if (inFence) line
+						else resolveSectionLinksInLine(line, expanded.headings, expanded.template, expanded.destFile, expandedByTemplate)
+					}
 				}
 			}
 			if (updatedLines != unit.renderedLines) { unit.isInjected = true; unit.renderedLines = updatedLines }
@@ -324,6 +330,63 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 			if (name !in KNOWN_INLINE_DIRECTIVES) err("Unknown documentation directive: @@$name")
 		}
 		result
+	}
+
+	private fun renderTocDirective(line: String, current: ExpandedTemplate, expandedByTemplate: Map<File, ExpandedTemplate>): List<String> {
+		val rawArgs = when {
+			line == "@@TOC" -> ""
+			DIRECTIVE_CALL.matchEntire(line) != null -> DIRECTIVE_CALL.matchEntire(line)!!.groupValues[2]
+			else -> { err("Invalid directive syntax: $line"); return listOf(line) }
+		}
+		var explicitDepth: Int? = null
+		val targetSpecs = mutableListOf<String>()
+		for (arg in parseCsvList(rawArgs)) {
+			if (arg.startsWith("depth=", ignoreCase = true)) {
+				val parsed = arg.substringAfter('=').trim().toIntOrNull()
+				if (parsed == null || parsed !in 1..6) {
+					err("Invalid depth '${arg.substringAfter('=').trim()}' in $line (expected 1..6).")
+					return listOf(line)
+				}
+				explicitDepth = parsed
+			} else {
+				targetSpecs += arg
+			}
+		}
+
+		if (targetSpecs.isEmpty()) {
+			val maxDepth = explicitDepth ?: 3
+			val selected = current.headings.filter { it.level in 2..maxDepth }
+			if (selected.isEmpty()) return emptyList()
+			val minLevel = selected.minOf { it.level }
+			return selected.map { h -> "${"  ".repeat(h.level - minLevel)}- [${h.title}](#${h.slug})" }
+		}
+
+		val maxDepth = explicitDepth ?: 2
+		val targets = mutableListOf<File>()
+		for (spec in targetSpecs) {
+			if (spec == "*") {
+				allTemplates.filter { it.canonicalFile != current.template.canonicalFile }.forEach { targets += it.canonicalFile }
+			} else {
+				val resolved = resolvePath(templatesDir, spec).canonicalFile
+				if (!resolved.isFile || resolved !in expandedByTemplate) {
+					errOpts("TOC target file '$spec' not found under ${templatesDir.invariantRelativePath(request.projDir)}.", "Available template files", allTemplates.map { it.relativeTo(templatesDir).unixPath }, 30)
+					return listOf(line)
+				}
+				targets += resolved
+			}
+		}
+
+		val out = mutableListOf<String>()
+		targets.distinct().forEach { targetFile ->
+			val target = expandedByTemplate.getValue(targetFile)
+			val relHref = current.destFile.parentFile.relativeUnixPathTo(target.destFile)
+			val h1 = target.headings.firstOrNull { it.level == 1 }
+			out += "- [${h1?.title ?: targetFile.nameWithoutExtension}]($relHref)"
+			target.headings.filter { it.level in 2..maxDepth }.forEach { h ->
+				out += "${"  ".repeat(h.level - 1)}- [${h.title}]($relHref#${h.slug})"
+			}
+		}
+		return out
 	}
 
 	private fun lookupHeadingOrRecordError(heading: String, headings: List<HeadingInfo>, targetLabel: String): HeadingInfo? {
@@ -527,7 +590,7 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 				})
 				val title = sb.toString().trim()
 				val key = normalizeHeadingKey(title)
-				if (title.isNotEmpty() && seen.add(key)) headings += HeadingInfo(title, key, toGithubAnchor(title))
+				if (title.isNotEmpty() && seen.add(key)) headings += HeadingInfo(title, key, toGithubAnchor(title), heading.level)
 			}
 		})
 		return headings
