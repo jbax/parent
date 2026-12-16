@@ -6,27 +6,30 @@ Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
 ## Part 1: Open-source vs. private modules and version numbers
 
-[VersionFormat.kt](../build-logic/src/main/kotlin/org/jbax/VersionFormat.kt) computes versions from `ext["isOss"] = true` in `build.gradle.kts` and `reactor.version.tag-based` in [gradle/reactor.properties](../gradle/reactor.properties).
+[VersionFormat.kt](../build-logic/src/main/kotlin/org/jbax/VersionFormat.kt) computes versions from `reactorModule { isOss.set(true) }` (or `org.jbax.publishing-conventions`) in `build.gradle.kts` and `reactor.version.tag-based` in [gradle/reactor.properties](../gradle/reactor.properties).
 
 ### Private / internal modules
 
-Modules without `ext["isOss"] = true` use `internal-release` from [gradle/release.versions.toml](../gradle/release.versions.toml):
+Modules without `isOss.set(true)` use `internal-release` from [gradle/release.versions.toml](../gradle/release.versions.toml):
 
 - `internal-release = "AUTO"` applies `reactor.version.format.internal` (default `{date:yyyy.MM.dd}`, producing `2026.11.25`)
 - Set a literal or custom template directly, such as `2.4.0-SNAPSHOT` or `{date:yyyyMMdd}-{sha}`
 
 ### Open-source modules
 
-Mark published libraries with `org.jbax.publishing-conventions` or `ext["isOss"] = true` in `build.gradle.kts`:
+Mark published libraries with `org.jbax.publishing-conventions` or `reactorModule { isOss.set(true) }` in `build.gradle.kts`:
 
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
-ext["isOss"] = true
+
+reactorModule {
+	isOss.set(true)
+}
 ```
 
 Open-source versioning modes in [gradle/reactor.properties](../gradle/reactor.properties):
 
-1. Commit-count mode (`reactor.version.tag-based=false`): applies `reactor.version.format.revision` (default `{revision}.{distance}`, producing `1.0.14` at 14 commits after a tag, or `1.0.0` on an exact tag). Default `revision` lives in [gradle/release.versions.toml](../gradle/release.versions.toml); override per module with `ext["revision"] = "2.0"`.
+1. Commit-count mode (`reactor.version.tag-based=false`): applies `reactor.version.format.revision` (default `{revision}.{distance}`, producing `1.0.14` at 14 commits after a tag, or `1.0.0` on an exact tag). Default `revision` lives in [gradle/release.versions.toml](../gradle/release.versions.toml); override per module with `reactorModule { revision.set("2.0") }`.
 2. Tag-based mode (`reactor.version.tag-based=true`): matches git tags against `reactor.release.tag.format` (for example `v{version}` -> `v1.2.0`, or `{module}_jdk{jdk}.{version}` / blank -> `text_jdk27.1.2.0` on java 27 or `text_jdk21.1.2.0` on java 21):
    - Exact matching tag at `HEAD`: `reactor.version.format.tag` (default `{tag}` -> `1.2.0`)
    - Commits after a tag: `reactor.version.format.untagged` (default `{tag}.{distance}` -> `1.2.0.3`)
@@ -46,7 +49,7 @@ Inside a git worktree clone, `reactor.version.qualifier` appends a `yyMMddHHmm` 
 | `reactor.version.format.internal` | `{date:yyyy.MM.dd}` |
 | `reactor.version.format.qualified` | `{base}-{qualifier}` |
 
-Git and version placeholders: `{revision}` (`ext["revision"]` or `release.versions.toml`), `{tag}` (nearest matching git tag or `reactor.version.initial`), `{initial}` (`reactor.version.initial`), `{distance}` (commits since tag or total commits), `{commits}` (total commits), `{sha}` (short hash), and `{branch}` (sanitized branch or `detached`). Build and formatting placeholders: `{jdk}` (target java version, currently 27), `{module}` (module name), `{date}` / `{date:<pattern>}` (`DateTimeFormatter`), `{qualifier}` (`reactor.version.qualifier`), and `{base}` (unqualified version).
+Git and version placeholders: `{revision}` (`reactorModule { revision.set(...) }` or `release.versions.toml`), `{tag}` (nearest matching git tag or `reactor.version.initial`), `{initial}` (`reactor.version.initial`), `{distance}` (commits since tag or total commits), `{commits}` (total commits), `{sha}` (short hash), and `{branch}` (sanitized branch or `detached`). Build and formatting placeholders: `{jdk}` (target java version, currently 27), `{module}` (module name), `{date}` / `{date:<pattern>}` (`DateTimeFormatter`), `{qualifier}` (`reactor.version.qualifier`), and `{base}` (unqualified version).
 
 Custom examples in [gradle/reactor.properties](../gradle/reactor.properties):
 
@@ -57,7 +60,7 @@ reactor.version.format.revision={revision}.{commits}
 reactor.version.format.qualified={base}.{qualifier}
 ```
 
-Per-module override: `ext["versionFormat"] = "{revision}.{date:yyyyMMdd}"`. Built jars record `Implementation-Title`, `Implementation-Version`, `Build-Time`, and `Build-Number` in `META-INF/MANIFEST.MF`.
+Per-module override: `reactorModule { versionFormat.set("{revision}.{date:yyyyMMdd}") }`. Built jars record `Implementation-Title`, `Implementation-Version`, `Build-Time`, and `Build-Number` in `META-INF/MANIFEST.MF`.
 
 ## Part 2: Preparing and tagging releases with `prepareRelease`
 
@@ -149,7 +152,7 @@ benchmark = "benchmark_jdk27.1.0.0"
 
 ### Main dependencies vs. test-only dependencies
 
-- `[dependencies]`: `api`, `implementation`, and `runtimeOnly` project dependencies published in the maven pom. Must be acyclic, git repos, and `ext["isOss"] = true` (pass `-Preactor.release.require-oss=false` for internal releases).
+- `[dependencies]`: `api`, `implementation`, and `runtimeOnly` project dependencies published in the maven pom. Must be acyclic, git repos, and open-source (`org.jbax.publishing-conventions` or `reactorModule { isOss.set(true) }`; pass `-Preactor.release.require-oss=false` for internal releases).
 - `[test-dependencies]`: test-only project dependencies (cycles allowed; omitted from published poms). Resolved in order: `-Preactor.release.tags.file=...`, exact `<dep>_jdk<N>.*` tag at `HEAD`, or current `HEAD` commit hash.
 
 Every listed project must exist in the workspace with a `.git` folder.
@@ -200,7 +203,7 @@ When `targetJdk` is below `reactor.baseline.jdk`:
 1. `compileJava` passes `--release 21` (keep syntax backports on a `backport/jdk21` branch if needed)
 2. [TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) runs `test` on a JDK 21 toolchain (pass `-Preactor.test.use-build-jdk=true` to run tests on the build JDK)
 3. `javadoc` stays on the latest build JDK for Java 23+ markdown javadoc (`///`)
-4. Published artifacts append `-jdk21` (`text-jdk21`, `text-jdk21-shaded.jar` when `ext["shade"] = true`), rewrite same-group internal pom dependencies to `*-jdk21`, and disable `.module` metadata (inspect with `./gradlew -PtargetJdk=21 :text:generatePomFileForMavenPublication`)
+4. Published artifacts append `-jdk21` (`text-jdk21`, `text-jdk21-shaded.jar` when `reactorModule { shade.set(true) }` is set), rewrite same-group internal pom dependencies to `*-jdk21`, and disable `.module` metadata (inspect with `./gradlew -PtargetJdk=21 :text:generatePomFileForMavenPublication`)
 
 ### End-to-end backport release flow
 
@@ -296,7 +299,7 @@ Place private test suites in a sibling `<module>-tests` folder with `src/test/ja
 
 ### Exporting a clean public folder
 
-Copy an `ext["isOss"] = true` module stripped of `src/test`, `.git`, `build/`, `.gradle/`, `.idea/`, `.env`, and `*.secrets.properties` with [publicExport](../build-logic/src/main/kotlin/org/jbax/ReactorRootTasks.kt):
+Copy an open-source (`org.jbax.publishing-conventions` or `reactorModule { isOss.set(true) }`) module stripped of `src/test`, `.git`, `build/`, `.gradle/`, `.idea/`, `.env`, and `*.secrets.properties` with [publicExport](../build-logic/src/main/kotlin/org/jbax/ReactorRootTasks.kt):
 
 ```bash
 ./gradlew publicExport --module=text --output=/tmp/export/text
