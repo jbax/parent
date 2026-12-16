@@ -19,7 +19,7 @@ The [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience
 | `resilience4j-bom` | `80` LOC | `1` LOC | Auto-populated BOM |
 | Full test suite | `4m 46s` | `48s` | `3.9x-5.9x` faster (`2,611/2,611` pass, `+74` Micronaut tests fixed) |
 | JMH benchmarks (`src/jmh`) | Third-party plugin | Built-in | `5/5` modules (`29` benchmarks) |
-| Partial view (`circuitbreaker` + `retry`) | `29` modules (`18s`) | `4/29` modules | Configured in `387 ms`, all `386` tests in `9.95s` |
+| Partial view (`circuitbreaker` + `retry`) | `29` modules (`18s`) | `4/29` modules | Configured in `326 ms` (configuration cache reuse), all `386` tests in `9.95s` |
 
 ## Three adoption paths
 
@@ -73,5 +73,19 @@ Backport release flow in a worktree clone:
 @@EMBED(docs/assets/backport-release.gif, Backport flow in a worktree clone from a JDK 21 fix to the cleanup of the clone)
 
 </details>
+
+## Documentation
+
+| Guide | Key sections |
+|---|---|
+| @@SECTION_LINK(case-study-resilience4j.md, Case study: migrating resilience4j onto parent) | @@SECTION_LINK(case-study-resilience4j.md, Reproduce this case study); @@SECTION_LINK(case-study-resilience4j.md, Scorecard: upstream vs. parent); @@SECTION_LINK(case-study-resilience4j.md, Side-by-side before vs. after snippets) |
+| @@SECTION_LINK(migration.md, Migrating existing gradle, maven, and monorepo projects) | @@SECTION_LINK(migration.md, Part 1: Creating a new workspace from scratch); @@SECTION_LINK(migration.md, Part 2: Migrating an existing multi-module gradle repository); @@SECTION_LINK(migration.md, Part 3: Migrating from maven); @@SECTION_LINK(migration.md, Part 4: Monorepos and nested multi-project gradle builds) |
+| @@SECTION_LINK(configuration-and-audits.md, Configuration, module DSL, and workspace audits) | @@SECTION_LINK(configuration-and-audits.md, Part 1: Configuration files and layering); @@SECTION_LINK(configuration-and-audits.md, Part 3: Declarative open-source and build properties); @@SECTION_LINK(configuration-and-audits.md, Part 4: Module Kotlin DSL reference); @@SECTION_LINK(configuration-and-audits.md, Part 5: Checking workspace health and saving a commit snapshot) |
+| @@SECTION_LINK(fast-builds-and-profiles.md, Fast builds, named profiles, and binary dependencies) | @@SECTION_LINK(fast-builds-and-profiles.md, Part 2: Explicit configuration and CLI overrides); @@SECTION_LINK(fast-builds-and-profiles.md, Part 3: Named build profiles); @@SECTION_LINK(fast-builds-and-profiles.md, Part 4: Binary jar dependency substitution (reactor.deps.binary)) |
+| @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones) | @@SECTION_LINK(views-and-worktrees.md, Part 2: Creating a smaller workspace folder); @@SECTION_LINK(views-and-worktrees.md, Part 3: Full end-to-end isolated git worktree workflow); @@SECTION_LINK(views-and-worktrees.md, Part 4: Structural refactors (splitting and retiring modules)); @@SECTION_LINK(views-and-worktrees.md, Part 5: Standalone git worktree sessions) |
+| @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing) | @@SECTION_LINK(releases-and-backports.md, Part 2: Preparing and tagging releases with prepareRelease); @@SECTION_LINK(releases-and-backports.md, Part 3: Reproducible releases); @@SECTION_LINK(releases-and-backports.md, Part 4: Building and publishing older java versions); @@SECTION_LINK(releases-and-backports.md, Part 5: Publish safety checks, maven central, private servers, and secrets) |
+| @@SECTION_LINK(shading-and-jpms.md, Shading and non-modular dependencies) | @@SECTION_LINK(shading-and-jpms.md, Strategy 1: Embed and relocate a non-JPMS library inside your module (shadeEmbed)); @@SECTION_LINK(shading-and-jpms.md, Strategy 2: Build an SPI bridge module keeping original packages (shadeBundle)); @@SECTION_LINK(shading-and-jpms.md, Strategy 3: Executable CLI and Java agent fat jars (reactorModule { shade.set(true) })) |
+| @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits) | @@SECTION_LINK(quality-and-coupling.md, Part 1: Inspecting module and library dependencies); @@SECTION_LINK(quality-and-coupling.md, Part 2: Static analysis and coverage (SpotBugs, CPD, JaCoCo)); @@SECTION_LINK(quality-and-coupling.md, Part 3: Structural JPMS coupling audit and interactive browser viewer) |
+| @@SECTION_LINK(writing-documentation.md, Writing live documentation with render-docs) | @@SECTION_LINK(writing-documentation.md, Step 1: Organize your module's templates); @@SECTION_LINK(writing-documentation.md, Step 4: Injecting live code and config snippets); @@SECTION_LINK(writing-documentation.md, Step 6: Build-failure guarantees); @@SECTION_LINK(writing-documentation.md, Step 7: Direct-edit protection, --check mode, and optional release checks) |
 
 This page was generated from @@LINK(docs/templates/README.md) using `./gradlew :render-docs`.
