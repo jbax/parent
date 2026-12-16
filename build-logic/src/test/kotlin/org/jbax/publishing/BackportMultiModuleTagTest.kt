@@ -16,16 +16,7 @@ class BackportMultiModuleTagTest : WireMockPublishingTest() {
 			deleteOnExit()
 		}
 		projectDir.writeStandardGitIgnore()
-		File(projectDir, "settings.gradle.kts").writeText("""
-			rootProject.name = "reactor"
-			include(":base", ":text")
-			dependencyResolutionManagement {
-				versionCatalogs {
-					create("release") { version("revision", "0.0.0") }
-					create("libs") { version("java", "27") }
-				}
-			}
-		""".trimIndent())
+		projectDir.writeInlineCatalogSettings("reactor", beforeCatalog = "include(\":base\", \":text\")", revision = "0.0.0")
 		File(projectDir, "build.gradle.kts").writeText("allprojects { group = \"org.jbax\" }\n")
 		listOf("base", "text").forEach { module ->
 			File(projectDir, module).mkdirs()
@@ -51,7 +42,7 @@ class BackportMultiModuleTagTest : WireMockPublishingTest() {
 			moduleDir.writeStandardGitIgnore()
 			moduleDir.gitInitAndCommit().run("tag", "${module}_jdk21.1.0.0")
 		}
-		val result = projectDir.gradleRunner(":text:publishMavenPublicationToBackportRepository", "-PtargetJdk=21").buildOk()
+		projectDir.gradleRunner(":text:publishMavenPublicationToBackportRepository", "-PtargetJdk=21").buildOk()
 		val pom = server.allServeEvents.map { it.request }.first { it.url.endsWith(".pom") }
 		assertTrue(pom.url.endsWith("text-jdk21-1.0.0.pom"), pom.url)
 		assertTrue(pom.bodyAsString.contains("<artifactId>base-jdk21</artifactId>"), pom.bodyAsString)

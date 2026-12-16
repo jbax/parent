@@ -56,3 +56,5 @@ gradle/profiles.local.properties
 # Local credentials must live outside the repository; never commit them.
 *secrets*.properties
 secrets/
+**/.cache/
+

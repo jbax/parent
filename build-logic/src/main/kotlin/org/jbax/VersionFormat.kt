@@ -51,14 +51,6 @@ object VersionFormat {
 			format.substring(idx + "{version}".length).replace("{module}", module).replace("{jdk}", jdkStr)
 	}
 
-	fun resolveTagPrefix(format: String, module: String, jdk: Int?): String = splitTagFormat(format, module, jdk).first
-	fun resolveTagSuffix(format: String, module: String, jdk: Int?): String = splitTagFormat(format, module, jdk).second
-
-	fun formatTag(format: String, module: String, jdk: Int?, version: String): String {
-		val (prefix, suffix) = splitTagFormat(format, module, jdk)
-		return "$prefix$version$suffix"
-	}
-
 	internal fun parseSemVer(raw: String): SemVer? {
 		val match = semVerRegex.matchEntire(raw.trim()) ?: return null
 		return SemVer(match.groupValues[1].toIntOrNull() ?: return null, match.groupValues[2].toIntOrNull() ?: return null, match.groupValues[3].toIntOrNull() ?: return null)
@@ -138,7 +130,7 @@ internal fun Project.resolveModuleVersionFor(
 	)
 
 	val baseVersion = VersionFormat.render(baseTemplate, tokens)
-	val effectiveQualifier = if (reactorViewKind() == ReactorViewKind.WORKTREE && releaseInfo.exactTag != null) "" else qualifier
+	val effectiveQualifier = if (tagBased && qualifier.isNotBlank() && reactorViewKind() == ReactorViewKind.WORKTREE && releaseInfo.exactTag != null) "" else qualifier
 	val resolved = if (effectiveQualifier.isBlank()) baseVersion
 	else VersionFormat.render(config.value(ReactorConfig.KEY_VERSION_FORMAT_QUALIFIED, "{base}-{qualifier}"), tokens + ("base" to { baseVersion }) + ("qualifier" to { effectiveQualifier }))
 	if (log) {
@@ -153,19 +145,27 @@ internal fun Project.resolveModuleVersionFor(
 }
 
 /// Computes and prints the resolved module version from Git tags/commits and configured format templates.
-internal fun Project.resolveModuleVersion(): String =
-	resolveModuleVersionFor(name, projectDir, extraBoolean("isOss"), extraString("revision"), extraString("versionFormat"), log = true)
+internal fun Project.resolveModuleVersion(): String {
+	val ext = reactorModuleExtension()
+	return resolveModuleVersionFor(name, projectDir, ext.isOss.get(), ext.revision.orNull, ext.versionFormat.orNull, log = true)
+}
 
 /// Computes module versions from Git metadata and stamps `Jar` manifest version/build attributes.
 class VersioningConventionsPlugin : Plugin<Project> {
 	override fun apply(project: Project) = with(project) {
-		afterEvaluate { version = resolveModuleVersion() }
+		val resolvedVersionProp = objects.property(String::class.java).convention(project.version.toString())
+		afterEvaluate {
+			val resolved = resolveModuleVersion()
+			version = resolved
+			resolvedVersionProp.set(resolved)
+			resolvedVersionProp.finalizeValue()
+		}
 		tasks.withType(Jar::class.java).configureEach {
-			val versionProvider = provider { version.toString() }
+			inputs.property("implementationVersion", resolvedVersionProp)
 			doFirst {
 				val built = Instant.now()
 				manifest.attributes(mapOf(
-					"Implementation-Version" to versionProvider.get(),
+					"Implementation-Version" to resolvedVersionProp.get(),
 					"Build-Time" to built.toString(),
 					"Build-Number" to BUILD_NUMBER_FORMAT.format(built)
 				))

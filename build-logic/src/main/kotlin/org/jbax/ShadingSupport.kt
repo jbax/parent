@@ -4,6 +4,7 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.*
 import org.gradle.api.*
 import org.gradle.api.artifacts.*
 import org.gradle.api.file.*
+import org.gradle.api.provider.*
 import org.gradle.api.tasks.*
 import org.gradle.api.tasks.compile.*
 import org.gradle.api.tasks.javadoc.*
@@ -13,14 +14,91 @@ import java.io.*
 import java.util.zip.*
 
 private val SHADE_LICENSE_NAMES = setOf("LICENSE", "LICENSE.TXT", "NOTICE", "NOTICE.TXT")
+private val JAR_LIBRARY_VERSION_REGEX = Regex("(?i)-\\d+(?:\\.\\d+)*(?:[.-][A-Za-z0-9]+)*\\.jar$")
 
-private class ShadeEmbedSpec(val jar: File, val relocations: List<Pair<String, String>>, val libName: String) {
+/// Finds the longest shared package prefix across `packages`.
+fun findCommonPackagePrefix(packages: Set<String>): String {
+	if (packages.isEmpty()) return ""
+	var prefix = packages.first()
+	for (pkg in packages) {
+		while (!pkg.startsWith(prefix)) {
+			prefix = prefix.substringBeforeLast(".", "")
+			if (prefix.isEmpty()) break
+		}
+	}
+	return prefix
+}
+
+/// Shortest owned packages covering `packages` so unrelated JDK roots are never relocated.
+fun relocationRoots(packages: Set<String>): Set<String> {
+	val roots = mutableSetOf<String>()
+	for (pkg in packages.sortedBy { it.length }) {
+		if (roots.none { pkg == it || pkg.startsWith("$it.") }) roots.add(pkg)
+	}
+	return roots
+}
+
+fun jarLibraryName(jar: File): String = jar.name.replace(JAR_LIBRARY_VERSION_REGEX, "")
+
+/// Package names of all `.class` entries inside `jar` (excluding `module-info`).
+fun packagesInJar(jar: File): Set<String> = mutableSetOf<String>().also { packages ->
+	ZipFile(jar).use { zip ->
+		zip.entries().asSequence()
+			.filter { !it.isDirectory && it.name.endsWith(".class") && !it.name.endsWith("module-info.class") && !it.name.startsWith("META-INF/") }
+			.forEach { entry ->
+				val slash = entry.name.lastIndexOf('/')
+				if (slash > 0) packages.add(entry.name.substring(0, slash).replace('/', '.'))
+			}
+	}
+}
+
+private data class ShadeEmbedSpec(val jar: File, val relocations: List<Pair<String, String>>, val libName: String) : Serializable {
 	fun formatRelocations(separator: String = ", ", arrow: String = " -> "): String =
 		relocations.joinToString(separator) { "${it.first}$arrow${it.second}" }
 }
 
+private fun configurePostShadeRelocation(
+	task: ShadowJar,
+	shadeTargets: List<String>,
+	mainSourceFiles: FileCollection,
+	runtimeFiles: FileCollection,
+	reactorBasePackage: String,
+	relocationPrefix: String
+) {
+	task.doFirst {
+		shadeTargets.forEach { className ->
+			val path = className.replace(".", "/") + ".java"
+			if (mainSourceFiles.none { it.path.endsWith(path) }) fail("BUILD FAILURE: Shading target class [$className] not found in sources.")
+		}
+		val libsToShade = mutableSetOf<String>()
+		runtimeFiles.files.filter { it.isFile && it.extension == "jar" }.forEach { depFile ->
+			val commonPrefix = findCommonPackagePrefix(packagesInJar(depFile))
+			if (commonPrefix.isNotEmpty() && !commonPrefix.startsWith(reactorBasePackage)) libsToShade.add(commonPrefix)
+		}
+		val shadow = this as ShadowJar
+		libsToShade.forEach { lib -> shadow.relocate(lib, "$reactorBasePackage.$relocationPrefix.shaded.${lib.substringAfterLast(".")}") }
+	}
+}
+
+private fun configureShadeEmbedLicenseAction(task: Task, licenseDir: Provider<Directory>, specs: List<ShadeEmbedSpec>) {
+	task.doLast {
+		val out = licenseDir.file
+		specs.forEach { spec ->
+			val libDir = (out / "META-INF/licenses/${spec.libName}").ensureDir()
+			(libDir / "RELOCATION.txt").writeUtf8(spec.formatRelocations("\n") + "\n")
+			ZipFile(spec.jar).use { zip ->
+				zip.entries().asSequence()
+					.filter { !it.isDirectory && it.name.substringAfterLast('/').uppercase() in SHADE_LICENSE_NAMES }
+					.forEach { entry ->
+						zip.getInputStream(entry).use { input -> (libDir / entry.name.substringAfterLast('/')).outputStream().use { input.copyTo(it) } }
+					}
+			}
+		}
+	}
+}
+
 /// Wires `postShadeJar` (when `ext["shade"] = true`), `shadeEmbed`, and `shadeBundle` for this module.
-internal fun Project.configureReactorShading() {
+internal fun Project.configureReactorShading(archiveOps: ArchiveOperations) {
 	val projectPathNamespace = name.replace("-", ".")
 	val reactorBasePackage = getReactorConfig().basePackage
 	val shadedBase = if (projectPathNamespace.endsWith(".shaded")) "$reactorBasePackage.$projectPathNamespace" else "$reactorBasePackage.$projectPathNamespace.shaded"
@@ -28,70 +106,62 @@ internal fun Project.configureReactorShading() {
 	val shadeEmbed = configurations.create("shadeEmbed") { isCanBeConsumed = false; isCanBeResolved = true; isTransitive = false }
 	val shadeBundle = configurations.create("shadeBundle") { isCanBeConsumed = false; isCanBeResolved = true }
 
+	val moduleExt = reactorModuleExtension()
 	afterEvaluate {
-		if (extraBoolean("shade")) configurePostShadeJar(reactorBasePackage, projectPathNamespace)
-		if (shadeEmbed.dependencies.isNotEmpty()) configureShadeEmbed(shadeEmbed, reactorBasePackage, shadedBase)
+		if (moduleExt.shade.get()) configurePostShadeJar(archiveOps, reactorBasePackage, projectPathNamespace)
+		if (shadeEmbed.dependencies.isNotEmpty()) configureShadeEmbed(archiveOps, shadeEmbed, reactorBasePackage, shadedBase)
 		if (shadeBundle.dependencies.isNotEmpty()) configureShadeBundle(shadeBundle, reactorBasePackage, projectPathNamespace)
 	}
 }
 
 private fun Project.mainSourceSet(): SourceSet = extensions.getByType(SourceSetContainer::class.java).getByName("main")
 
-private fun Project.configurePostShadeJar(reactorBasePackage: String, projectPathNamespace: String) {
-	val depsDir = layout.buildDirectory.dir("deps")
-	val copyDeps = tasks.register("copyDeps", Copy::class.java) {
-		from(configurations.getByName("runtimeClasspath"))
-		into(depsDir)
-		duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-	}
-	val extra = extensions.extraProperties
-	tasks.register("postShadeJar", ShadowJar::class.java) {
-		dependsOn("jar", copyDeps)
-		from(provider { layout.buildDirectory.file("libs/${project.name}-${project.version}.jar") })
-		from(depsDir)
-		configurations.set(emptyList())
+private fun Project.configurePostShadeJar(archiveOps: ArchiveOperations, reactorBasePackage: String, projectPathNamespace: String) {
+	val jarTask = tasks.named("jar", Jar::class.java)
+	val runtimeClasspath = configurations.named("runtimeClasspath")
+	val moduleExt = reactorModuleExtension()
+	val mainSourceFiles: FileCollection = objects.fileCollection().from(mainSourceSet().allSource)
+	val runtimeFiles: FileCollection = objects.fileCollection().from(runtimeClasspath)
+	val shadeTargets = listOfNotNull(moduleExt.agentClass.orNull.trimmedOrNull(), moduleExt.mainClass.orNull.trimmedOrNull())
+	val relocationPrefix = moduleExt.relocationPrefix.orNull.trimmedOrNull() ?: projectPathNamespace
+	val shadeSuffix = artifactIdSuffix()
+	val explicitName = moduleExt.shadedJarName.orNull.trimmedOrNull()
+	val moduleName = project.name
+	val mainClassAttr = moduleExt.mainClass.orNull.trimmedOrNull()
+	val agentClassAttr = moduleExt.agentClass.orNull.trimmedOrNull()
+	val canRetransformAttr = moduleExt.canRetransform.get()
+	val canRedefineAttr = moduleExt.canRedefine.get()
 
-		val shadeSuffix = artifactIdSuffix()
-		val explicitName = extraString("shadedJarName")
+	tasks.register("postShadeJar", ShadowJar::class.java) {
+		dependsOn(jarTask)
+		from(jarTask.map { archiveOps.zipTree(it.archiveFile) })
+		configurations.set(listOf(runtimeClasspath.get()))
+
 		archiveFileName.set(when {
 			explicitName != null && shadeSuffix.isEmpty() -> explicitName
 			explicitName != null -> explicitName.removeSuffix(".jar") + shadeSuffix + ".jar"
-			else -> "${project.name}$shadeSuffix-shaded.jar"
+			else -> "$moduleName$shadeSuffix-shaded.jar"
 		})
 
 		mergeServiceFiles()
 		manifest {
-			val attrs = mutableMapOf<String, Any>("Implementation-Title" to project.name)
-			extraString("mainClass")?.let { attrs["Main-Class"] = it }
-			extraString("agentClass")?.let {
+			val attrs = mutableMapOf<String, Any>("Implementation-Title" to moduleName)
+			mainClassAttr?.let { attrs["Main-Class"] = it }
+			agentClassAttr?.let {
 				attrs["Agent-Class"] = it
-				attrs["Can-Retransform-Classes"] = extra.has("canRetransform")
-				attrs["Can-Redefine-Classes"] = extra.has("canRedefine")
+				attrs["Can-Retransform-Classes"] = canRetransformAttr
+				attrs["Can-Redefine-Classes"] = canRedefineAttr
 			}
 			attributes(attrs)
 		}
 
-		val mainSourceFiles = project.mainSourceSet().allSource
-		val shadeTargets = listOfNotNull(extraString("agentClass"), extraString("mainClass"))
-		val relocationPrefix = extraString("relocationPrefix") ?: projectPathNamespace
 		inputs.property("relocationTarget", "$reactorBasePackage.$relocationPrefix")
-		doFirst {
-			shadeTargets.forEach { className ->
-				val path = className.replace(".", "/") + ".java"
-				if (mainSourceFiles.none { it.path.endsWith(path) }) fail("BUILD FAILURE: Shading target class [$className] not found in sources.")
-			}
-			val libsToShade = mutableSetOf<String>()
-			depsDir.file.childFiles.filter { it.extension == "jar" }.forEach { depFile ->
-				val commonPrefix = findCommonPackagePrefix(packagesInJar(depFile))
-				if (commonPrefix.isNotEmpty() && !commonPrefix.startsWith(reactorBasePackage)) libsToShade.add(commonPrefix)
-			}
-			libsToShade.forEach { lib -> relocate(lib, "$reactorBasePackage.$relocationPrefix.shaded.${lib.substringAfterLast(".")}") }
-		}
+		configurePostShadeRelocation(this, shadeTargets, mainSourceFiles, runtimeFiles, reactorBasePackage, relocationPrefix)
 	}
 	tasks.named("build") { dependsOn("postShadeJar") }
 }
 
-private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePackage: String, shadedBase: String) {
+private fun Project.configureShadeEmbed(archiveOps: ArchiveOperations, shadeEmbed: Configuration, reactorBasePackage: String, shadedBase: String) {
 	val specs = shadeEmbed.files.filter { it.extension == "jar" }.map { jar ->
 		val roots = relocationRoots(packagesInJar(jar))
 		if (roots.isEmpty()) fail("shadeEmbed: no packages found in ${jar.name}")
@@ -114,7 +184,7 @@ private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePa
 		description = "Relocates shadeEmbed jars into $shadedBase.*"
 		configurations.set(emptyList())
 		inputs.property("relocations", specs.joinToString(";") { it.formatRelocations(",", "->") })
-		specs.forEach { spec -> from(zipTree(spec.jar)); spec.relocations.forEach { (from, to) -> relocate(from, to) } }
+		specs.forEach { spec -> from(archiveOps.zipTree(spec.jar)); spec.relocations.forEach { (from, to) -> relocate(from, to) } }
 		exclude("META-INF/**", "module-info.class")
 		archiveClassifier.set("")
 		archiveFileName.set("relocated.jar")
@@ -125,25 +195,12 @@ private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePa
 		group = "build"
 		description = "Copies LICENSE/NOTICE from shadeEmbed jars and records relocations"
 		outputs.dir(licenseDir)
-		doLast {
-			val out = licenseDir.file
-			specs.forEach { spec ->
-				val libDir = (out / "META-INF/licenses/${spec.libName}").ensureDir()
-				(libDir / "RELOCATION.txt").writeUtf8(spec.formatRelocations("\n") + "\n")
-				ZipFile(spec.jar).use { zip ->
-					zip.entries().asSequence()
-						.filter { !it.isDirectory && it.name.substringAfterLast('/').uppercase() in SHADE_LICENSE_NAMES }
-						.forEach { entry ->
-							zip.getInputStream(entry).use { input -> (libDir / entry.name.substringAfterLast('/')).outputStream().use { input.copyTo(it) } }
-						}
-				}
-			}
-		}
+		configureShadeEmbedLicenseAction(this, licenseDir, specs)
 	}
 
 	val unpackTask = tasks.register("unpackShadeEmbed", Copy::class.java) {
 		dependsOn(relocateTask, writeLicenses)
-		from(provider { zipTree(relocatedJar.file) })
+		from(relocatedJar.map { archiveOps.zipTree(it) })
 		from(licenseDir)
 		into(classesDir)
 		duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -152,12 +209,13 @@ private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePa
 	val mainSourceSet = mainSourceSet()
 	val compileJavaTask = tasks.named("compileJava", JavaCompile::class.java)
 	val patchArg = moduleName?.let { "$it=${classesDir.file.absolutePath}" }
+	val classesFiles = objects.fileCollection().from(classesDir)
 
 	compileJavaTask.configure {
 		destinationDirectory.set(layout.buildDirectory.dir("tmp/compileJava/main"))
 		dependsOn(unpackTask)
 		inputs.dir(classesDir)
-		if (patchArg != null) options.compilerArgs.addAll(listOf("--patch-module", patchArg)) else classpath += files(classesDir)
+		if (patchArg != null) options.compilerArgs.addAll(listOf("--patch-module", patchArg)) else classpath += classesFiles
 	}
 
 	val embedTask = tasks.register("embedShadeEmbed", Sync::class.java) {
@@ -174,7 +232,7 @@ private fun Project.configureShadeEmbed(shadeEmbed: Configuration, reactorBasePa
 
 	tasks.named("javadoc", Javadoc::class.java).configure {
 		dependsOn(unpackTask)
-		if (patchArg != null) (options as StandardJavadocDocletOptions).addStringOption("-patch-module", patchArg) else classpath += files(classesDir)
+		if (patchArg != null) (options as StandardJavadocDocletOptions).addStringOption("-patch-module", patchArg) else classpath += classesFiles
 	}
 }
 
@@ -182,7 +240,8 @@ private fun Project.configureShadeBundle(shadeBundle: Configuration, reactorBase
 	val bundledGroups = shadeBundle.dependencies.mapNotNull { it.group }.toSet()
 	if (bundledGroups.isEmpty()) fail("shadeBundle: dependencies have no group ids")
 
-	val automaticModuleName = extraString("automaticModuleName") ?: "$reactorBasePackage.$projectPathNamespace"
+	pluginManager.apply("com.gradleup.shadow")
+	val automaticModuleName = reactorModuleExtension().automaticModuleName.orNull.trimmedOrNull() ?: "$reactorBasePackage.$projectPathNamespace"
 	val seen = mutableSetOf<String>()
 	shadeBundle.incoming.resolutionResult.allComponents.forEach { component ->
 		val id = component.moduleVersion ?: return@forEach
@@ -209,11 +268,10 @@ private fun Project.configureShadeBundle(shadeBundle: Configuration, reactorBase
 	logger.lifecycle("  [${project.name}] shadeBundle groups=${bundledGroups.joinToString()} module=$automaticModuleName")
 }
 
-/// Applies `com.gradleup.shadow`, `java-library`, and reactor shading conventions.
-class ShadingConventionsPlugin : Plugin<Project> {
+/// Applies `java-library` and reactor shading conventions, activating `com.gradleup.shadow` lazily only when `shadeBundle` is used.
+class ShadingConventionsPlugin @javax.inject.Inject constructor(private val archiveOps: ArchiveOperations) : Plugin<Project> {
 	override fun apply(project: Project) = with(project) {
-		pluginManager.apply("com.gradleup.shadow")
 		pluginManager.apply("java-library")
-		configureReactorShading()
+		configureReactorShading(archiveOps)
 	}
 }

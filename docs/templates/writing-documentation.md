@@ -1,58 +1,37 @@
 # Writing live documentation with `render-docs`
 
-Documentation drifts quickly: classes get renamed, configuration keys move, code examples stop compiling, and links break.
-
-Every module in this reactor - and `parent` itself - automatically receives the `render-docs` gradle task implemented in @@LINK(DocsTemplateRenderer.kt, RenderDocsTask). Instead of writing final markdown by hand, you write markdown **templates** with directives that resolve real files, verify section headings, inject live code snippets directly from compiling source files, and embed images from the same module or any other module in the reactor. Any broken link, missing heading, missing code marker, or missing property **fails the gradle build**.
+Every module and `parent` itself gets the `render-docs` gradle task in @@LINK(DocsTemplateRenderer.kt, RenderDocsTask). Templates use directives to verify file paths, section headings, compiling code snippets, live properties, and embedded images, failing the build on any drift or broken link.
 
 Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 
 ## Step 1: Organize your module's templates
 
-Place markdown template files inside `docs/templates/` in any module (customizable via `reactor.docs.templates.dir` and `reactor.docs.output.dir` in @@LINK(gradle/reactor.properties)):
+Place templates under `docs/templates/` (customizable via `reactor.docs.templates.dir` and `reactor.docs.output.dir` in @@LINK(gradle/reactor.properties)):
 
 ```text
 my-module/
   docs/
-    assets/
-      architecture.png           # Source images/diagrams
+    assets/architecture.png      # Source images/diagrams
     templates/
-      README.md                  # Renders to my-module/README.md (github repo root)
-      getting-started.md         # Renders to my-module/docs/getting-started.md
-      advanced/
-        performance.md           # Renders to my-module/docs/advanced/performance.md
-  src/
-    main/java/...
-    test/java/...
+      README.md                  # -> my-module/README.md
+      getting-started.md         # -> my-module/docs/getting-started.md
+      advanced/performance.md    # -> my-module/docs/advanced/performance.md
 ```
 
-Two output rules keep repositories tidy:
-
-- `docs/templates/README.md` always renders to the project root (`<module>/README.md`) so git hosts display it automatically
-- Every other template under `docs/templates/` renders to `<module>/docs/<relative-path>.md`
-- Any module without a `docs/templates/` folder is skipped cleanly as a no-op
-
-### Running `render-docs`
+- `docs/templates/README.md` renders to `<module>/README.md`
+- Other templates under `docs/templates/` render to `<module>/docs/<relative-path>.md`
+- Skips modules without `docs/templates/` cleanly
 
 ```bash
 cd parent
-
-# Render documentation for parent and every module that defines docs/templates/
-./gradlew render-docs
-
-# Render parent's documentation only
-./gradlew :render-docs
-
-# Render a single module's documentation
-./gradlew :text:render-docs
+./gradlew render-docs         # parent + all modules with docs/templates/
+./gradlew :render-docs        # parent only
+./gradlew :text:render-docs   # single module
 ```
 
 ## Step 2: Verified file and cross-module links (`@@LINK`)
 
-Use `@@LINK(target)` or `@@LINK(target, custom label)` anywhere in prose to generate a verified markdown link.
-
-### Linking inside the same module
-
-You can reference a file by relative path, simple filename, or class name (`.java` and `.kt` extensions are inferred automatically):
+Use `@@LINK(target)` or `@@LINK(target, custom label)` by relative path, filename, or class name (`render-docs` infers `.java` and `.kt` extensions):
 
 ```markdown
 Edit @@LINK(gradle/reactor.properties) before running your first build.
@@ -64,37 +43,31 @@ Rendered output:
 - Edit @@LINK(gradle/reactor.properties) before running your first build
 - See @@LINK(DocsTemplateRenderer, the docs renderer) for implementation details
 
-### Linking across modules in the reactor
-
-Because `render-docs` knows every sibling module in the workspace, a guide in `:app` (or `:doc`) can link directly to files or classes in `:core` or `:base` using either `module:target` or `:module/path` syntax:
+Link across sibling modules with `module:target` or `:module/path`:
 
 ```markdown
 See @@LINK(core:Greeter, Greeter.java) for the greeting implementation.
 Check @@LINK(:base/src/main/java/com/acme/base/Strings.java, Strings).
 ```
 
-If two files share the same simple name, `render-docs` fails the build and lists every candidate so you can disambiguate with a package name (`com.acme.core.Greeter`), path (`core/src/main/java/...`), or module prefix (`core:Greeter`).
-
-By default (`reactor.docs.link.mode=relative`), links use clean relative paths (`../core/src/...`). Set `reactor.docs.link.mode=scm` (with `reactor.scm.url` and `reactor.docs.scm.branch`) to emit hosted git browse URLs for cross-module links while still verifying that the target file exists locally on disk.
+Ambiguous simple names fail the build and list every candidate. Disambiguate with a package (`com.acme.core.Greeter`), path, or module prefix (`core:Greeter`). `reactor.docs.link.mode=relative` (default) emits relative paths, while `scm` (with `reactor.scm.url` and `reactor.docs.scm.branch`) emits hosted git browse URLs and still verifies target files locally.
 
 ## Step 3: Verified section links (`@@SECTION_LINK`)
 
-Use `@@SECTION_LINK(...)` to link to headings in the same document or in another template page:
+Link to same-page or cross-page headings (verified against target headings and converted to github anchor slugs):
 
 ```markdown
 Jump down to @@SECTION_LINK(Step 4: Injecting live code and config snippets).
 Or read @@SECTION_LINK(views-and-worktrees.md, Part 3: Full end-to-end isolated git worktree workflow).
 ```
 
-`render-docs` verifies that the heading actually exists in the target file and generates the exact github anchor slug. Rename a heading later and the build fails immediately until the link is updated.
-
 ## Step 4: Injecting live code and config snippets
 
-Put real, compiling tutorial examples inside `src/test/java` (or `src/main/java`) and inject them straight into your markdown guides so your documentation examples are always compiled and tested.
+Inject code directly from compiling `src/test/java` or `src/main/java` files.
 
-### 1. Injecting a method body (`@@INCLUDE_METHOD`) with `##CODE_START`, `##CODE_END`, and `##REWRITE_AS`
+### 1. Injecting a method body (`@@INCLUDE_METHOD`)
 
-Write a compiling test method in `src/test/java/com/acme/text/ParserExamples.java`:
+Mark the extracted body with `##CODE_START`, `##CODE_END`, and optional `##REWRITE_AS <clean line>`:
 
 ```java
 package com.acme.text;
@@ -103,7 +76,7 @@ public class ParserExamples {
 	public void parseSample() {
 		// ##CODE_START
 		String input = loadTestFixture(); // ##REWRITE_AS String input = "a,b,c";
-		var result = CsvParser.parse(input);
+		List<String> result = CsvParser.parse(input);
 		System.out.println(result.size());
 		// ##CODE_END
 	}
@@ -111,22 +84,17 @@ public class ParserExamples {
 }
 ```
 
-Then reference it in your markdown template on its own line:
+Directive on its own line (cross-module via `text:ParserExamples.parseSample`):
 
 ```markdown
 @@INCLUDE_METHOD(ParserExamples.parseSample)
 ```
 
-`render-docs`:
-
-1. Locates `ParserExamples.java` (in this module or another module via `text:ParserExamples.parseSample`)
-2. Extracts everything between `##CODE_START` and `##CODE_END`
-3. Replaces any line containing `##REWRITE_AS` with the clean documentation snippet after `##REWRITE_AS` (preserving indentation)
-4. Strips common leading indentation, converts tabs to 2 spaces for readable markdown rendering, and wraps the result in a fenced `java` code block:
+`render-docs` extracts lines between `##CODE_START` and `##CODE_END`, applies `##REWRITE_AS`, strips common indentation, converts tabs to 2 spaces, and wraps in a `java` fence:
 
 ```java
 String input = "a,b,c";
-var result = CsvParser.parse(input);
+List<String> result = CsvParser.parse(input);
 System.out.println(result.size());
 ```
 
@@ -136,11 +104,11 @@ System.out.println(result.size());
 @@INCLUDE_CLASS(ParserExamples)
 ```
 
-Extracts from the `class` / `interface` / `enum` / `record` / `object` declaration up to `##CLASS_END` (or end of file if `##CLASS_END` is omitted).
+Extracts from the type declaration (`class`, `interface`, `enum`, `record`, `object`) to `##CLASS_END` or EOF.
 
-### 3. Injecting named snippets from any file (`@@INCLUDE_SNIPPET`)
+### 3. Injecting named snippets (`@@INCLUDE_SNIPPET`)
 
-Works with java, Kotlin, `.properties`, `.toml`, `.yml`, `.xml`, or any text file using `##CODE_START:<tag>` and `##CODE_END:<tag>`:
+Works in any text file using `##CODE_START:<tag>` and `##CODE_END:<tag>`:
 
 ```markdown
 @@INCLUDE_SNIPPET(gradle/reactor.properties, my-section)
@@ -149,109 +117,66 @@ Works with java, Kotlin, `.properties`, `.toml`, `.yml`, `.xml`, or any text fil
 ### 4. Injecting full files, top-N lines, or line ranges (`@@INCLUDE_CONTENT`)
 
 ```markdown
-# Entire file:
-@@INCLUDE_CONTENT(templates/reactor.properties.public)
-
-# First 10 lines (appends "..." if truncated):
-@@INCLUDE_CONTENT(gradle/reactor.properties, 10)
-
-# Exact line range (1-based inclusive):
-@@INCLUDE_CONTENT(gradle/reactor.properties, 1, 8)
+@@INCLUDE_CONTENT(templates/reactor.properties.public)          # full file
+@@INCLUDE_CONTENT(gradle/reactor.properties, 10)                # first 10 lines
+@@INCLUDE_CONTENT(gradle/reactor.properties, 1, 8)              # 1-based inclusive range
 ```
 
-For example, the snippet below is injected live from @@LINK(templates/reactor.properties.public) right now during `./gradlew :render-docs`:
+Live example from @@LINK(templates/reactor.properties.public):
 
 @@INCLUDE_CONTENT(templates/reactor.properties.public)
 
 ## Step 5: Composing pages, embedding images, and live properties
 
-### Inlining shared markdown fragments (`@@RENDER_CONTENT`)
-
-To reuse a shared notice, installation header, or boilerplate section across multiple guides:
-
-```markdown
-@@RENDER_CONTENT(docs/templates/partials/prerequisites.md)
-```
-
-Directives inside the included fragment are expanded recursively, and cyclic includes fail the build immediately.
-
-### Embedding images and diagrams (`@@EMBED`)
-
-Reference an image from the current module or any other module in the reactor:
-
-```markdown
-@@EMBED(docs/assets/coupling-viewer-weak.png, Coupling Viewer Weak Dependencies)
-@@EMBED(other-module:docs/assets/diagram.png, System Diagram)
-```
-
-`render-docs` verifies the asset exists and produces a relative link that points straight at that file, so every image lives in exactly one folder and nothing is duplicated.
-
-### Live properties and module version (`@@PROPERTY` and `[version]`)
-
-Never hardcode version numbers or JDK numbers across docs:
-
-- `@@PROPERTY(reactor.target.jdk)` substitutes the live value from `reactor.properties` (currently **@@PROPERTY(reactor.target.jdk)**)
-- `@@PROPERTY(libs.versions.java)` substitutes the live version alias from @@LINK(gradle/libs.versions.toml) (currently **@@PROPERTY(libs.versions.java)**)
-- `[version]` substitutes the current module's resolved gradle version
-
-### Writing literal directives in tutorials
-
-Any directive or `[version]` placed inside inline backticks (such as `` `@@LINK(foo)` ``) or inside fenced ```` ``` ```` code blocks is preserved literally without expansion, which makes writing guides about directives straightforward.
+- Shared fragments (`@@RENDER_CONTENT`): `@@RENDER_CONTENT(docs/templates/partials/prerequisites.md)` expands nested directives recursively and fails on cycles
+- Images (`@@EMBED`): `@@EMBED(docs/assets/coupling-viewer-weak.png, Alt)` or `@@EMBED(other-module:docs/assets/diagram.png, Alt)` verifies the asset exists and emits a direct relative link
+- Live properties and version:
+  - `@@PROPERTY(reactor.target.jdk)` -> live `reactor.properties` value (**@@PROPERTY(reactor.target.jdk)**)
+  - `@@PROPERTY(libs.versions.java)` -> live version alias from @@LINK(gradle/libs.versions.toml) (**@@PROPERTY(libs.versions.java)**)
+  - `[version]` -> resolved module version
+- Literal directives: directives and `[version]` inside inline backticks (`` `@@LINK(foo)` ``) or fenced code blocks stay unexpanded
 
 ## Step 6: Build-failure guarantees
 
-Every execution of `render-docs` enforces the following checks and reports **all** violations together with file path, line number, and available targets/sections before failing the build:
+`render-docs` reports every violation with file path, line number, and available candidates before failing:
 
-- missing target file or unknown module prefix in `@@LINK`, `@@INCLUDE_*`, `@@RENDER_CONTENT`, or `@@EMBED`
-- ambiguous bare filename matching multiple files
-- missing section heading in `@@SECTION_LINK` (same-page or cross-page)
+- missing target file or unknown module prefix (`@@LINK`, `@@INCLUDE_*`, `@@RENDER_CONTENT`, `@@EMBED`)
+- ambiguous bare filename
+- missing heading in `@@SECTION_LINK`
 - missing `##CODE_START`, `##CODE_END`, or tagged snippet markers
 - out-of-bounds line range in `@@INCLUDE_CONTENT`
-- unknown property key in `@@PROPERTY(...)`
-- unknown `@@DIRECTIVE(...)` name
+- unknown key in `@@PROPERTY(...)` or unknown `@@DIRECTIVE(...)`
 - cyclic `@@RENDER_CONTENT(...)` includes
-- any broken relative markdown link `[text](path)` or `#anchor` anywhere in the final rendered output
+- broken relative markdown link `[text](path)` or `#anchor` in rendered output
 
 ## Step 7: Direct-edit protection, `--check` mode, and optional release checks
 
 ### Rescuing accidental direct edits to rendered docs
 
-Because `README.md` and `docs/*.md` are generated from `docs/templates/*.md`, editing a rendered file directly would normally get wiped out the next time someone runs `render-docs`.
+@@LINK(DocsTemplateRenderer.kt, render-docs) tracks SHA-256 hashes of templates and rendered files in `build/render-docs/state.properties`:
 
-@@LINK(DocsTemplateRenderer.kt, render-docs) prevents that data loss automatically:
-
-1. Each successful run saves SHA-256 hashes of every template and rendered file in `build/render-docs/state.properties`. On the next run, if a rendered file no longer matches what its template produces, `render-docs` checks both `git status` and `state.properties`: clean committed rendered files never overwrite newer template edits (even if `state.properties` is stale), and if both the template and the rendered file were edited locally, `render-docs` stops with a conflict error instead of overwriting your template.
-2. When a direct edit is found, `render-docs` keeps every unchanged `@@...` directive output as an anchor, copies your non-injected prose edits back into `docs/templates/*.md`, and leaves every `@@LINK`, `@@SECTION_LINK`, `@@INCLUDE_*`, `@@PROPERTY`, and `@@EMBED` directive intact.
-3. If a direct edit touched a generated code block or an inline directive line, `render-docs` preserves the original directive in the template and lists every line it could not backport.
-4. Whenever a direct edit is detected, `render-docs` **fails the build** so you can inspect the rescued diff in `docs/templates/*.md` and then re-run `./gradlew render-docs` to regenerate cleanly.
+1. Compares rendered files against `git status` and `state.properties`: clean committed rendered files never overwrite newer template edits, and concurrent local edits to both template and rendered file stop with a conflict error
+2. Backports non-injected prose edits into `docs/templates/*.md` using unchanged `@@...` directive outputs as anchors while keeping every directive intact (edits on generated code or directive lines are reported without overwriting the directive)
+3. Fails the build whenever a direct edit is rescued so you can review the template diff and re-run `./gradlew render-docs`
 
 ### Checking for drift with `--check`
 
-To verify in CI (or before pushing) that every rendered markdown file is present and up to date with its template without rewriting rendered output files, run:
+Verify rendered docs match templates in CI without modifying outputs (still rescuing direct prose edits before failing):
 
 ```bash
 ./gradlew render-docs --check
-```
-
-Or for a single module:
-
-```bash
 ./gradlew :text:render-docs --check
 ```
 
-`--check` fails if a rendered document is missing, out of date with its template, or directly edited (still rescuing any direct non-injected prose edits back into the template before failing).
-
 ### Property-driven checks before publishing, exporting, and releasing
 
-Nothing in the build plugins forces `render-docs` to run during publishing, exporting, or releasing - every check is controlled strictly by properties in @@LINK(gradle/reactor.properties):
+Properties in @@LINK(gradle/reactor.properties) control every hook (remove `render-docs` or set `false` or blank to disable):
 
-| Property | Default in `reactor.properties` | What it controls |
+| Property | Default | What it controls |
 |---|---|---|
-| `reactor.publish.tasks` | `render-docs` | Comma-separated module tasks run before remote `publish` / `PublishToMavenRepository`. Whenever `render-docs` is listed, gradle runs it in `--check` mode automatically. Remove `render-docs` or set `reactor.publish.tasks=` to skip. |
-| `reactor.export.check-docs` | `true` | Runs `render-docs` in `--check` mode before @@LINK(ReactorRootTasks.kt, publicExport) copies files into the export directory. Set `false` to disable. |
-| `reactor.release.prepare.tasks` | `render-docs,test,javadoc` | Comma-separated module tasks run by @@LINK(PrepareReleaseTask.kt, prepareRelease) before creating a release git tag (`render-docs` runs in `--check` mode when listed). Remove `render-docs` or set blank to skip. |
-| `reactor.release.prepare.tasks.root` | `render-docs` | Comma-separated root tasks run by root `:prepareRelease` before tagging (`render-docs` runs in `--check` mode when listed). Set blank to run no tasks. |
-
-If your project doesn't use `render-docs` at all, simply remove `render-docs` from those properties (or set `reactor.export.check-docs=false`) and none of those tasks will touch documentation.
+| `reactor.publish.tasks` | `render-docs` | Module tasks run before remote `publish` / `PublishToMavenRepository` (`render-docs` runs in `--check` mode) |
+| `reactor.export.check-docs` | `true` | Runs `render-docs --check` before @@LINK(ReactorRootTasks.kt, publicExport) |
+| `reactor.release.prepare.tasks` | `render-docs,test,javadoc` | Module tasks run by @@LINK(PrepareReleaseTask.kt, prepareRelease) before tagging |
+| `reactor.release.prepare.tasks.root` | `render-docs` | Root tasks run by `:prepareRelease` before tagging |
 
 Return to @@SECTION_LINK(README.md, Gradle reactor parent).

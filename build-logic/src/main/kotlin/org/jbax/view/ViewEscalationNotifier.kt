@@ -18,18 +18,7 @@ internal data class ConflictModuleDetail(
 	val mergeBaseSha: String?,
 	val conflictingFiles: List<String>,
 	val reason: String
-) {
-	fun toJsonDocument(): JsonDocument = JsonDocument.create()
-		.set("module", module)
-		.set("repo", repo)
-		.set("worktree", worktree)
-		.set("base", base)
-		.set("baseSha", baseSha)
-		.set("cloneSha", cloneSha)
-		.set("mergeBaseSha", mergeBaseSha)
-		.set("conflictingFiles", conflictingFiles)
-		.set("reason", reason)
-}
+)
 
 /// Structured conflict/failure report written for automated recovery and escalation.
 internal data class ConflictReport(
@@ -43,23 +32,11 @@ internal data class ConflictReport(
 	val atomicRollback: Boolean = false,
 	val autoSyncAttempted: Boolean = false,
 	val rolledBackModules: List<String> = emptyList(),
-	val pushedModules: List<String> = emptyList()
+	val pushedModules: List<String> = emptyList(),
+	val schema: Int = 1,
+	val timestamp: String = OffsetDateTime.now().toString()
 ) {
-	fun toJson(): String = JsonDocument.create()
-		.set("schema", 1)
-		.set("timestamp", OffsetDateTime.now().toString())
-		.set("view", view)
-		.set("viewDir", viewDir.absolutePath)
-		.set("operation", operation)
-		.set("branch", branch)
-		.set("atomicRollback", atomicRollback)
-		.set("autoSyncAttempted", autoSyncAttempted)
-		.set("rolledBackModules", rolledBackModules)
-		.set("pushedModules", pushedModules)
-		.set("summary", summary)
-		.set("conflicts", conflicts.map { it.toJsonDocument() })
-		.set("recoverySteps", recoverySteps)
-		.render()
+	fun toJson(): String = toJson(this)
 }
 
 /// Writes atomic conflict recovery reports and dispatches optional escalation notifications
@@ -129,12 +106,12 @@ internal object ExternalDiff {
 	internal var launcher: ((File, File, Logger) -> Boolean)? = null
 
 	private fun candidates(): List<List<String>> = buildList {
-		val os = System.getProperty("os.name").lowercase()
+		val os = System.getProperty("os.name").orEmpty().lowercase()
 		if ("mac" in os) add(listOf("/Applications/IntelliJ IDEA.app/Contents/MacOS/idea", "diff"))
 		add(listOf("idea", "diff"))
 		add(listOf("code", "--diff"))
 		add(listOf("meld"))
-		if ("windows" in os) System.getenv("LOCALAPPDATA").trimmedOrNull()?.let { add(listOf("$it\\Programs\\Microsoft VS Code\\bin\\code.cmd", "--diff")) }
+		if (isWindowsOs(os)) System.getenv("LOCALAPPDATA").trimmedOrNull()?.let { add(listOf("$it\\Programs\\Microsoft VS Code\\bin\\code.cmd", "--diff")) }
 	}
 
 	fun launch(left: File, right: File, logger: Logger): Boolean {

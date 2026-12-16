@@ -3,7 +3,6 @@ package org.jbax
 import com.github.tomakehurst.wiremock.client.WireMock.*
 import com.github.tomakehurst.wiremock.http.*
 import org.gradle.api.*
-import org.gradle.testkit.runner.*
 import org.jbax.view.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -16,9 +15,6 @@ import java.io.*
 /// security guards, release audit manifests, shading guards, and CI workflows.
 class CatastrophicRecoveryTest {
 	@TempDir lateinit var root: File
-
-	private inline fun <reified T : Task> Project.task(name: String): T =
-		tasks.register(name, T::class.java).get()
 
 	private fun repo(name: String, parentDir: File = File(root, "reactor")): File = root.initModuleRepo(name, parentDir)
 
@@ -136,7 +132,7 @@ class CatastrophicRecoveryTest {
 		val renameClone = createClone(project, views, "rename-rollback")
 		val originalBranch = renameClone.viewBranch()
 		File(renameClone, "modules/text").deleteRecursively()
-		val renameTask = project.task<ViewRenameTask>("renameFailRollback")
+		val renameTask = project.registerTestTask<ViewRenameTask>("renameFailRollback")
 		renameTask.view.set(renameClone.path); renameTask.newSlug.set("rename-target"); renameTask.viewsRoot.set(views.path)
 		assertThrows(GradleException::class.java) { renameTask.renameView() }
 		assertFalse(File(views, "rename-target").exists())
@@ -184,16 +180,12 @@ class CatastrophicRecoveryTest {
 				proj.gradleRunner("publishMavenPublicationToBackportRepository", "-PtargetJdk=21")
 			}
 
-			/// 1. Server returns 503 Service Unavailable.
-			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(503)))
-			val fail503 = runner().buildAndFail()
-			assertFalse(fail503.output.contains("super-secret-token-99"))
-
-			/// 2. Server returns 429 Too Many Requests.
-			server.resetAll()
-			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(429)))
-			val fail429 = runner().buildAndFail()
-			assertFalse(fail429.output.contains("super-secret-token-99"))
+			/// 1-2. Server returns 503 Service Unavailable and 429 Too Many Requests.
+			listOf(503, 429).forEach { status ->
+				server.resetAll()
+				server.stubPutStatus("/repo/.*", status)
+				assertFalse(runner().buildAndFail().output.contains("super-secret-token-99"))
+			}
 
 			/// 3. Server resets TCP connection mid-upload.
 			server.resetAll()
@@ -203,7 +195,7 @@ class CatastrophicRecoveryTest {
 
 			/// 4. Recovery: server comes back online (201 Created), retry succeeds cleanly.
 			server.resetAll()
-			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
+			server.stubPutStatus("/repo/.*")
 			runner().buildOk()
 	}
 
@@ -233,7 +225,7 @@ class CatastrophicRecoveryTest {
 		}
 
 		fun runExport(name: String, dir: File, out: File) {
-			val task = project.task<PublicExportTask>("export_${name}_${out.name}")
+			val task = project.registerTestTask<PublicExportTask>("export_${name}_${out.name}")
 			task.module.set(name); task.output.set(out.path); task.rootDir.set(reactor)
 			task.reactorModules.from(dir)
 			task.export()
@@ -261,18 +253,7 @@ class CatastrophicRecoveryTest {
 	fun `generateManifest and recordReleaseToManifest produce audit trails, stay idempotent, and survive missing prior manifests`() {
 		val reactor = root.dir("audit-reactor")
 		File(reactor, ".gitignore").writeText("build/\n.gradle/\nmanifests/\n")
-		File(reactor, "settings.gradle.kts").writeText(
-			"""
-			rootProject.name = "audit-reactor"
-			include(":text")
-			dependencyResolutionManagement {
-				versionCatalogs {
-					create("release") { version("revision", "1.0") }
-					create("libs") { version("java", "27") }
-				}
-			}
-			""".trimIndent()
-		)
+		reactor.writeInlineCatalogSettings("audit-reactor", beforeCatalog = "include(\":text\")")
 		reactor.writeReactorBuildScript()
 		reactor.writeMinimalLibsToml()
 		File(reactor, "gradle/reactor.properties").writeText(
@@ -364,7 +345,7 @@ class CatastrophicRecoveryTest {
 		/// 2. Backport shaded JAR carries -jdk21 suffix to avoid clobbering latest-JDK shaded JAR.
 		val backportShade = File(root, "shade-backport")
 		setupShadeProject(backportShade, "extra[\"shade\"] = true\nextra[\"mainClass\"] = \"org.jbax.sample.App\"\n")
-		val okBackport = backportShade.gradleRunner("postShadeJar", "-PtargetJdk=21").buildOk()
+		backportShade.gradleRunner("postShadeJar", "-PtargetJdk=21").buildOk()
 		assertTrue(File(backportShade, "build/libs/sample-jdk21-shaded.jar").isFile)
 
 		/// 3. shadeEmbed refuses to relocate packages inside reactorBasePackage and refuses empty JARs.
@@ -438,13 +419,12 @@ class CatastrophicRecoveryTest {
 		assertEquals(specialPass, loaded.required("signing.password"))
 
 		/// 2. Verify standalone CI checkout layout (module/ + parent/ side-by-side) publishing to WireMock.
-		val server = startDynamicWireMock()
-		try {
-			server.stubFor(put(urlMatching("/repo/.*")).willReturn(aResponse().withStatus(201)))
+		withDynamicWireMock { server ->
+			server.stubPutStatus("/repo/.*")
 			val ciLayout = root.dir("ci-standalone")
 			val ciParent = ciLayout.dir("parent")
 			ciParent.writeMinimalLibsToml()
-			File(ciParent, "gradle/release.versions.toml").writeText("[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
+			ciParent.writeMinimalReleaseToml()
 			File(ciParent, "gradle/reactor.properties").writeText(
 				"""
 				reactor.group=org.jbax
@@ -488,19 +468,14 @@ class CatastrophicRecoveryTest {
 			val ciSecrets = File(runnerTemp, "ci-backport.properties").apply {
 				writeText("reactor.publish.backport.username=ci-bot\nreactor.publish.backport.password=ci-token-123\n")
 			}
-			val published = GradleRunner.create().withProjectDir(ciModule)
-				.withArguments(
-					"publishMavenPublicationToBackportRepository",
-					"-PtargetJdk=21",
-					"-Preactor.publish.backport.url=http://127.0.0.1:${server.port()}/repo",
-					"-Preactor.secrets.file=${ciSecrets.absolutePath}",
-					"--stacktrace"
-				).withPluginClasspath().build()
-			published.assertBuildSuccessful()
+			ciModule.gradleRunner(
+				"publishMavenPublicationToBackportRepository",
+				"-PtargetJdk=21",
+				"-Preactor.publish.backport.url=http://127.0.0.1:${server.port()}/repo",
+				"-Preactor.secrets.file=${ciSecrets.absolutePath}"
+			).buildOk()
 			val pom = server.allServeEvents.map { it.request }.first { it.url.endsWith(".pom") }
 			assertTrue(pom.url.endsWith("standalone-lib-jdk21-2.1.0.pom"), pom.url)
-		} finally {
-			server.stop()
 		}
 	}
 }

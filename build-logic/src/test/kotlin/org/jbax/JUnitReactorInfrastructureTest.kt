@@ -11,18 +11,11 @@ import java.io.*
 class JUnitReactorInfrastructureTest {
 	@TempDir lateinit var tempDir: File
 
-	private fun createPureJUnitReactor(name: String, viewsDir: File): File {
-		val root = tempDir.dir(name)
-		root.writeMinimalVersionCatalog()
-		root.writeLines(
-			"gradle/reactor.properties",
-			"""
-			reactor.name=junit-lab
-			reactor.group=org.example
-			reactor.base.package=org.example
-			reactor.modules.dir=modules
+	private fun createPureJUnitReactor(name: String, viewsDir: File): File =
+		tempDir.dir(name).writeTestReactor(
+			reactorName = "junit-lab",
+			extraProps = """
 			reactor.views.root=${viewsDir.absolutePath}
-			reactor.test.framework=junit
 			reactor.test.require-suite=true
 			reactor.test.timeout=5m
 			reactor.test.reports=true
@@ -31,34 +24,14 @@ class JUnitReactorInfrastructureTest {
 			reactor.release.prepare.tasks=render-docs,test,javadoc
 			reactor.release.prepare.tasks.root=
 			reactor.version.initial=1.0.0
-			reactor.profiles.file=gradle/profiles.properties
-			"""
-		)
-		root.writeLines(
-			"gradle/profiles.properties",
-			"""
+			""",
+			profiles = """
 			quickcheck.run=compile
 			quickcheck.choose=test --tests *, test
 			quickcheck.reject=javadoc, jar, jacoco*, --rerun-tasks
 			quickcheck.timeout=30s
 			"""
 		)
-		root.writeLines(
-			"settings.gradle.kts",
-			"""
-			rootProject.name = "junit-lab"
-			plugins { id("org.jbax.reactor-view") }
-			dependencyResolutionManagement {
-				repositories { mavenCentral() }
-				versionCatalogs {
-					create("release") { from(files("gradle/release.versions.toml")) }
-				}
-			}
-			"""
-		)
-		root.writeReactorBuildScript()
-		return root
-	}
 
 	@Test
 	fun `junit reactor supports initializeModule, private tests, prepareRelease, and real viewList test-failure plus non-src update detection`() {
@@ -139,19 +112,13 @@ class JUnitReactorInfrastructureTest {
 		failRun.assertFailed(":demo:test")
 
 		val viewDir = viewsDir.dir("junit-view")
-		writeManifest(
-			viewDir,
-			linkedMapOf(
-				"schema" to 1,
-				"kind" to ReactorViewKind.SHARED.id,
-				"view" to "junit-view",
-				"targets" to listOf("demo"),
-				"createdAt" to "2026-01-01T00:00:00Z",
-				"participants" to listOf(
-					mapOf("name" to "demo", "kind" to ViewParticipant.KIND_MODULE, "repo" to demoDir.absolutePath, "git" to true)
-				)
-			)
-		)
+		ViewManifest(
+			view = "junit-view",
+			rawKind = ReactorViewKind.SHARED.id,
+			targets = listOf("demo"),
+			createdAt = "2026-01-01T00:00:00Z",
+			participants = listOf(ViewParticipant(name = "demo", kind = ViewParticipant.KIND_MODULE, repo = demoDir.absoluteFile, git = true))
+		).save(viewDir)
 
 		val listRes = runGradle(root, "viewList").build()
 		assertTrue(listRes.output.contains("junit-view\tshared\tfailing-tests(2)"), listRes.output)

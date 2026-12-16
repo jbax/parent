@@ -1,9 +1,16 @@
 import org.gradle.jvm.tasks.*
 import org.gradle.plugin.use.*
+import org.gradle.process.*
 import org.jetbrains.kotlin.gradle.dsl.*
 
 plugins {
-	`kotlin-dsl`
+	id("org.jetbrains.kotlin.jvm") version embeddedKotlinVersion
+	id("org.jetbrains.kotlin.plugin.sam.with.receiver") version embeddedKotlinVersion
+	`java-gradle-plugin`
+}
+
+samWithReceiver {
+	annotation("org.gradle.api.HasImplicitReceiver")
 }
 
 val testGuards = sourceSets.create("testGuards")
@@ -15,10 +22,18 @@ fun pluginArtifact(plugin: Provider<PluginDependency>): Provider<String> =
 dependencies {
 	"testGuardsCompileOnly"(libs.testng)
 
+	implementation(libs.jackson.databind)
+	implementation(libs.jackson.module.kotlin)
+	implementation(libs.jackson.dataformat.toml)
+	implementation(libs.commons.configuration2)
+	implementation(libs.javaparser.core)
+	implementation(libs.commonmark)
 	implementation(pluginArtifact(libs.plugins.foojay))
 	implementation(pluginArtifact(libs.plugins.shadow))
 	implementation(pluginArtifact(libs.plugins.spotbugs))
-	implementation(pluginArtifact(libs.plugins.cpd))
+	implementation(pluginArtifact(libs.plugins.cpd)) {
+		exclude(group = "net.sourceforge.pmd")
+	}
 	implementation(pluginArtifact(libs.plugins.bnd))
 
 	testImplementation(libs.junit.jupiter)
@@ -44,6 +59,10 @@ tasks.processResources {
 
 tasks.test {
 	useJUnitPlatform()
+	val runtimeCp = configurations.runtimeClasspath
+	jvmArgumentProviders.add(CommandLineArgumentProvider {
+		listOf("-DbuildLogic.runtimeClasspath=${runtimeCp.get().asPath}")
+	})
 }
 
 val jdkVersion = libs.versions.java.get().toInt()
@@ -64,12 +83,14 @@ gradlePlugin {
 	plugins {
 		register("bomConventions") { id = "org.jbax.bom-conventions"; implementationClass = "org.jbax.BomConventionsPlugin" }
 		register("internalConventions") { id = "org.jbax.internal-conventions"; implementationClass = "org.jbax.InternalConventionsPlugin" }
+		register("javaConventions") { id = "org.jbax.java-conventions"; implementationClass = "org.jbax.JavaConventionsPlugin" }
 		register("publishingConventions") { id = "org.jbax.publishing-conventions"; implementationClass = "org.jbax.PublishingConventionsPlugin" }
+		register("reactorConventions") { id = "org.jbax.reactor-conventions"; implementationClass = "org.jbax.ReactorConventionsPlugin" }
 		register("reactorView") { id = "org.jbax.reactor-view"; implementationClass = "org.jbax.ReactorViewSettingsPlugin" }
 		register("shadingConventions") { id = "org.jbax.shading-conventions"; implementationClass = "org.jbax.ShadingConventionsPlugin" }
 		register("sharedCatalogs") { id = "org.jbax.shared-catalogs"; implementationClass = "org.jbax.SharedCatalogsSettingsPlugin" }
+		register("staticAnalysisConventions") { id = "org.jbax.static-analysis-conventions"; implementationClass = "org.jbax.StaticAnalysisConventionsPlugin" }
+		register("testingConventions") { id = "org.jbax.testing-conventions"; implementationClass = "org.jbax.TestingConventionsPlugin" }
 		register("versioningConventions") { id = "org.jbax.versioning-conventions"; implementationClass = "org.jbax.VersioningConventionsPlugin" }
 	}
 }
-
-

@@ -1,7 +1,7 @@
 package org.jbax.view
 
-import groovy.json.*
 import org.gradle.api.*
+import org.gradle.testkit.runner.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -31,9 +31,6 @@ class ViewOperationsTest {
 
 	private data class ProjectView(val project: Project, val views: File)
 
-	private inline fun <reified T : Task> Project.task(name: String): T =
-		tasks.register(name, T::class.java).get()
-
 	private fun clone(pv: ProjectView, slug: String = "clone", taskName: String = "viewClone-$slug", block: ViewCloneTask.() -> Unit = {}): File =
 		pv.project.cloneView(pv.views, slug, taskName = taskName, block = block)
 
@@ -41,7 +38,18 @@ class ViewOperationsTest {
 		pv.project.targetViewTask<ViewRenameTask>(name, clone, pv.views) { this.newSlug.set(newSlug) }
 
 	private fun fromTagTask(project: Project, name: String, tag: String, slug: String, views: File): ViewFromTagTask =
-		project.task<ViewFromTagTask>(name).apply { this.tag.set(tag); this.slug.set(slug); viewsRoot.set(views.path) }
+		project.registerTestTask<ViewFromTagTask>(name) { this.tag.set(tag); this.slug.set(slug); viewsRoot.set(views.path) }
+
+	private fun commitTextReleaseManifestAndTag(text: File, parentSha: String, depComment: String = "", extraSections: String = "") {
+		val commentLine = if (depComment.isEmpty()) "" else "$depComment\n"
+		val trailing = if (extraSections.isEmpty()) "" else "\n\n$extraSections"
+		GitRepo(text).commitFile(
+			"release-dependencies.toml",
+			"[release]\nmodule = \"text\"\nversion = \"1.0.0\"\njdk = 27\ntag = \"text_jdk27.1.0.0\"\nparent = \"$parentSha\"\n\n[dependencies]\n${commentLine}base = \"base_jdk27.1.0.0\"$trailing",
+			"manifest"
+		)
+		GitRepo(text).run("tag", "text_jdk27.1.0.0")
+	}
 
 	@Test
 	fun `clone creates worktrees and destroy removes them`() {
@@ -239,23 +247,7 @@ class ViewOperationsTest {
 		val (parent, parentSha) = parentRepo(withWrapper = true)
 		val base = repo("base", root)
 		val text = repo("text", root)
-		GitRepo(text).commitFile(
-			"release-dependencies.toml",
-			"""
-			[release]
-			module = "text"
-			version = "1.0.0"
-			jdk = 27
-			tag = "text_jdk27.1.0.0"
-			parent = "$parentSha"
-
-			[dependencies]
-			# note: not = a dependency
-			base = "base_jdk27.1.0.0"
-			""".trimIndent(),
-			"manifest"
-		)
-		GitRepo(text).run("tag", "text_jdk27.1.0.0")
+		commitTextReleaseManifestAndTag(text, parentSha, depComment = "# note: not = a dependency")
 		GitRepo(base).run("tag", "base_jdk27.1.0.0")
 		val views = root.dir("views")
 		val project = parent.testProject()
@@ -482,7 +474,7 @@ class ViewOperationsTest {
 		val (pv, _, _) = fixture()
 		val clone = clone(pv)
 		File(clone, "modules/text/status-dirty.txt").writeText("dirty\n")
-		val status = pv.project.task<ViewStatusTask>("viewStatus")
+		val status = pv.project.registerTestTask<ViewStatusTask>("viewStatus")
 		status.view.set(clone.path)
 		status.viewsRoot.set(pv.views.path)
 		status.json.set(true)
@@ -499,12 +491,11 @@ class ViewOperationsTest {
 		File(testsRepo, "src/test/java/PrivateTest.java").writeText("public class PrivateTest {}\n")
 		testsRepo.gitInitAndCommit("tests")
 		val sourceManifest = File(pv.views, "source/.view.json")
-		@Suppress("UNCHECKED_CAST")
-		val manifest = JsonSlurper().parse(sourceManifest) as MutableMap<String, Any?>
+		val manifest = readJson<MutableMap<String, Any?>>(sourceManifest)
 		@Suppress("UNCHECKED_CAST")
 		val participants = manifest["participants"] as MutableList<Any?>
 		participants += mapOf("name" to "text-tests", "kind" to "private-tests", "repo" to testsRepo.path, "git" to true, "module" to "text")
-		sourceManifest.writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
+		sourceManifest.writeUtf8(toJson(manifest))
 		val clone = clone(pv)
 		assertTrue(File(clone, "tests/text-tests/src/test/java/PrivateTest.java").isFile)
 		assertTrue(File(clone, "gradle.view.properties").readText().contains("reactor.test.private.root=tests"))
@@ -523,22 +514,7 @@ class ViewOperationsTest {
 		GitRepo(root).run("clone", "--bare", base.path, bare.path)
 		base.deleteRecursively()
 		val text = repo("text", root)
-		GitRepo(text).commitFile(
-			"release-dependencies.toml",
-			"""
-			[release]
-			module = "text"
-			version = "1.0.0"
-			jdk = 27
-			tag = "text_jdk27.1.0.0"
-			parent = "$parentSha"
-
-			[dependencies]
-			base = "base_jdk27.1.0.0"
-			""".trimIndent(),
-			"manifest"
-		)
-		GitRepo(text).run("tag", "text_jdk27.1.0.0")
+		commitTextReleaseManifestAndTag(text, parentSha)
 		val views = root.dir("views")
 		val project = parent.testProject()
 		fromTagTask(project, "viewFromTagRemote", "text_jdk27.1.0.0", "remote", views).createFromTag()
@@ -550,22 +526,7 @@ class ViewOperationsTest {
 		val (parent, sha) = parentRepo()
 		repo("base", root)
 		val text = repo("text", root)
-		GitRepo(text).commitFile(
-			"release-dependencies.toml",
-			"""
-			[release]
-			module = "text"
-			version = "1.0.0"
-			jdk = 27
-			tag = "text_jdk27.1.0.0"
-			parent = "$sha"
-
-			[dependencies]
-			base = "base_jdk27.1.0.0"
-			""".trimIndent(),
-			"manifest"
-		)
-		GitRepo(text).run("tag", "text_jdk27.1.0.0")
+		commitTextReleaseManifestAndTag(text, sha)
 		val views = root.dir("views")
 		val project = parent.testProject()
 		val task = fromTagTask(project, "viewFromTagMissing", "text_jdk27.1.0.0", "missing", views)
@@ -578,14 +539,13 @@ class ViewOperationsTest {
 	fun `clone re-plans instead of trusting stale source module list`() {
 		val (pv, _, _) = fixture()
 		val file = File(pv.views, "source/.view.json")
-		@Suppress("UNCHECKED_CAST")
-		val manifest = JsonSlurper().parse(file) as MutableMap<String, Any?>
+		val manifest = readJson<MutableMap<String, Any?>>(file)
 		manifest["modules"] = listOf("base")
 		@Suppress("UNCHECKED_CAST")
 		val participants = (manifest["participants"] as MutableList<Any?>).filterIsInstance<Map<String, Any?>>()
 			.filter { it["name"] == "base" }.toMutableList()
 		manifest["participants"] = participants
-		file.writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
+		file.writeUtf8(toJson(manifest))
 		val clone = clone(pv)
 		assertTrue(File(clone, "modules/text/build.gradle.kts").isFile)
 	}
@@ -593,7 +553,7 @@ class ViewOperationsTest {
 	@Test
 	fun `viewStatus reads shared plain view participants from repo fallback`() {
 		val (pv, _, _) = fixture()
-		val status = pv.project.task<ViewStatusTask>("viewStatusShared")
+		val status = pv.project.registerTestTask<ViewStatusTask>("viewStatusShared")
 		status.view.set(File(pv.views, "source").path)
 		status.viewsRoot.set(pv.views.path)
 		status.json.set(true)
@@ -815,25 +775,7 @@ class ViewOperationsTest {
 
 		val text = repo("text", root)
 		File(text, "build.gradle.kts").writeText("plugins { id(\"java\") }\ndependencies { implementation(project(\":base\")); testImplementation(project(\":benchmark\")) }\n")
-		GitRepo(text).commitFile(
-			"release-dependencies.toml",
-			"""
-			[release]
-			module = "text"
-			version = "1.0.0"
-			jdk = 27
-			tag = "text_jdk27.1.0.0"
-			parent = "$parentSha"
-
-			[dependencies]
-			base = "base_jdk27.1.0.0"
-
-			[test-dependencies]
-			benchmark = "benchmark_jdk27.0.9.0"
-			""".trimIndent(),
-			"manifest"
-		)
-		GitRepo(text).run("tag", "text_jdk27.1.0.0")
+		commitTextReleaseManifestAndTag(text, parentSha, extraSections = "[test-dependencies]\nbenchmark = \"benchmark_jdk27.0.9.0\"")
 
 		val views = root.dir("views")
 		val project = parent.testProject()
@@ -862,15 +804,129 @@ class ViewOperationsTest {
 		assertFalse(viewDir.exists())
 	}
 
-	private fun captureStdout(block: () -> Unit): String {
-		val old = System.out
-		val buffer = ByteArrayOutputStream()
-		System.setOut(PrintStream(buffer))
-		try { block() } finally { System.setOut(old) }
-		return buffer.toString()
+	@Test
+	fun `viewClone from stale shared view and refresh without state file never split-brain build-logic against gradle files`() {
+		val reactor = root.dir("reactor")
+		val base = repo("base", reactor)
+		val parent = root.dir("live-parent")
+		parent.writeFakeWrapper()
+		parent.writeFile("gradle.properties", "org.gradle.jvmargs=-Xmx1g\n")
+		parent.writeLines(
+			"settings.gradle.kts",
+			"""
+			pluginManagement {
+				includeBuild("build-logic")
+			}
+			plugins {
+				id("org.jbax.reactor-view")
+			}
+			rootProject.name = "toy-parent"
+			"""
+		)
+		parent.writeLines(
+			"build.gradle.kts",
+			"""
+			plugins { id("toy.check") }
+			"""
+		)
+		parent.writeLines(
+			"build-logic/settings.gradle.kts",
+			"""
+			rootProject.name = "build-logic"
+			"""
+		)
+		parent.writeLines(
+			"build-logic/build.gradle.kts",
+			"""
+			plugins { `java-gradle-plugin` }
+			gradlePlugin {
+				plugins {
+					create("toyCheck") {
+						id = "toy.check"
+						implementationClass = "toy.ToyCheckPlugin"
+					}
+				}
+			}
+			"""
+		)
+
+		fun writeToyPlugin(requiredKey: String) {
+			parent.writeLines(
+				"build-logic/src/main/java/toy/ToyCheckPlugin.java",
+				"""
+				package toy;
+				import org.gradle.api.*;
+				import java.io.*;
+				import java.util.*;
+				public class ToyCheckPlugin implements Plugin<Project> {
+					@Override
+					public void apply(Project project) {
+						File file = new File(project.getRootDir(), "gradle/toy.properties");
+						Properties props = new Properties();
+						try (InputStream in = new FileInputStream(file)) {
+							props.load(in);
+						} catch (IOException e) {
+							throw new GradleException("Failed to read " + file, e);
+						}
+						if (!props.containsKey("$requiredKey")) {
+							throw new GradleException("Missing required key '$requiredKey' in " + file);
+						}
+					}
+				}
+				"""
+			)
+		}
+
+		// V1: build-logic requires key "alpha", gradle/toy.properties provides "alpha=1".
+		writeToyPlugin("alpha")
+		parent.writeFile("gradle/toy.properties", "alpha=1\n")
+
+		val views = root.dir("views")
+		val source = views.dir("shared-v1")
+		copyBuildDefinition(parent, source, dirs = listOf(ReactorConfig.DIR_GRADLE))
+		writePropertiesFile(
+			source.viewPropsFile,
+			linkedMapOf(
+				ReactorConfig.KEY_VIEW to "base",
+				ReactorConfig.KEY_VIEW_KIND to ReactorViewKind.SHARED.id,
+				ReactorConfig.KEY_MODULES_DIR to reactor.absoluteFile.unixPath,
+				ReactorConfig.KEY_VIEW_PARENT_DIR to parent.absoluteFile.unixPath
+			)
+		)
+		ViewRefreshSync.writeViewBuildFiles(parent, source, "-Xmx2g")
+		source.writeSharedViewManifest(reactor, "base" to base)
+
+		// V2 in live parent: build-logic and gradle/ change incompatibly (alpha removed, beta required).
+		// The existing shared view `shared-v1` has stale gradle/toy.properties on disk (still alpha=1),
+		// while pointing directly at live parent's build-logic (zero copy).
+		writeToyPlugin("beta")
+		parent.writeFile("gradle/toy.properties", "beta=2\n")
+
+		// Part A: cloning from stale shared-v1 copies live parent's gradle/ and points directly at live parent's build-logic.
+		val parentProject = parent.testProject()
+		val clone = parentProject.cloneView(views, "fresh-clone", sourceView = source, taskName = "viewCloneFresh")
+		assertFalse(File(clone, "build-logic").exists(), "WORKTREE clone must not copy build-logic/")
+		assertTrue(File(clone, "gradle/toy.properties").readText().contains("beta=2"))
+		assertTrue(File(clone, "gradle.properties").readText().contains("-Xmx2g"))
+		val cloneRun1 = GradleRunner.create().withProjectDir(clone).withPluginClasspath().withArguments("help", "--offline").build()
+		assertTrue(cloneRun1.output.contains("View build definition tracked from"), cloneRun1.output)
+
+		// Part B: running directly in stale shared-v1 with no .view-build.sha256 refreshes gradle/toy.properties
+		// and compiles live parent's V2 build-logic in a single run without a two-step restart.
+		File(source, ".view-build.sha256").delete()
+		val staleRun1 = GradleRunner.create().withProjectDir(source).withPluginClasspath().withArguments("help", "--offline").build()
+		assertTrue(staleRun1.output.contains("View build definition tracked from"), staleRun1.output)
+		assertFalse(staleRun1.output.contains("Missing required key 'alpha'"), staleRun1.output)
+
+		// Part C: structural change to live parent settings.gradle.kts refreshes settings and asks to re-run once.
+		File(parent, "settings.gradle.kts").appendText("// settings update\n")
+		val settingsFail = GradleRunner.create().withProjectDir(source).withPluginClasspath().withArguments("help", "--offline").buildAndFail()
+		assertTrue(
+			settingsFail.output.contains("View build definition changed in") && settingsFail.output.contains("Run the build/sync again"),
+			"Expected settings reload failure, got:\n${settingsFail.output}"
+		)
+		GradleRunner.create().withProjectDir(source).withPluginClasspath().withArguments("help", "--offline").build()
 	}
 
-	@Suppress("UNCHECKED_CAST")
-	private fun manifest(view: File): Map<String, Any?> =
-		JsonSlurper().parse(File(view, ".view.json")) as Map<String, Any?>
+	private fun manifest(view: File): Map<String, Any?> = readJson(File(view, ".view.json"))
 }

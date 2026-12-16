@@ -1,5 +1,7 @@
 package org.jbax
 
+import org.commonmark.node.*
+import org.commonmark.parser.*
 import org.gradle.api.*
 import org.gradle.api.artifacts.*
 import org.gradle.api.file.*
@@ -87,6 +89,11 @@ fun Project.registerRenderDocsTask() {
 	if (tasks.findByName(ReactorConfig.TASK_RENDER_DOCS) != null) return
 	val config = getReactorConfig()
 	val docProps = collectDocProperties()
+	val docVersionProp = objects.property(String::class.java).convention(project.version.toString())
+	gradle.projectsEvaluated {
+		docVersionProp.set(project.version.toString())
+		docVersionProp.finalizeValue()
+	}
 	tasks.register(ReactorConfig.TASK_RENDER_DOCS, RenderDocsTask::class.java) {
 		group = "documentation"
 		description = "Renders Markdown documentation templates with verified links, snippets, and assets."
@@ -96,7 +103,7 @@ fun Project.registerRenderDocsTask() {
 		ignoredDirs.set(project.reactorIgnoredDirs())
 		templatesRelativeDir.set(config.docsTemplatesDir)
 		outputRelativeDir.set(config.docsOutputDir)
-		docVersion.set(project.provider { project.version.toString() })
+		docVersion.set(docVersionProp)
 		propertiesMap.set(docProps)
 		linkMode.set(config.docsLinkMode)
 		scmBaseUrl.set(config.value(ReactorConfig.KEY_SCM_URL))
@@ -511,12 +518,18 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 	private fun extractHeadings(markdown: String): List<HeadingInfo> {
 		val headings = mutableListOf<HeadingInfo>()
 		val seen = HashSet<String>()
-		forEachMarkdownLine(markdown.lines()) { _, line ->
-			val match = HEADING_REGEX.matchEntire(line.trim()) ?: return@forEachMarkdownLine
-			val title = match.trimmedGroup().trimEnd('#').trim()
-			val key = normalizeHeadingKey(title)
-			if (seen.add(key)) headings += HeadingInfo(title, key, toGithubAnchor(title))
-		}
+		MARKDOWN_PARSER.parse(markdown).accept(object : AbstractVisitor() {
+			override fun visit(heading: Heading) {
+				val sb = StringBuilder()
+				heading.accept(object : AbstractVisitor() {
+					override fun visit(text: Text) { sb.append(text.literal) }
+					override fun visit(code: Code) { sb.append(code.literal) }
+				})
+				val title = sb.toString().trim()
+				val key = normalizeHeadingKey(title)
+				if (title.isNotEmpty() && seen.add(key)) headings += HeadingInfo(title, key, toGithubAnchor(title))
+			}
+		})
 		return headings
 	}
 
@@ -530,8 +543,8 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 		private val DIRECTIVE_CALL = Regex("""^@@([A-Z_]+)\((.*)\)$""")
 		private val UNKNOWN_INLINE_DIRECTIVE = Regex("""@@([A-Z_]+)\(""")
 		private val KNOWN_INLINE_DIRECTIVES = setOf("SECTION_LINK", "LINK", "PROPERTY")
+		private val MARKDOWN_PARSER: Parser = Parser.builder().build()
 		private val CROSS_SECTION_LINK = Regex("""^([^,]+\.md)\s*,\s*(.+)$""", RegexOption.IGNORE_CASE)
-		private val HEADING_REGEX = Regex("""^#{1,6}\s+(.+)$""")
 		private val MARKDOWN_LINK = Regex("""!?\[[^\]]*]\(([^)]+)\)""")
 		private val CODE_START_TAG_REGEX = Regex("""##CODE_START:([A-Za-z0-9_.:-]+)""")
 		private val ANCHOR_STRIP_REGEX = Regex("[^a-z0-9\\s-]")

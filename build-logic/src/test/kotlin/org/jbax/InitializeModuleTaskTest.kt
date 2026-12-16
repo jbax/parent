@@ -49,7 +49,8 @@ class InitializeModuleTaskTest {
 		task.testFramework.set("junit")
 		task.initialize()
 		val created = File(customModules, "sample-lib")
-		assertTrue(File(created, "build.gradle.kts").readText().contains("ext[\"isOss\"] = true"))
+		assertTrue(File(created, "build.gradle.kts").readText().contains("org.jbax.publishing-conventions"))
+		assertTrue(BuildScriptInspector.inspectBuild(created).declaresOss)
 		assertFalse(File(created, "src/test/resources/testng.xml").exists())
 	}
 }

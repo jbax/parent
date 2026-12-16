@@ -45,7 +45,7 @@ class StrictTestEnforcementTestKitTest {
 	}
 
 	private fun writeConventionsBuild(dir: File, extra: String = "") {
-		dir.writeLines(
+		dir.writeFile(
 			"build.gradle.kts",
 			"""
 			plugins {
@@ -53,7 +53,7 @@ class StrictTestEnforcementTestKitTest {
 				id("org.jbax.testing-conventions")
 			}
 			repositories { mavenCentral() }
-			""".trimIndent() + "\n" + if (extra.isBlank()) "" else extra.trimIndent() + "\n"
+			""".trimIndent() + "\n" + extra.trimmedBlock()
 		)
 	}
 

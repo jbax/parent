@@ -17,7 +17,7 @@ internal object DocsReverseSync {
 		val inGitRepo = git.isGitRepo()
 		val driftFailures = mutableListOf<String>()
 		var stateModified = false
-		fun saveStateIfModified() { if (stateModified) PropertiesFile.create().setAll(state).save(stateFile, sorted = true) }
+		fun saveStateIfModified() { if (stateModified) writePropertiesFile(stateFile, state, sorted = true) }
 
 		renderedByTemplate.forEach { (template, pair) ->
 			val (destFile, doc) = pair

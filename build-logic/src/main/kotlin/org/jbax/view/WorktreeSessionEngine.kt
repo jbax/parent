@@ -1,11 +1,9 @@
 package org.jbax.view
 
-import org.gradle.api.*
 import org.gradle.api.logging.*
 import org.jbax.*
 import java.io.*
 import java.time.*
-import java.time.format.*
 
 /// Participating Git repository tracked inside a pure Git worktree session.
 internal data class SessionRepoEntry(
@@ -113,7 +111,7 @@ internal data class WorktreeSessionManifest(
 			}
 			if (s.merged) entries["slot.${s.name}.merged"] = "true"
 		}
-		writeStandardPropertiesFile(sessionDir / FILE_SESSION_PROPS, entries)
+		writePropertiesFile(sessionDir / FILE_SESSION_PROPS, entries)
 	}
 
 	fun writeSlotMeta(entry: SessionSlotEntry, verifiedAt: String? = null) {
@@ -130,7 +128,7 @@ internal data class WorktreeSessionManifest(
 			entries["verifiedCommit.$repoName"] = sha
 		}
 		verifiedAt?.let { entries["verifiedAt"] = it }
-		writeStandardPropertiesFile(metaFile(entry.name), entries)
+		writePropertiesFile(metaFile(entry.name), entries)
 	}
 
 	companion object {
@@ -226,8 +224,6 @@ internal data class SessionCloneRequest(
 
 /// Pure Git worktree session engine with zero language, build-tool, or domain assumptions.
 internal object WorktreeSessionEngine {
-	private val SESSION_STAMP_FORMAT = DateTimeFormatter.ofPattern("yyMMddHHmm")
-
 	/// Resolves slot names from `--batches`, `--count`, or single-clone defaults.
 	fun resolveSlotNames(batchesCsv: String?, countRaw: String?, fallbackSingle: String): List<String> {
 		val parsed = batchesCsv.trimmedOrNull()?.let(::parseCsvList).orEmpty()
@@ -310,10 +306,10 @@ internal object WorktreeSessionEngine {
 			SessionRepoEntry(name, repoPath, baseBranch, baseCommit)
 		}
 
-		val stamp = LocalDateTime.now().format(SESSION_STAMP_FORMAT)
+		val stamp = LocalDateTime.now().format(VIEW_STAMP_FORMAT)
 		val sessionName = (request.sessionName.trimmedOrNull() ?: "${resolvedTargetDir.name}-$stamp").also(::validateSlug)
 		val sessionDir = request.viewsRoot / sessionName
-		if (sessionDir.exists()) fail("Session directory already exists: ${sessionDir.absolutePath}")
+		sessionDir.requireAbsent("Session directory", sessionDir.absolutePath)
 		val canonicalSessionDir = request.viewsRoot.canonicalFile / sessionName
 		repoEntries.forEach { repo -> requireViewsLocationNotUntrackedInRepo(canonicalSessionDir, repo.path) }
 		if (request.explicitBranch != null && request.slots.size > 1) fail("Cannot use a single explicit --branch across multiple slots.")
@@ -328,9 +324,7 @@ internal object WorktreeSessionEngine {
 			SessionSlotEntry(slotName, sessionDir / slotName, branch)
 		}
 
-		val created = mutableListOf<Pair<File, File>>()
-		val createdBranches = mutableListOf<Pair<File, String>>()
-		try {
+		return WorktreeProvisioningTx().run(targetDir = sessionDir, extraRepos = repoEntries.map { it.path }) { tx ->
 			sessionDir.ensureDir()
 			val manifest = WorktreeSessionManifest(
 				sessionDir = sessionDir.canonicalFile,
@@ -349,9 +343,7 @@ internal object WorktreeSessionEngine {
 				if (multiRepo) slot.path.ensureDir()
 				repoEntries.forEach { repo ->
 					val wtDir = slot.worktreeFor(repo, multiRepo)
-					GitRepo(repo.path).addWorktree(wtDir, repo.baseCommit, newBranch = slot.branch)
-					created += repo.path to wtDir
-					createdBranches += repo.path to slot.branch
+					tx.addWorktree(repo.path, wtDir, repo.baseCommit, newBranch = slot.branch)
 					val hook = resolveHook(request.hook, wtDir, manifest.subpath, manifest.setupCommand, manifest.verifyCommand, manifest.preMergeCommand, logger)
 					hook.onSlotCreated(manifest.hookContext(slot, repo))
 				}
@@ -364,13 +356,7 @@ internal object WorktreeSessionEngine {
 				repoEntries.map { "${it.name}@${it.baseBranch}" }.csv(),
 				plannedSlots.map { it.name }.csv()
 			)
-			return manifest
-		} catch (e: Exception) {
-			created.reversed().forEach { (repo, wt) -> GitRepo(repo).removeWorktree(wt) }
-			repoEntries.forEach { GitRepo(it.path).pruneWorktrees() }
-			createdBranches.reversed().forEach { (repo, branch) -> runCatching { GitRepo(repo).deleteBranch(branch) } }
-			sessionDir.deleteRecursively()
-			throw e
+			manifest
 		}
 	}
 
@@ -435,31 +421,32 @@ internal object WorktreeSessionEngine {
 			if (!GitRepo(repo.path).isGitRepo()) fail("Target repository missing: ${repo.path.absolutePath}")
 		}
 		// Pre-validate every selected slot across all repos before fetching or mutating any worktree.
-		selected.forEach { slot ->
-			manifest.repos.forEach { repo -> requireVerifiedCleanWorktree(slot, repo, slot.worktreeFor(repo, manifest.multiRepo)) }
-		}
-		if (fetch && selected.isNotEmpty()) {
-			manifest.repos.forEach { repo -> GitRepo(repo.path).run("fetch", "origin", repo.baseBranch) }
-		}
-		val op = if (useMerge) "merge" else "rebase"
-		selected.forEach { slot ->
-			manifest.repos.forEach { repo ->
+		val targets = selected.flatMap { slot ->
+			manifest.repos.map { repo ->
 				val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
-				val wtGit = GitRepo(wtDir)
-				val source = if (fetch) "origin/${repo.baseBranch}" else repo.baseBranch
-				try {
-					if (useMerge) wtGit.run("merge", "--no-edit", source) else wtGit.run("rebase", source)
-				} catch (e: GradleException) {
-					val conflicts = wtGit.conflictedFiles()
-					fail(
-						"viewSync ($op) conflict in ${manifest.session}/${slot.name}/${repo.name} (${conflicts.ifEmpty { listOf("see git status") }.csv()}).\n" +
-							"Resolve in ${wtDir.absolutePath}, then run: git -C ${wtDir.absolutePath} add -A && git -C ${wtDir.absolutePath} $op --continue\n" +
-							"Or abort with: git -C ${wtDir.absolutePath} $op --abort\n${e.message.orEmpty()}"
-					)
-				}
-				logger.lifecycle("Synced {}/{}/{} from {} ({})", manifest.session, slot.name, repo.name, source, op)
+				requireVerifiedCleanWorktree(slot, repo, wtDir)
+				GitWorktreeOps.SyncTarget(slot to repo, repo.path, wtDir, repo.baseBranch)
 			}
 		}
+		val op = if (useMerge) "merge" else "rebase"
+		GitWorktreeOps.syncWorktrees(
+			targets = targets,
+			useMerge = useMerge,
+			fetch = fetch,
+			onConflict = { target, _, conflicts, e ->
+				val (slot, repo) = target.item
+				val wtDir = target.worktree
+				fail(
+					"viewSync ($op) conflict in ${manifest.session}/${slot.name}/${repo.name} (${conflicts.ifEmpty { listOf("see git status") }.csv()}).\n" +
+						"Resolve in ${wtDir.absolutePath}, then run: git -C ${wtDir.absolutePath} add -A && git -C ${wtDir.absolutePath} $op --continue\n" +
+						"Or abort with: git -C ${wtDir.absolutePath} $op --abort\n${e.message.orEmpty()}"
+				)
+			},
+			onSynced = { target, source, operation ->
+				val (slot, repo) = target.item
+				logger.lifecycle("Synced {}/{}/{} from {} ({})", manifest.session, slot.name, repo.name, source, operation)
+			}
+		)
 	}
 
 	/// Sequentially merges one slot or an entire session back into base branches, rolling back any failed multi-repo slot atomically
@@ -477,19 +464,12 @@ internal object WorktreeSessionEngine {
 		customHook: GitViewLifecycleHook? = null
 	) {
 		var manifest = WorktreeSessionManifest.read(sessionDir)
-		manifest.repos.forEach { repo ->
-			val repoGit = GitRepo(repo.path)
-			if (!repoGit.isGitRepo()) fail("Target repository missing: ${repo.path.absolutePath}")
-			repoGit.requireNoInProgressOperation(repo.name)
-			val current = repoGit.branch().orEmpty()
-			if (current != repo.baseBranch) fail("Target repository ${repo.path.absolutePath} is on '$current', expected '${repo.baseBranch}'.")
-			repoGit.requireClean("Target repository ${repo.path.absolutePath} has uncommitted changes")
-		}
+		manifest.repos.forEach { repo -> GitWorktreeOps.requireReadyBaseRepo(repo.name, repo.path, repo.baseBranch) }
 
 		val selected = selectSlots(manifest, slotName, includeMerged = false)
 		if (selected.isEmpty()) {
 			logger.lifecycle("Nothing to merge for session '{}'", manifest.session)
-			if (!keep && !dryRun && manifest.slots.all { it.merged }) sessionDir.deleteRecursively()
+			if (!keep && !dryRun && manifest.slots.all { it.merged }) sessionDir.deleteTree()
 			return
 		}
 
@@ -530,17 +510,22 @@ internal object WorktreeSessionEngine {
 				return@forEachIndexed
 			}
 
-			val preMergeHeads = modifiedRepos.associateWith { GitRepo(it.path).requireHeadSha() }
-			val committedInSlot = mutableListOf<SessionRepoEntry>()
-
-			modifiedRepos.forEach { repo ->
-				val repoGit = GitRepo(repo.path)
-				val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
-				val mergeAttempt = runCatching { repoGit.run("merge", "--no-ff", "--no-commit", slot.branch) }
-				if (mergeAttempt.isFailure) {
-					val conflicts = repoGit.conflictedFiles()
-					repoGit.abortMerge()
-					committedInSlot.reversed().forEach { done -> GitRepo(done.path).resetHard(preMergeHeads.getValue(done)) }
+			val mergeTargets = modifiedRepos.map { repo ->
+				GitWorktreeOps.MergeTarget(repo, repo.path, repo.baseBranch, slot.branch, "merge view ${manifest.session}/${slot.name} into ${repo.baseBranch}")
+			}
+			GitWorktreeOps.executeTransactionalMerge(
+				targets = mergeTargets,
+				preCommit = { mt ->
+					val repo = mt.item
+					val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
+					val effectivePreMerge = preMergeCmdOverride.trimmedOrNull() ?: manifest.preMergeCommand
+					val hook = resolveHook(customHook, wtDir, manifest.subpath, manifest.setupCommand, manifest.verifyCommand, effectivePreMerge, logger)
+					hook.onPreMergeCommit(manifest.hookContext(slot, repo))
+				},
+				onConflict = { mt, _, conflicts, _, rollback, _ ->
+					val repo = mt.item
+					val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
+					rollback()
 					val remaining = selected.drop(idx)
 					val conflictList = conflicts.ifEmpty { listOf("<merge-conflict>") }.csv()
 					val remainingSummary = remaining.joinToString("\n") { "  - ${it.name}: ${it.path.absolutePath} (${it.branch})" }
@@ -557,19 +542,7 @@ internal object WorktreeSessionEngine {
 						}
 					)
 				}
-
-				val effectivePreMerge = preMergeCmdOverride.trimmedOrNull() ?: manifest.preMergeCommand
-				val hook = resolveHook(customHook, wtDir, manifest.subpath, manifest.setupCommand, manifest.verifyCommand, effectivePreMerge, logger)
-				try {
-					hook.onPreMergeCommit(manifest.hookContext(slot, repo))
-					repoGit.run("commit", "-m", "merge view ${manifest.session}/${slot.name} into ${repo.baseBranch}")
-					committedInSlot += repo
-				} catch (e: Exception) {
-					repoGit.abortMerge()
-					committedInSlot.reversed().forEach { done -> GitRepo(done.path).resetHard(preMergeHeads.getValue(done)) }
-					throw e
-				}
-			}
+			)
 
 			reposTouched += modifiedRepos
 			mergedSlots += slot.name
@@ -582,7 +555,7 @@ internal object WorktreeSessionEngine {
 		}
 		if (!keep && manifest.slots.all { it.merged }) {
 			manifest.repos.forEach { GitRepo(it.path).pruneWorktrees() }
-			sessionDir.deleteRecursively()
+			sessionDir.deleteTree()
 		}
 		logger.lifecycle("Merged {} slot(s): {}", mergedSlots.size, mergedSlots.ifEmpty { listOf("none") }.csv())
 	}
@@ -595,44 +568,30 @@ internal object WorktreeSessionEngine {
 			active.forEach { slot ->
 				manifest.repos.forEach { repo ->
 					val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
-					if (!wtDir.isDirectory) return@forEach
-					val wtGit = GitRepo(wtDir)
-					if (!wtGit.isGitRepo()) return@forEach
-					val repoGit = GitRepo(repo.path)
-					val dirty = !wtGit.isClean()
-					val unmerged = repoGit.isGitRepo() && (repoGit.commitCountOrNull("${repo.baseBranch}..${slot.branch}")?.let { it > 0 } ?: true)
-					val inProgress = wtGit.inProgressOperation() != null
-					if (dirty || unmerged || inProgress) {
-						fail("Refusing to destroy session '${manifest.session}' slot '${slot.name}' (${repo.name}): dirty=$dirty unmerged=$unmerged inProgress=$inProgress; commit or pass --force")
+					GitWorktreeOps.checkRemovalHazard(wtDir, repo.path, repo.baseBranch, slot.branch)?.let { h ->
+						fail("Refusing to destroy session '${manifest.session}' slot '${slot.name}' (${repo.name}): dirty=${h.dirty} unmerged=${h.unmerged} inProgress=${h.inProgress}; commit or pass --force")
 					}
 				}
 			}
 		}
+		val worktrees = mutableListOf<Pair<File, File>>()
 		manifest.slots.forEach { slot ->
 			manifest.repos.forEach { repo ->
 				val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
 				if (customHook != null) runCatching { customHook.onDestroyed(manifest.hookContext(slot, repo)) }
-				val repoGit = GitRepo(repo.path)
-				if (repoGit.isGitRepo()) {
-					repoGit.removeWorktree(wtDir)
-				}
-				wtDir.deleteRecursively()
-			}
-			slot.path.deleteRecursively()
-		}
-		manifest.repos.forEach { repo ->
-			val repoGit = GitRepo(repo.path)
-			if (!repoGit.isGitRepo()) return@forEach
-			repoGit.pruneWorktrees()
-			if (!keepBranches) {
-				manifest.slots.forEach { slot ->
-					if (repoGit.branchExists(slot.branch)) {
-						if (force) repoGit.deleteBranch(slot.branch) else runCatching { repoGit.deleteBranch(slot.branch) }
-					}
-				}
+				worktrees += repo.path to wtDir
 			}
 		}
-		sessionDir.deleteRecursively()
+		val branches = if (!keepBranches) {
+			manifest.repos.flatMap { repo -> manifest.slots.map { slot -> repo.path to slot.branch } }
+		} else emptyList()
+		GitWorktreeOps.cleanupWorktrees(
+			worktrees = worktrees,
+			branches = branches,
+			pruneRepos = manifest.repos.map { it.path },
+			targetDir = sessionDir,
+			forceDeleteBranches = force
+		)
 		logger?.lifecycle("Destroyed view session: {}", sessionDir.absolutePath)
 	}
 
@@ -729,19 +688,10 @@ internal object WorktreeSessionEngine {
 	}
 
 	private fun findEnclosingSession(dir: File): Pair<File, String?>? {
-		var cursor: File? = dir
-		while (cursor != null) {
-			if (WorktreeSessionManifest.isSessionDir(cursor)) {
-				val manifest = WorktreeSessionManifest.readOrNull(cursor)
-				val inferred = manifest?.slots?.firstOrNull { slot ->
-					val slotPath = slot.path.canonicalFile.toPath()
-					dir.toPath().startsWith(slotPath)
-				}?.name
-				return cursor.canonicalFile to inferred
-			}
-			cursor = cursor.parentFile
-		}
-		return null
+		val sessionDir = dir.findAncestorDir(WorktreeSessionManifest::isSessionDir) ?: return null
+		val manifest = WorktreeSessionManifest.readOrNull(sessionDir)
+		val inferred = manifest?.slots?.firstOrNull { slot -> dir.toPath().startsWith(slot.path.canonicalFile.toPath()) }?.name
+		return sessionDir.canonicalFile to inferred
 	}
 
 	private fun matchSessionByTargetDir(viewsRoot: File, probeDir: File, failOnMissing: Boolean): File? {
@@ -765,18 +715,8 @@ internal object WorktreeSessionEngine {
 			manifest.slots.filter { includeMerged || !it.merged }
 		}
 
-	private fun requireVerifiedCleanWorktree(slot: SessionSlotEntry, repo: SessionRepoEntry, wtDir: File): GitRepo {
-		if (!wtDir.isDirectory) fail("Missing worktree directory for slot '${slot.name}' (${repo.name}): ${wtDir.absolutePath}")
-		val wtGit = GitRepo(wtDir)
-		if (!wtGit.isGitRepo()) fail("Slot '${slot.name}' (${repo.name}) is not a valid Git worktree: ${wtDir.absolutePath}")
-		wtGit.requireNoInProgressOperation("${slot.name}/${repo.name}")
-		val conflicts = wtGit.conflictedFiles()
-		if (conflicts.isNotEmpty()) fail("Slot '${slot.name}' (${repo.name}) has unresolved conflict paths: ${conflicts.csv()}")
-		val actualBranch = wtGit.branch()
-		if (actualBranch != slot.branch) fail("Slot '${slot.name}' (${repo.name}) at ${wtDir.absolutePath} is on '${actualBranch ?: "detached HEAD"}', expected '${slot.branch}'.")
-		wtGit.requireClean("Slot '${slot.name}' (${repo.name}) at ${wtDir.absolutePath} has a dirty working tree")
-		return wtGit
-	}
+	private fun requireVerifiedCleanWorktree(slot: SessionSlotEntry, repo: SessionRepoEntry, wtDir: File): GitRepo =
+		GitWorktreeOps.requireCleanWorktree("Slot '${slot.name}' (${repo.name})", wtDir, slot.branch, checkConflicts = true, dirtyLabel = "has a dirty working tree")
 
 	private fun markSlotMergedAndPrune(
 		manifest: WorktreeSessionManifest,
@@ -793,17 +733,14 @@ internal object WorktreeSessionEngine {
 			hook.onSlotMerged(manifest.hookContext(slot, repo))
 		}
 		if (!keep) {
-			manifest.repos.forEach { repo ->
-				val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
-				val repoGit = GitRepo(repo.path)
-				repoGit.removeWorktree(wtDir)
-				wtDir.deleteRecursively()
-				repoGit.pruneWorktrees()
-				runCatching { repoGit.deleteBranch(slot.branch) }
-			}
-			slot.path.deleteRecursively()
+			GitWorktreeOps.cleanupWorktrees(
+				worktrees = manifest.repos.map { repo -> repo.path to slot.worktreeFor(repo, manifest.multiRepo) },
+				branches = manifest.repos.map { repo -> repo.path to slot.branch },
+				targetDir = slot.path,
+				forceDeleteBranches = false
+			)
 			updated.metaFile(slot.name).delete()
-			updated.scratchDir(slot.name).deleteRecursively()
+			updated.scratchDir(slot.name).deleteTree()
 		}
 		return updated
 	}
@@ -817,33 +754,4 @@ internal object WorktreeSessionEngine {
 		preMergeOverride: String?,
 		logger: Logger
 	): GitViewLifecycleHook = customHook ?: GitViewHookConfig.resolve(worktreeRoot, subpath, setupOverride, verifyOverride, preMergeOverride).toHook(logger)
-}
-
-/// Writes `entries` in deterministic insertion order with standard ASCII-safe lossless `java.util.Properties` escaping.
-internal fun writeStandardPropertiesFile(target: File, entries: Map<String, String>): File {
-	val content = buildString {
-		entries.forEach { (key, value) ->
-			append(escapeStandardPropertyText(key, isKey = true))
-			append('=')
-			append(escapeStandardPropertyText(value, isKey = false))
-			append('\n')
-		}
-	}
-	return writeFileAtomically(target, content)
-}
-
-private fun escapeStandardPropertyText(text: String, isKey: Boolean): String = buildString(text.length) {
-	text.forEachIndexed { idx, ch ->
-		when {
-			ch == '\\' -> append("\\\\")
-			ch == '\t' -> append("\\t")
-			ch == '\n' -> append("\\n")
-			ch == '\r' -> append("\\r")
-			ch == '\u000c' -> append("\\f")
-			ch == ' ' -> if (idx == 0 || isKey) append("\\ ") else append(' ')
-			ch == '=' || ch == ':' || ch == '#' || ch == '!' -> append('\\').append(ch)
-			ch.code < 0x20 || ch.code > 0x7E -> append("\\u%04x".format(ch.code))
-			else -> append(ch)
-		}
-	}
 }

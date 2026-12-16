@@ -12,6 +12,34 @@ import java.util.zip.*
 class MonorepoAndHardeningTest {
 	@TempDir lateinit var root: File
 
+	private fun runCouplingReport(taskName: String, runnerName: String, modulesDir: File, reportDir: File): File {
+		val task = root.dir(runnerName).testProject().registerTestTask<CouplingReportTask>(taskName)
+		task.rootDir = root
+		task.modulesDir = modulesDir
+		task.ignoredDirs = reactorIgnoredDirectories
+		task.basePackage = "com.acme"
+		task.outputValue = reportDir.absolutePath
+		task.analyze()
+		return reportDir
+	}
+
+	private fun File.writeJunitLibsCatalog(extraLibraries: String = "", junitBomVersion: String = "5.10.2", extraSections: String = "") {
+		val prefix = extraLibraries.trimmedBlock()
+		val suffix = extraSections.trimmedBlock(prefix = "\n")
+		writeFile(
+			"gradle/libs.versions.toml",
+			"[libraries]\n${prefix}junit-bom = { module = \"org.junit:junit-bom\", version = \"$junitBomVersion\" }\njunit-jupiter = { module = \"org.junit.jupiter:junit-jupiter\" }\njunit-platform-launcher = { module = \"org.junit.platform:junit-platform-launcher\" }\n$suffix"
+		)
+	}
+
+	private fun File.writeSharedReactorParent(reactorProps: String, revision: String = "1.0", minimalLibs: Boolean = false) {
+		writeReactorSharedCatalogSettings()
+		writeReactorBuildScript()
+		if (minimalLibs) writeMinimalLibsToml()
+		writeMinimalReleaseToml(revision)
+		writeLines("gradle/reactor.properties", reactorProps)
+	}
+
 	@Test
 	fun `baseline jdk, monorepo POM metadata, license bundling, javadoc strictness, and modulesDir catalog work together`() {
 		val workspace = root.dir("ws")
@@ -20,15 +48,7 @@ class MonorepoAndHardeningTest {
 
 		monoDir.writeStandardGitIgnore()
 		monoDir.writeFile("LICENSE.txt", "Apache-2.0 License\n")
-		monoDir.writeFile(
-			"gradle/libs.versions.toml",
-			"""
-			[libraries]
-			junit-bom = { module = "org.junit:junit-bom", version = "6.0.3" }
-			junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
-			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
-			""".trimIndent() + "\n"
-		)
+		monoDir.writeJunitLibsCatalog(junitBomVersion = "6.0.3")
 
 		val coreDir = monoDir.dir("demo-core")
 		coreDir.writeLines(
@@ -63,20 +83,9 @@ class MonorepoAndHardeningTest {
 		)
 		monoDir.gitInitAndCommit("init monorepo")
 
-		parentDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			plugins {
-				id("org.jbax.reactor-view")
-				id("org.jbax.shared-catalogs")
-			}
-			"""
-		)
-		parentDir.writeReactorBuildScript()
-		parentDir.writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"2.0\"\ninternal-release = \"AUTO\"\n")
-		parentDir.writeFile(
-			"gradle/reactor.properties",
-			"""
+		parentDir.writeSharedReactorParent(
+			revision = "2.0",
+			reactorProps = """
 			reactor.name=demo
 			reactor.group=com.example.demo
 			reactor.base.package=com.example.demo
@@ -88,7 +97,7 @@ class MonorepoAndHardeningTest {
 			reactor.scm.url=https://github.com/example/demo
 			reactor.scm.connection=scm:git:https://github.com/example/demo.git
 			reactor.scm.developer.connection=scm:git:ssh://git@github.com/example/demo.git
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		// Default build (targetJdk == baselineJdk == 21): unsuffixed coordinates, monorepo POM URLs, bundled LICENSE.txt, non-strict javadoc
@@ -107,12 +116,12 @@ class MonorepoAndHardeningTest {
 		assertTrue(bomPom.contains("<artifactId>demo-core</artifactId>"), bomPom)
 		assertFalse(bomPom.contains("-jdk21"), bomPom)
 
-		val jarFile = File(coreDir, "build/libs").listFiles()!!.first { it.name.endsWith(".jar") && !it.name.endsWith("-sources.jar") && !it.name.endsWith("-javadoc.jar") }
+		val jarFile = coreDir.findMainJar()
 		ZipFile(jarFile).use { zip ->
 			assertNotNull(zip.getEntry("LICENSE.txt"), "Expected LICENSE.txt bundled from monorepo root")
-			val manifest = zip.getInputStream(zip.getEntry("META-INF/MANIFEST.MF")).bufferedReader().readText()
-			assertTrue(manifest.contains("Automatic-Module-Name: com.example.demo.core"), manifest)
 		}
+		val manifest = jarFile.readJarManifestText()
+		assertTrue(manifest.contains("Automatic-Module-Name: com.example.demo.core"), manifest)
 
 		// Explicit backport build (-PtargetJdk=17 < baseline 21): suffixed coordinates including BOM dependencyManagement
 		parentDir.gradleRunner(":demo-core:generatePomFileForMavenPublication", ":demo-bom:generatePomFileForMavenPublication", "-PtargetJdk=17").buildOk()
@@ -173,14 +182,7 @@ class MonorepoAndHardeningTest {
 			""".trimIndent() + "\n"
 		)
 
-		val reportDir = root.dir("report")
-		val task = root.dir("proj").testProject().registerTestTask<CouplingReportTask>("analyzeCoupling")
-		task.rootDir = root
-		task.modulesDir = reactor
-		task.ignoredDirs = reactorIgnoredDirectories
-		task.basePackage = "com.acme"
-		task.outputValue = reportDir.absolutePath
-		task.analyze()
+		val reportDir = runCouplingReport("analyzeCoupling", "proj", reactor, root.dir("report"))
 
 		val summary = File(reportDir, "coupling_summary.txt").readText()
 		assertTrue(summary.contains("Total Discovered Modules:    2"), summary)
@@ -210,13 +212,7 @@ class MonorepoAndHardeningTest {
 		val monoGit = mono.gitInitAndCommit("initial monorepo")
 
 		val views = workspace.dir("views")
-		val parentDir = workspace.dir("parent")
-		parentDir.writeFakeWrapper("#!/bin/sh\nexit 0\n")
-		parentDir.writeFile("settings.gradle.kts", "rootProject.name = \"mono-parent\"\n")
-		parentDir.writeFile("build.gradle.kts", "// fixture\n")
-		parentDir.writeFile("gradle.properties", "org.gradle.jvmargs=-Xmx1g\n")
-		parentDir.writeFile("gradle/reactor.properties", "reactor.modules.dir=../mono\n")
-		parentDir.dir("build-logic")
+		val parentDir = workspace.dir("parent").writeMinimalParentScaffold("mono-parent", "../mono")
 
 		val project = parentDir.testProject()
 		project.registerTestTask<CreateViewTask>("createView").apply {
@@ -269,19 +265,15 @@ class MonorepoAndHardeningTest {
 
 		monoDir.writeStandardGitIgnore()
 		monoDir.writeFile("LICENSE.txt", "Apache-2.0\n")
-		monoDir.writeFile(
-			"gradle/libs.versions.toml",
-			"""
-			[libraries]
+		monoDir.writeJunitLibsCatalog(
+			extraLibraries = """
 			slf4j = { module = "org.slf4j:slf4j-api", version = "2.0.16" }
 			jsr305 = { module = "com.google.code.findbugs:jsr305", version = "3.0.2" }
-			junit-bom = { module = "org.junit:junit-bom", version = "5.10.2" }
-			junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
-			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
-
+			""",
+			extraSections = """
 			[bundles]
 			common-test = ["slf4j"]
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		val coreDir = monoDir.dir("acme-core")
@@ -370,19 +362,7 @@ class MonorepoAndHardeningTest {
 		)
 		monoDir.gitInitAndCommit("init oss monorepo")
 
-		parentDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			plugins {
-				id("org.jbax.reactor-view")
-				id("org.jbax.shared-catalogs")
-			}
-			"""
-		)
-		parentDir.writeReactorBuildScript()
-		parentDir.writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		parentDir.writeFile(
-			"gradle/reactor.properties",
+		parentDir.writeSharedReactorParent(
 			"""
 			reactor.name=acme
 			reactor.group=com.acme
@@ -401,7 +381,7 @@ class MonorepoAndHardeningTest {
 			reactor.dependencies.test-implementation=bundle:common-test
 			reactor.developers=alice:Alice Smith:alice@example.com; bob:Bob Jones
 			reactor.scm.url=https://github.com/acme/acme
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		parentDir.gradleRunner(
@@ -431,14 +411,11 @@ class MonorepoAndHardeningTest {
 		assertFalse(bomPom.contains("<artifactId>acme-test-helper</artifactId>"), bomPom)
 
 		// 4. OSGi + Automatic-Module-Name + reproducible timestamps
-		val coreJar = File(coreDir, "build/libs").listFiles()!!.first { it.name.endsWith(".jar") && !it.name.endsWith("-sources.jar") && !it.name.endsWith("-javadoc.jar") && !it.name.endsWith("-test-fixtures.jar") }
-		ZipFile(coreJar).use { zip ->
-			val manifest = zip.getInputStream(zip.getEntry("META-INF/MANIFEST.MF")).bufferedReader().readText()
-			assertTrue(manifest.contains("Automatic-Module-Name: com.acme.core"), manifest)
-			assertTrue(manifest.contains("Bundle-SymbolicName: com.acme.acme-core"), manifest)
-			assertTrue(manifest.contains("Bundle-Name: acme-core"), manifest)
-			assertTrue(manifest.contains("Export-Package: com.acme.core"), manifest)
-		}
+		val manifest = coreDir.findMainJar().readJarManifestText()
+		assertTrue(manifest.contains("Automatic-Module-Name: com.acme.core"), manifest)
+		assertTrue(manifest.contains("Bundle-SymbolicName: com.acme.acme-core"), manifest)
+		assertTrue(manifest.contains("Bundle-Name: acme-core"), manifest)
+		assertTrue(manifest.contains("Export-Package: com.acme.core"), manifest)
 
 		// 5. Partial-view safety for auto-populated BOM (only :acme-bom included in settings)
 		parentDir.gradleRunner(":acme-bom:generatePomFileForMavenPublication", "-Preactor.view=acme-bom").buildOk()
@@ -475,14 +452,7 @@ class MonorepoAndHardeningTest {
 		val cApp = couplingRoot.dir("c-app")
 		cApp.writeFile("build.gradle.kts", "plugins { id(\"org.jbax.publishing-conventions\") }\ndependencies { optionalImplementation(project(\":c-core\")) }\n")
 		cApp.writeFile("src/main/java/com/acme/app/App.java", "package com.acme.app;\nimport com.acme.c.*;\npublic final class App { int x() { return Api.v(); } }\n")
-		val reportDir = root.dir("coupling-opt-report")
-		val task = root.dir("coupling-runner").testProject().registerTestTask<CouplingReportTask>("analyzeCouplingOpt")
-		task.rootDir = root
-		task.modulesDir = couplingRoot
-		task.ignoredDirs = reactorIgnoredDirectories
-		task.basePackage = "com.acme"
-		task.outputValue = reportDir.absolutePath
-		task.analyze()
+		val reportDir = runCouplingReport("analyzeCouplingOpt", "coupling-runner", couplingRoot, root.dir("coupling-opt-report"))
 		val couplingData = File(reportDir, "coupling_data.js").readText()
 		assertTrue(couplingData.contains("\"c-app\":[\"c-core\"]"), couplingData)
 
@@ -497,13 +467,7 @@ class MonorepoAndHardeningTest {
 		}
 		repo.gitInitAndCommit("init nested monorepo")
 		val views = ws.dir("views")
-		val parentDir = ws.dir("parent")
-		parentDir.writeFakeWrapper("#!/bin/sh\nexit 0\n")
-		parentDir.writeFile("settings.gradle.kts", "rootProject.name = \"nested-parent\"\n")
-		parentDir.writeFile("build.gradle.kts", "// fixture\n")
-		parentDir.writeFile("gradle.properties", "org.gradle.jvmargs=-Xmx1g\n")
-		parentDir.writeFile("gradle/reactor.properties", "reactor.modules.dir=../big-repo/java/modules\n")
-		parentDir.dir("build-logic")
+		val parentDir = ws.dir("parent").writeMinimalParentScaffold("nested-parent", "../big-repo/java/modules")
 
 		val p = parentDir.testProject()
 		p.registerTestTask<CreateViewTask>("createView").apply {
@@ -551,21 +515,9 @@ class MonorepoAndHardeningTest {
 		bom.writeLines("build.gradle.kts", "plugins { id(\"org.jbax.bom-conventions\") }\n")
 		bom.gitInitAndCommit("bom1")
 
-		parentDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			plugins {
-				id("org.jbax.reactor-view")
-				id("org.jbax.shared-catalogs")
-			}
-			"""
-		)
-		parentDir.writeReactorBuildScript()
-		parentDir.writeMinimalLibsToml()
-		parentDir.writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		parentDir.writeFile(
-			"gradle/reactor.properties",
-			"""
+		parentDir.writeSharedReactorParent(
+			minimalLibs = true,
+			reactorProps = """
 			reactor.name=multi
 			reactor.group=com.acme.multi
 			reactor.base.package=com.acme.multi
@@ -573,7 +525,7 @@ class MonorepoAndHardeningTest {
 			reactor.target.jdk=21
 			reactor.test.framework=none
 			reactor.version.tag-based=false
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		parentDir.gradleRunner(":bom:generatePomFileForMavenPublication", "-Preactor.view=bom").buildOk()
@@ -632,27 +584,15 @@ class MonorepoAndHardeningTest {
 			"""
 		)
 
-		parentDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			plugins {
-				id("org.jbax.reactor-view")
-				id("org.jbax.shared-catalogs")
-			}
-			"""
-		)
-		parentDir.writeReactorBuildScript()
-		parentDir.writeMinimalLibsToml()
-		parentDir.writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		parentDir.writeFile(
-			"gradle/reactor.properties",
-			"""
+		parentDir.writeSharedReactorParent(
+			minimalLibs = true,
+			reactorProps = """
 			reactor.name=compose
 			reactor.group=com.acme.compose
 			reactor.modules.dir=..
 			reactor.target.jdk=21
 			reactor.test.framework=none
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		val result = parentDir.gradleRunner(
@@ -689,13 +629,7 @@ class MonorepoAndHardeningTest {
 		)
 
 		val views = ws.dir("views")
-		val parentDir = ws.dir("parent")
-		parentDir.writeFakeWrapper("#!/bin/sh\nexit 0\n")
-		parentDir.writeFile("settings.gradle.kts", "rootProject.name = \"closure-parent\"\n")
-		parentDir.writeFile("build.gradle.kts", "// fixture\n")
-		parentDir.writeFile("gradle.properties", "org.gradle.jvmargs=-Xmx1g\n")
-		parentDir.writeFile("gradle/reactor.properties", "reactor.modules.dir=../mods\n")
-		parentDir.dir("build-logic")
+		val parentDir = ws.dir("parent").writeMinimalParentScaffold("closure-parent", "../mods")
 
 		val p = parentDir.testProject()
 		p.registerTestTask<CreateViewTask>("createView").apply {
@@ -726,21 +660,9 @@ class MonorepoAndHardeningTest {
 		modDir.writeFile("src/main/java/com/acme/core/internal/Hidden.java", "package com.acme.core.internal;\npublic final class Hidden {}\n")
 		modDir.writeFile("src/main/java/com/acme/core/internal/deep/DeepHidden.java", "package com.acme.core.internal.deep;\npublic final class DeepHidden {}\n")
 
-		parentDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			plugins {
-				id("org.jbax.reactor-view")
-				id("org.jbax.shared-catalogs")
-			}
-			"""
-		)
-		parentDir.writeReactorBuildScript()
-		parentDir.writeMinimalLibsToml()
-		parentDir.writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		parentDir.writeFile(
-			"gradle/reactor.properties",
-			"""
+		parentDir.writeSharedReactorParent(
+			minimalLibs = true,
+			reactorProps = """
 			reactor.name=acme
 			reactor.group=com.acme
 			reactor.base.package=com.acme
@@ -748,17 +670,14 @@ class MonorepoAndHardeningTest {
 			reactor.target.jdk=21
 			reactor.test.framework=none
 			reactor.osgi.enabled=true
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		parentDir.gradleRunner(":acme-core:jar").buildOk()
-		val jar = File(modDir, "build/libs").listFiles()!!.first { it.name.endsWith(".jar") && !it.name.endsWith("-sources.jar") && !it.name.endsWith("-javadoc.jar") }
-		ZipFile(jar).use { zip ->
-			val mf = zip.getInputStream(zip.getEntry("META-INF/MANIFEST.MF")).bufferedReader().readText().replace("\r\n ", "").replace("\n ", "")
-			val exportLine = mf.lineSequence().firstOrNull { it.startsWith("Export-Package:") }.orEmpty()
-			assertTrue(exportLine.contains("com.acme.core;"), mf)
-			assertFalse(exportLine.contains("com.acme.core.internal"), "Expected internal packages excluded from Export-Package:\n$mf")
-		}
+		val mf = modDir.findMainJar().readJarManifestText().replace("\r\n ", "").replace("\n ", "")
+		val exportLine = mf.lineSequence().firstOrNull { it.startsWith("Export-Package:") }.orEmpty()
+		assertTrue(exportLine.contains("com.acme.core;"), mf)
+		assertFalse(exportLine.contains("com.acme.core.internal"), "Expected internal packages excluded from Export-Package:\n$mf")
 
 		// 3. CouplingReportTask ignores Javadoc comment mentions and parses compileOnly deps
 		val couplingDir = root.dir("coupling-javadoc")
@@ -775,14 +694,7 @@ class MonorepoAndHardeningTest {
 			public final class DocOnlyUser {}
 			""".trimIndent() + "\n"
 		)
-		val reportDir = root.dir("coupling-javadoc-report")
-		val task = root.dir("coupling-javadoc-runner").testProject().registerTestTask<CouplingReportTask>("analyzeCouplingJavadoc")
-		task.rootDir = root
-		task.modulesDir = couplingDir
-		task.ignoredDirs = reactorIgnoredDirectories
-		task.basePackage = "com.acme"
-		task.outputValue = reportDir.absolutePath
-		task.analyze()
+		val reportDir = runCouplingReport("analyzeCouplingJavadoc", "coupling-javadoc-runner", couplingDir, root.dir("coupling-javadoc-report"))
 		val summary = File(reportDir, "coupling_summary.txt").readText()
 		assertTrue(summary.contains("REMOVE: c-core"), "Expected comment-only reference not to count as type usage:\n$summary")
 	}
@@ -858,30 +770,13 @@ class MonorepoAndHardeningTest {
 		)
 
 		parentDir.writeFakeWrapper("#!/bin/sh\nexit 0\n")
-		parentDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			plugins {
-				id("org.jbax.reactor-view")
-				id("org.jbax.shared-catalogs")
-			}
-			"""
-		)
-		parentDir.writeReactorBuildScript()
-		parentDir.writeFile(
-			"gradle/libs.versions.toml",
-			"""
-			[libraries]
+		parentDir.writeJunitLibsCatalog(
+			extraLibraries = """
 			slf4j = { module = "org.slf4j:slf4j-api", version = "2.0.16" }
 			jsr305 = { module = "com.google.code.findbugs:jsr305", version = "3.0.2" }
-			junit-bom = { module = "org.junit:junit-bom", version = "5.10.2" }
-			junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
-			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
-			""".trimIndent() + "\n"
+			"""
 		)
-		parentDir.writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		parentDir.writeFile(
-			"gradle/reactor.properties",
+		parentDir.writeSharedReactorParent(
 			"""
 			reactor.name=acme
 			reactor.group=com.acme
@@ -889,7 +784,7 @@ class MonorepoAndHardeningTest {
 			reactor.modules.dir=../mods
 			reactor.target.jdk=21
 			reactor.test.framework=junit
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		// 1. Gradle build + tests pass using *Modules(...) and variadic optionalImplementation(...)
@@ -985,29 +880,8 @@ class MonorepoAndHardeningTest {
 		apMod.writeFile("src/main/java/com/acme/ap/ApClass.java", "package com.acme.ap;\npublic final class ApClass {}\n")
 		apMod.writeFile("src/main/resources/META-INF/extra.properties", "k=v\n")
 
-		parentDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			plugins {
-				id("org.jbax.reactor-view")
-				id("org.jbax.shared-catalogs")
-			}
-			"""
-		)
-		parentDir.writeReactorBuildScript()
-		parentDir.writeFile(
-			"gradle/libs.versions.toml",
-			"""
-			[libraries]
-			jsr305 = { module = "com.google.code.findbugs:jsr305", version = "3.0.2" }
-			junit-bom = { module = "org.junit:junit-bom", version = "5.10.2" }
-			junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
-			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
-			""".trimIndent() + "\n"
-		)
-		parentDir.writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		parentDir.writeFile(
-			"gradle/reactor.properties",
+		parentDir.writeJunitLibsCatalog("""jsr305 = { module = "com.google.code.findbugs:jsr305", version = "3.0.2" }""")
+		parentDir.writeSharedReactorParent(
 			"""
 			reactor.name=feat
 			reactor.group=com.acme.feat
@@ -1016,7 +890,7 @@ class MonorepoAndHardeningTest {
 			reactor.target.jdk=21
 			reactor.test.framework=junit
 			reactor.test.max-heap=768m
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		// 1. JMH compiles with annotation processing, Groovy test compiles & passes without explicit plugin, heap overrides work
@@ -1045,16 +919,11 @@ class MonorepoAndHardeningTest {
 		val parentDir = ws.dir("parent")
 
 		mono.writeStandardGitIgnore()
-		mono.writeFile(
-			"gradle/libs.versions.toml",
-			"""
-			[libraries]
+		mono.writeJunitLibsCatalog(
+			extraLibraries = """
 			foo = { module = "org.slf4j:slf4j-api", version = "2.0.16" }
 			foo-bar = { module = "com.google.code.findbugs:jsr305", version = "3.0.2" }
-			junit-bom = { module = "org.junit:junit-bom", version = "5.10.2" }
-			junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
-			junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		val core = mono.dir("acme-core")
@@ -1128,19 +997,7 @@ class MonorepoAndHardeningTest {
 		)
 		mono.gitInitAndCommit("init guards monorepo")
 
-		parentDir.writeLines(
-			"settings.gradle.kts",
-			"""
-			plugins {
-				id("org.jbax.reactor-view")
-				id("org.jbax.shared-catalogs")
-			}
-			"""
-		)
-		parentDir.writeReactorBuildScript()
-		parentDir.writeFile("gradle/release.versions.toml", "[versions]\nrevision = \"1.0\"\ninternal-release = \"AUTO\"\n")
-		parentDir.writeFile(
-			"gradle/reactor.properties",
+		parentDir.writeSharedReactorParent(
 			"""
 			reactor.name=acme
 			reactor.group=com.acme
@@ -1150,17 +1007,14 @@ class MonorepoAndHardeningTest {
 			reactor.test.framework=junit
 			reactor.java.automatic-module-name=auto
 			reactor.version.tag-based=false
-			""".trimIndent() + "\n"
+			"""
 		)
 
 		// 1. Groovy declared before publishing-conventions still gets Git version (1.0.1), Automatic-Module-Name, JUnit tests, and JMH
 		val run = parentDir.gradleRunner(":acme-app:test", ":acme-app:jar", ":acme-app:compileJmhJava", ":acme-bom:generatePomFileForMavenPublication").buildOk()
 		assertTrue(run.output.contains("acme-app (v1.0.1) -> Open-Source latest-jdk21"), run.output)
-		val jar = File(app, "build/libs").listFiles()!!.first { it.name.endsWith(".jar") && !it.name.endsWith("-sources.jar") && !it.name.endsWith("-javadoc.jar") }
-		ZipFile(jar).use { zip ->
-			val mf = zip.getInputStream(zip.getEntry("META-INF/MANIFEST.MF")).bufferedReader().readText()
-			assertTrue(mf.contains("Automatic-Module-Name: com.acme.app"), mf)
-		}
+		val mf = app.findMainJar().readJarManifestText()
+		assertTrue(mf.contains("Automatic-Module-Name: com.acme.app"), mf)
 
 		// 2. Short-name bomExcludes("skip") excludes acme-skip while keeping acme-core and acme-app
 		val bomPom = File(bom, "build/publications/maven/pom-default.xml").readText()

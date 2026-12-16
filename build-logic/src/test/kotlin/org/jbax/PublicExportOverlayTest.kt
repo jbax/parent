@@ -51,4 +51,42 @@ class PublicExportOverlayTest {
 		val publicLog = GitRepo(publicOrigin).run("log", "--all", "--name-only")
 		assertFalse(publicLog.contains("src/test/"))
 	}
+
+	@Test
+	fun `BuildScriptInspector exports publishing-conventions modules and excludes multi-line test dependencies from main deps`() {
+		val reactor = root.dir("inspector-reactor")
+		val module = reactor.dir("modules/oss-lib")
+		module.writeLines(
+			"build.gradle.kts",
+			"""
+			plugins { id("org.jbax.publishing-conventions") }
+			dependencies {
+				api(
+					project(":core")
+				)
+				testImplementation(
+					project(":test-helper")
+				)
+				testImplementation(
+					testArtifacts(":base")
+				)
+			}
+			"""
+		)
+		module.writeFile("src/main/java/PublicApi.java", "public class PublicApi {}\n")
+		reactor.writeFile("gradle/reactor.properties", "reactor.modules.dir=modules\n")
+
+		assertTrue(BuildScriptInspector.isPublishedOssLibrary(module))
+		assertEquals(listOf("core"), module.declaredMainProjectDependencies())
+		assertEquals(listOf("core", "test-helper", "base"), module.declaredProjectDependencies())
+
+		val exported = File(root, "exported-oss-lib")
+		val task = reactor.testProject().tasks.register("publicExportOss", PublicExportTask::class.java).get()
+		task.module.set("oss-lib")
+		task.output.set(exported.path)
+		task.rootDir.set(reactor)
+		task.reactorModules.from(module)
+		task.export()
+		assertTrue(File(exported, "src/main/java/PublicApi.java").isFile)
+	}
 }

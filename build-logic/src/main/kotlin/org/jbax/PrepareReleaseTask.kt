@@ -1,7 +1,6 @@
 package org.jbax
 
 import org.gradle.api.*
-import org.gradle.api.artifacts.*
 import org.gradle.api.file.*
 import org.gradle.api.provider.*
 import org.gradle.api.tasks.*
@@ -120,7 +119,7 @@ fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
 	val resolvedTargetJdk: Int? = if (isRoot) {
 		val raw = prop("targetJdk")
 			?: config[ReactorConfig.KEY_TARGET_JDK]
-			?: extensions.findByType(VersionCatalogsExtension::class.java)?.find(ReactorConfig.CATALOG_LIBS)?.orElse(null)?.findVersion("java")?.orElse(null)?.requiredVersion.trimmedOrNull()
+			?: versionStrOrNull(ReactorConfig.CATALOG_LIBS, "java")
 		raw?.let { value ->
 			val parsed = value.toIntOrNull() ?: fail("Invalid target JDK '$value' from -PtargetJdk / ${ReactorConfig.KEY_TARGET_JDK} / libs.versions.java; expected a positive integer.")
 			if (parsed < 1) fail("Target JDK $parsed must be a positive integer.")
@@ -128,6 +127,7 @@ fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
 		}
 	} else targetJdk()
 	val viewKindVal = reactorViewKind().id
+	val activeBinaryDeps = config.binaryDeps
 
 	val prepareTask = tasks.register("prepareRelease", PrepareReleaseTask::class.java) {
 		group = "release"
@@ -140,7 +140,7 @@ fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
 		configuredTasks.set(gateTasks)
 		viewKindId.set(viewKindVal)
 		doFirst {
-			config.binaryDeps?.let { fail("Refusing to run prepareRelease while ${ReactorConfig.KEY_DEPS_BINARY}='$it' is active. Clear ${ReactorConfig.KEY_DEPS_BINARY} first.") }
+			activeBinaryDeps?.let { fail("Refusing to run prepareRelease while ${ReactorConfig.KEY_DEPS_BINARY}='$it' is active. Clear ${ReactorConfig.KEY_DEPS_BINARY} first.") }
 		}
 	}
 

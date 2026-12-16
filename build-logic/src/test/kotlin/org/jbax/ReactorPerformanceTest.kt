@@ -188,4 +188,22 @@ class ReactorPerformanceTest {
 		assertTrue(forks.get() > beforeWtHit)
 		assertNotNull(delegate.headSha())
 	}
+
+	@Test
+	fun `isRootOnlyAutoViewInvocation matches root-only infra tasks and root-qualified docs or release tasks only`() {
+		assertTrue(isRootOnlyAutoViewInvocation(listOf("checkReactorHealth", "auditBuildSystem"), emptyList(), emptyMap()))
+		assertTrue(isRootOnlyAutoViewInvocation(listOf(":render-docs", "--check", "checkReactorHealth"), emptyList(), emptyMap()))
+		assertTrue(isRootOnlyAutoViewInvocation(listOf(":prepareRelease", "--patch", "--release-dry-run"), emptyList(), emptyMap()))
+		assertTrue(isRootOnlyAutoViewInvocation(listOf("viewClone", "--slug", "demo", "--target", "/tmp/repo", "--verify-cmd", "make test"), emptyList(), emptyMap()))
+		assertTrue(isRootOnlyAutoViewInvocation(listOf(":viewList", "--json"), emptyList(), emptyMap()))
+
+		assertFalse(isRootOnlyAutoViewInvocation(emptyList(), emptyList(), emptyMap()))
+		assertFalse(isRootOnlyAutoViewInvocation(listOf("render-docs", "--check"), emptyList(), emptyMap()))
+		assertFalse(isRootOnlyAutoViewInvocation(listOf("prepareRelease", "--patch"), emptyList(), emptyMap()))
+		assertFalse(isRootOnlyAutoViewInvocation(listOf(":render-docs", "--check", ":app:test"), emptyList(), emptyMap()))
+		assertFalse(isRootOnlyAutoViewInvocation(listOf("releaseManifest"), emptyList(), emptyMap()))
+		assertFalse(isRootOnlyAutoViewInvocation(listOf("publicExport", "--module", "base"), emptyList(), emptyMap()))
+		assertFalse(isRootOnlyAutoViewInvocation(listOf("checkReactorHealth"), listOf(":app:test"), emptyMap()))
+		assertFalse(isRootOnlyAutoViewInvocation(listOf("ijDownloadSources"), emptyList(), mapOf("idea.sync.active" to "true")))
+	}
 }

@@ -1,12 +1,12 @@
 # Configuration, module DSL, and workspace audits
 
-This guide documents `parent`'s configuration layering, module conventions, declarative open-source build properties, Kotlin DSL helpers, workspace audit tasks, daemon memory tuning, and gradle upgrades.
+Configuration layering, module conventions, declarative build properties, Kotlin DSL helpers, workspace audits, heap tuning, and gradle upgrades.
 
 Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 
 ## Part 1: Configuration files and layering
 
-Settings load in deterministic order so later layers override earlier ones:
+Settings load in fixed order, with later layers overriding earlier ones:
 
 ```text
 reactor.common.properties
@@ -18,14 +18,12 @@ reactor.common.properties
   -> -D / -P command-line properties
 ```
 
-Files you edit after cloning `parent/`:
-
 | File | Required? | Purpose |
 |---|---|---|
-| @@LINK(gradle/reactor.properties) | Yes | Project identity (`reactor.name`, `reactor.group`, `reactor.base.package`), `reactor.target.jdk`, `reactor.test.framework`, vendor/developer/SCM metadata, OSGi, shared dependencies, and publishing rules; starter profiles live in `templates/reactor.properties.*` |
-| @@LINK(gradle/libs.versions.toml) | Optional if `<modulesDir>/gradle/libs.versions.toml` exists | Shared dependency, bundle, plugin, and JDK (`java`) version catalog; when omitted in `parent/`, @@LINK(Helpers.kt, ReactorViewSettingsPlugin) automatically reads `<modulesDir>/gradle/libs.versions.toml` (or the path in `reactor.catalog.file`) |
-| `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides (`reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, personal `reactor.profile`); a `reactor.local.properties` and optional `profiles.local.properties` inside any `reactor.extensions.dir` folder layer on top (conflicting values across extension folders fail fast) |
-| @@LINK(gradle/profiles.properties) | Optional | Named build profiles such as `quickcheck` and `deployall` with task guardrails and wall-clock timeouts |
+| @@LINK(gradle/reactor.properties) | Yes | Identity (`reactor.name`, `reactor.group`, `reactor.base.package`), `reactor.target.jdk`, `reactor.test.framework`, vendor/developer/SCM metadata, OSGi, shared dependencies, and publishing rules; starter profiles live in `templates/reactor.properties.*` |
+| @@LINK(gradle/libs.versions.toml) | Optional if `<modulesDir>/gradle/libs.versions.toml` exists | Shared dependency, bundle, plugin, and JDK (`java`) version catalog; falls back to `<modulesDir>/gradle/libs.versions.toml` (or `reactor.catalog.file`) via @@LINK(Helpers.kt, ReactorViewSettingsPlugin) |
+| `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides (`reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, `reactor.profile`); `reactor.local.properties` and `profiles.local.properties` in each `reactor.extensions.dir` folder layer on top (conflicting values across folders fail fast) |
+| @@LINK(gradle/profiles.properties) | Optional | Named build profiles (`quickcheck`, `deployall`) with task guardrails and wall-clock timeouts |
 | @@LINK(gradle/release.versions.toml) | Optional | Default `revision` and `internal-release` version settings |
 | @@LINK(gradle.properties) | Optional | Daemon heap (`org.gradle.jvmargs`), parallel execution, and build-cache flags |
 
@@ -38,120 +36,146 @@ my-workspace/
   parent/                            # clone of this repo
   my-module/
     settings.gradle.kts              # rootProject.name = "my-module"
-    build.gradle.kts                 # applies publishing-conventions, bom-conventions, or internal-conventions
+    build.gradle.kts                 # publishing-conventions, bom-conventions, or internal-conventions
     src/main/java/                   # Java sources (plus optional src/testFixtures, src/jmh, src/*/groovy)
 ```
 
-Three top-level module plugins cover every module role:
+Each module applies one of three plugins:
 
-- `org.jbax.publishing-conventions`: public open-source library (`isOss = true` by default) with sources jar, javadoc jar, reproducible archives, optional OSGi manifest via `bnd`, bundled root `LICENSE*`/`COPYRIGHT*`/`NOTICE*`, maven pom metadata, and publishing tasks
-- `org.jbax.bom-conventions`: `java-platform` BOM module that auto-populates `api` constraints for every published OSS sibling module (respecting multi-repo versions and sliced partial views)
-- `org.jbax.internal-conventions`: private or helper module (`isOss = false` unless explicitly set to `ext["isOss"] = true`); remote `PublishToMavenRepository` tasks stay disabled, and setting `reactor.publish.internal-local=false` also skips `publishToMavenLocal`
+- `org.jbax.publishing-conventions`: public open-source library (`isOss = true`) with sources jar, javadoc jar, reproducible archives, optional OSGi manifest via `bnd`, bundled root `LICENSE*`/`COPYRIGHT*`/`NOTICE*`, maven pom metadata, and publishing tasks
+- `org.jbax.bom-conventions`: `java-platform` BOM module that auto-populates `api` constraints for every published OSS sibling module (respecting multi-repo versions and sliced views)
+- `org.jbax.internal-conventions`: private or helper module (`isOss = false` unless set to `ext["isOss"] = true`); remote `PublishToMavenRepository` tasks stay disabled, and `reactor.publish.internal-local=false` also skips `publishToMavenLocal`
 
-Automatic module conventions wired by @@LINK(java-conventions.gradle.kts) with zero per-module boilerplate:
+Automatic conventions wired by @@LINK(JavaConventionsPlugin.kt):
 
-- Auto-detected `src/testFixtures`: applies `java-test-fixtures`, wires the configured `reactor.test.framework` and `reactor.dependencies.*` onto `testFixturesImplementation`, and suppresses `testFixturesApiElements`/`testFixturesRuntimeElements` from published maven poms unless `reactor.publish.test-fixtures=true`
-- Auto-detected `src/jmh`: registers a `jmh` source set extending `main`, wires `jmh-core` and `jmh-generator-annprocess` (catalog `jmh` version or `1.37` fallback), and registers a lazy `jmh` `JavaExec` task accepting `-PjmhIncludes=<regex>` and `-PjmhArgs=<args>`
-- Auto-detected `src/main/groovy` or `src/test/groovy`: applies gradle's bundled `groovy` plugin and propagates `reactor.target.jdk` to `GroovyCompile`
-- Kotlin JVM coexistence: when a module applies `org.jetbrains.kotlin.jvm` (in any order relative to `publishing-conventions`), `java-conventions` propagates `reactor.target.jdk` to the Kotlin JVM toolchain automatically
-- Annotation-processor resource ordering: lazily wires `compileJava` to depend on `processResources` whenever `annotationProcessor` has dependencies
+- `src/testFixtures`: applies `java-test-fixtures`, wires `reactor.test.framework` and `reactor.dependencies.*` onto `testFixturesImplementation`, and omits `testFixturesApiElements`/`testFixturesRuntimeElements` from published maven poms unless `reactor.publish.test-fixtures=true`
+- `src/jmh`: registers a `jmh` source set extending `main`, wires `jmh-core` and `jmh-generator-annprocess` (catalog `jmh` version or `1.37` fallback), and adds a lazy `jmh` `JavaExec` task accepting `-PjmhIncludes=<regex>` and `-PjmhArgs=<args>`
+- `src/main/groovy` or `src/test/groovy`: applies gradle's `groovy` plugin and sets `reactor.target.jdk` on `GroovyCompile`
+- Kotlin JVM: propagates `reactor.target.jdk` to the Kotlin JVM toolchain when a module applies `org.jetbrains.kotlin.jvm`
+- Annotation processors: orders `compileJava` after `processResources` whenever `annotationProcessor` has dependencies
 - Reproducible archives: sets `isPreserveFileTimestamps = false` and `isReproducibleFileOrder = true` on all `AbstractArchiveTask` tasks
 
 ### Open-source vs. private modules
 
-Open-source modules (`org.jbax.publishing-conventions` or `ext["isOss"] = true`) receive numbered versions (`1.0.14` or Git tag versions like `1.2.0`), participate in `releaseManifest` and `publicExport`, and auto-populate BOMs. Private modules (`org.jbax.internal-conventions` without `isOss = true`) receive date-based versions like `2026.11.25` when `internal-release = "AUTO"` in @@LINK(gradle/release.versions.toml) and cannot slip into public releases. See @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing).
+Open-source modules (`org.jbax.publishing-conventions` or `ext["isOss"] = true`) get numbered versions (`1.0.14` or git tag versions like `1.2.0`), join `releaseManifest` and `publicExport`, and populate BOMs. Private modules (`org.jbax.internal-conventions`) get date-based versions like `2026.11.25` when `internal-release = "AUTO"` in @@LINK(gradle/release.versions.toml). See @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing).
 
 ## Part 3: Declarative open-source and build properties
 
-Every property below lives in @@LINK(gradle/reactor.properties) and can be overridden on the command line via `-P<key>=<value>`:
+Every property lives in @@LINK(gradle/reactor.properties), accepts `-P<key>=<value>` overrides, and supports `.<module>` and `.<module>.<task>` scoping (see @@SECTION_LINK(Module and task scoping)):
 
 | Property | Default | What it controls |
 |---|---|---|
 | `reactor.target.jdk` | catalog `java` / `27` | Target bytecode release (`--release`), test launcher, Groovy, and Kotlin JVM target |
-| `reactor.baseline.jdk` | configured `reactor.target.jdk` | Baseline JDK before `-PtargetJdk` overrides; backport artifact suffixes (`-jdk17`, `-jdk21`) activate only when `effectiveTargetJdk < baselineJdk` |
-| `reactor.catalog.file` | auto (`gradle/libs.versions.toml` or `<modulesDir>/gradle/libs.versions.toml`) | Explicit path to the shared version catalog file |
-| `reactor.java.automatic-module-name` | `none` (`none` or `auto`) | When `auto`, computes `<reactor.base.package>.<sanitizedSuffix>` (handling leading digits and Java keywords) for modules without `module-info.java` |
-| `reactor.javadoc.strict` | `true` | Set `false` for legacy codebases whose javadoc warnings should not fail `javadocJar` |
-| `reactor.osgi.enabled` | `false` | Enables `biz.aQute.bnd.builder` on published OSS modules with reproducible OSGi manifest headers |
+| `reactor.baseline.jdk` | configured `reactor.target.jdk` | Baseline JDK before `-PtargetJdk` overrides; backport suffixes (`-jdk17`, `-jdk21`) activate when `effectiveTargetJdk < baselineJdk` |
+| `reactor.catalog.file` | auto (`gradle/libs.versions.toml` or `<modulesDir>/gradle/libs.versions.toml`) | Explicit path to the shared version catalog |
+| `reactor.java.automatic-module-name` | `none` (`none` or `auto`) | Computes `<reactor.base.package>.<sanitizedSuffix>` (handling leading digits and Java keywords) for modules without `module-info.java` |
+| `reactor.javadoc.strict` | `true` | Set `false` to allow javadoc warnings during `javadocJar` |
+| `reactor.osgi.enabled` | `false` | Enables `biz.aQute.bnd.builder` on published OSS modules with reproducible OSGi headers |
 | `reactor.osgi.export` | `!*.internal,!*.internal.*,*;-noimport:=true` | Custom `-exportcontents` directive for OSGi bundles |
 | `reactor.osgi.import` | `*` | Custom `Import-Package` directive for OSGi bundles |
-| `reactor.osgi.description` | module/POM description | `Bundle-Description` written to OSGi manifests |
+| `reactor.osgi.description` | module/pom description | `Bundle-Description` written to OSGi manifests |
 | `reactor.dependencies.api` / `.implementation` / `.compile-only` / `.test-implementation` / `.test-runtime-only` | blank | Comma-separated catalog aliases (`slf4j`, `bundle:testing`, `platform:bom`) applied across all Java modules |
-| `reactor.developers` | falls back to `reactor.developer.*` | Multi-maintainer POM `<developers>` entries formatted as `id:Name[:email]; id2:Name2[:email2]` |
-| `reactor.scm.monorepo` | `auto` (`auto`, `true`, `false`) | Omits `/<module>` and `/<module>.git` suffixes from POM `<url>` and `<scm>` when modules share one Git repo |
+| `reactor.developers` | falls back to `reactor.developer.*` | Multi-maintainer pom `<developers>` entries formatted as `id:Name[:email]; id2:Name2[:email2]` |
+| `reactor.scm.monorepo` | `auto` (`auto`, `true`, `false`) | Omits `/<module>` and `/<module>.git` suffixes from pom `<url>` and `<scm>` when modules share one git repo |
 | `reactor.bom.auto-include` | `true` | Auto-populates `org.jbax.bom-conventions` constraints for all published OSS sibling modules |
-| `reactor.publish.test-fixtures` | `false` | Keeps `testFixtures` variants out of published maven poms unless explicitly set `true` |
-| `reactor.publish.internal-local` | `true` | Set `false` to skip `publishToMavenLocal` on unpublished `internal-conventions` modules |
+| `reactor.publish.test-fixtures` | `false` | Set `true` to publish `testFixtures` variants into maven poms |
+| `reactor.publish.internal-local` | `true` | Set `false` to skip `publishToMavenLocal` on `internal-conventions` modules |
 | `reactor.publish.pom-optional` | `false` | Set `true` to emit `<optional>true</optional>` in published maven poms for `optionalImplementation` / `optionalApi` external dependencies |
 | `reactor.jmh.enabled` | `true` | Enables auto-detected `src/jmh` source sets and `jmh` `JavaExec` tasks |
 | `reactor.jmh.extend-test-classpath` | `false` | Extends `jmh` compile and runtime classpaths with `test` outputs and dependencies |
-| `reactor.test.framework` | `testng` (`testng`, `junit`, `none`) | Wires TestNG or JUnit Platform automatically across `test` and `testFixtures` |
-| `reactor.test.max-heap` | blank | Sets `maxHeapSize` (for example `2g`) on all `Test` tasks across modules |
-| `reactor.test.jvm-args` | blank | Extra JVM flags forwarded to every `Test` task (such as `--add-opens=...`) |
+| `reactor.test.framework` | `testng` (`testng`, `junit`, `none`) | Wires TestNG or JUnit Platform across `test` and `testFixtures` |
+| `reactor.test.max-heap` | blank | Default `maxHeapSize` (for example `2g`) on `Test` tasks unless `-Xmx` is set in `reactor.test.jvm-args` |
+| `reactor.test.jvm-args` | blank | `Test` JVM flags (`-Xms`/`-Xmx` override `reactor.test.max-heap`) |
+| `reactor.test.max-parallel-forks` | blank (`1`) | `Test` worker JVM count (positive integer) |
+| `reactor.module.forbid-custom-tasks` | `false` | Fails module builds that register custom gradle tasks in `build.gradle.kts` (including `registering`/`creating`, `tasks { ... }`, and local `apply(from = ...)`) |
+| `reactor.module.allow-custom-tasks.<module>` | blank | Per-module allowlist for `reactor.module.forbid-custom-tasks` (comma-separated task names or `true`); locked profiles reject CLI overrides to either custom-task key with `PROFILE_LOCKED` |
+
+### Module and task scoping
+
+Any `reactor.<key>` can be scoped to a module (`reactor.<key>.<module>`) or, on `Test` tasks (`reactor.test.timeout`, `reactor.test.max-heap`, `reactor.test.jvm-args`, `reactor.test.max-parallel-forks`), to a specific task (`reactor.<key>.<module>.<task>`). Resolution is specificity-first, with `CLI > profile > file` inside each scope (locked profiles reject CLI overrides):
+
+```text
+module + task:  reactor.<key>.<module>.<task>   (CLI > profile > file)
+module:         reactor.<key>.<module>          (CLI > profile > file)
+global:         reactor.<key>                   (CLI > profile > file)
+```
+
+In named profiles, module-scoped properties accept `<profile>.<module>.reactor.<key>[.<task>]` (checked first) or `<profile>.reactor.<key>.<module>[.<task>]`, and global defaults use `<profile>.reactor.<key>`.
+
+- List keys (`reactor.test.exclude-groups`, `reactor.test.jvm-args`, `reactor.java.compiler.args`, `reactor.test.suite-pattern`, `reactor.dependencies.*`, and other list properties): bare `=` replaces the inherited list, leading `+` appends (deduplicated), and `none` or blank clears it
+- Clearable optional scalars (`reactor.test.timeout`, `reactor.test.max-parallel-forks`, and similar optional keys): `none` or blank clears the inherited value
+- `reactor.test.jvm-args`: `-Xms<size>` and `-Xmx<size>` set `minHeapSize` and `maxHeapSize` (overriding `reactor.test.max-heap`); remaining tokens pass through as JVM flags
+- `reactor.test.max-parallel-forks`: `none` or blank leaves gradle's default `1`; non-positive or non-integer values fail configuration
+
+```properties
+reactor.test.exclude-groups=slow
+reactor.test.exclude-groups.app=+flaky
+reactor.test.exclude-groups.core=none
+
+reactor.test.jvm-args=--add-opens=java.base/java.lang=ALL-UNNAMED
+reactor.test.jvm-args.app=+-Xmx64m
+reactor.test.suites.app.stress=stress
+reactor.test.jvm-args.app.testSuiteStress=-XX:+UseSerialGC -Xmx16m
+reactor.test.jvm-args.core=none
+
+reactor.test.max-parallel-forks=2
+reactor.test.max-parallel-forks.app=4
+reactor.test.max-parallel-forks.app.allTests=2
+reactor.test.max-parallel-forks.core=none
+```
+
+See @@SECTION_LINK(fast-builds-and-profiles.md, Running all tests (allTests), opt-in suites (testSuite*), and group runs (-PtestGroups)) for how parallel forks behave across JUnit 5, TestNG class-discovery tasks, and TestNG xml suites.
 
 ## Part 4: Module Kotlin DSL reference
 
-@@LINK(ReactorDsl.kt) adds concise dependency and module helpers available directly inside any module's `build.gradle.kts`. Every `*Modules(...)` helper resolves each token as `:<token>` when that sibling directory exists, or `:<baseReactorName>-<token>` when prefixed (and @@LINK(ReactorViewPlan.kt, ReactorViewPlanner) plus @@LINK(CouplingReportTask.kt) trace the exact same edges):
+@@LINK(ReactorDsl.kt) exposes module helpers inside `build.gradle.kts`. Each `*Modules(...)` helper resolves `<token>` as `:<token>` when that sibling folder exists, or `:<baseReactorName>-<token>` when prefixed. @@LINK(ReactorViewPlan.kt, ReactorViewPlanner) and @@LINK(CouplingReportTask.kt) trace the same edges:
 
 | Helper | Scope | Behavior |
 |---|---|---|
 | `apiModules("core", ...)` | `dependencies {}` | Adds sibling modules to `api` |
 | `implementationModules("core", ...)` | `dependencies {}` | Adds sibling modules to `implementation` |
 | `compileOnlyModules("core", ...)` | `dependencies {}` | Adds sibling modules to `compileOnly` |
-| `optionalModules("metrics", ...)` | `dependencies {}` | Adds sibling modules to both `compileOnly` and `testImplementation` |
-| `optionalApiModules("metrics", ...)` | `dependencies {}` | Adds sibling modules to both `compileOnlyApi` and `testImplementation` |
+| `optionalModules("metrics", ...)` | `dependencies {}` | Adds sibling modules to `compileOnly` and `testImplementation` |
+| `optionalApiModules("metrics", ...)` | `dependencies {}` | Adds sibling modules to `compileOnlyApi` and `testImplementation` |
 | `testModules("test", ...)` | `dependencies {}` | Adds sibling modules to `testImplementation` |
 | `testFixturesModules("micrometer", ...)` | `dependencies {}` | Wires `testImplementation(testFixtures(project(...)))` |
 | `jmhModules("core", ...)` | `dependencies {}` | Adds sibling modules to `jmhImplementation` (no-op when `reactor.jmh.enabled=false`) |
-| `optionalImplementation(libs.a, libs.b)` | `dependencies {}` | Adds one or more external dependencies to `compileOnly` and `testImplementation` (supports `ProviderConvertible` group accessors) |
-| `optionalApi(libs.a, ...)` | `dependencies {}` | Adds one or more external dependencies to `compileOnlyApi` and `testImplementation` |
+| `optionalImplementation(libs.a, libs.b)` | `dependencies {}` | Adds external dependencies to `compileOnly` and `testImplementation` (supports `ProviderConvertible` group accessors) |
+| `optionalApi(libs.a, ...)` | `dependencies {}` | Adds external dependencies to `compileOnlyApi` and `testImplementation` |
 | `jmhImplementation(libs.a, ...)` | `dependencies {}` | Adds dependencies to `jmhImplementation` (no-op when JMH is disabled) |
 | `bomPlatform(libs.micronaut.platform)` | `dependencies {}` | Applies `platform(...)` across `implementation`, `compileOnly`, `testImplementation`, `annotationProcessor`, `testAnnotationProcessor`, and `testFixturesImplementation` |
-| `testArtifacts(":base")` | `dependencies {}` | Resolves the `testArtifacts` configuration of another reactor module |
+| `testArtifacts(":core")` | `dependencies {}` | Resolves the `testArtifacts` configuration of another reactor module |
 | `testMaxHeap("2g")` | top-level | Configures `maxHeapSize` on all `Test` tasks in the module |
-| `automaticModuleName("com.acme.core")` | top-level | Overrides the `Automatic-Module-Name` manifest entry on a non-JPMS module |
+| `automaticModuleName("com.acme.core")` | top-level | Overrides `Automatic-Module-Name` on a non-JPMS module |
 | `bomExcludes("skip", ...)` | top-level | Excludes exact or short-name sibling modules from auto-populated BOM constraints |
 | `exclusiveTestResource("port-8080")` | top-level | Serializes `Test` tasks sharing the same resource name under parallel execution |
 
 ## Part 5: Checking workspace health and saving a commit snapshot
 
-After adding modules, reorganizing folders, or upgrading gradle, run the audit tasks registered in @@LINK(reactor-conventions.gradle.kts):
+Run workspace audits registered in @@LINK(ReactorConventionsPlugin.kt) after adding modules, moving folders, or upgrading gradle:
 
 ```bash
 ./gradlew checkReactorHealth
 ./gradlew auditBuildSystem
 ```
 
-Sample output:
-
-```text
---- Build System Audit Result ---
-Active Gradle Version: 9.9.3
-[OK] 'libs' Catalog: Resolved (4 libraries)
-
-[OK] All modules have healthy infrastructure links!
------------------------------------
-```
-
-When your projects live in separate Git repositories and you want a snapshot file recording the current branch and commit hash of every repo, run:
+Record the active branch and commit hash of every git repository under `reactor.publish.manifest.dir` (for example `parent/manifests/manifest-20261125-1430.toml`):
 
 ```bash
 ./gradlew generateManifest
 ```
 
-This writes a timestamped TOML file under `reactor.publish.manifest.dir`, such as `parent/manifests/manifest-20261125-1430.toml`.
-
 ## Part 6: Adjusting memory and upgrading gradle
 
-Gradle runs with a 4 GB heap configured in @@LINK(gradle.properties). To allocate more memory for a heavy build without editing checked-in files:
+Gradle uses a 4 GB daemon heap in @@LINK(gradle.properties). Override it for one command with `-Dorg.gradle.jvmargs`:
 
 ```bash
 GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx8g" ./gradlew build
 ```
 
-> NOTE: always pass `-Dorg.gradle.jvmargs=...` here. A plain `-Xmx8g` in `GRADLE_OPTS` only resizes the tiny launcher JVM and leaves the gradle daemon heap unchanged.
+> NOTE: pass `-Dorg.gradle.jvmargs=...` inside `GRADLE_OPTS`; a bare `-Xmx8g` resizes only the launcher JVM.
 
-To upgrade gradle across `parent/` and all generated views:
+Upgrade gradle across `parent/` and generated views:
 
 ```bash
 ./gradlew wrapper --gradle-version latest --distribution-type bin

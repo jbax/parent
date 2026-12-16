@@ -3,9 +3,6 @@ package org.jbax
 import org.gradle.api.*
 import org.gradle.api.provider.*
 import java.io.*
-import java.nio.file.*
-import java.nio.file.attribute.*
-import java.security.*
 import java.util.concurrent.*
 
 /// Single Git process owner for versioning, publish gates, manifests, and view worktrees.
@@ -32,12 +29,8 @@ class GitRepo(
 	private fun execute(args: Array<out String>): Pair<Int, String> {
 		val command = listOf("git") + args
 		execRunner?.let { return it(dir, command) }
-		val process = ProcessBuilder(command).directory(dir).redirectErrorStream(true).apply {
-			environment()["GIT_TERMINAL_PROMPT"] = "0"
-			environment()["GIT_EDITOR"] = "true"
-		}.start()
-		val output = process.inputStream.bufferedReader().readText().trim()
-		return process.waitFor() to output
+		val (exitCode, output) = runCommand(dir = dir, command = command, gitEnv = true)
+		return exitCode to output.trim()
 	}
 
 	fun run(vararg args: String): String {
@@ -164,7 +157,6 @@ class GitRepo(
 	}
 
 	fun deleteBranch(branch: String) { if (branchExists(branch)) run("branch", "-D", branch) }
-	fun deleteBranchSafely(branch: String) { if (branch.isNotBlank()) runCatching { deleteBranch(branch) } }
 	fun isAncestor(ancestor: String, descendant: String): Boolean = runOrNull("merge-base", "--is-ancestor", ancestor, descendant) != null
 	fun mergeBase(refA: String, refB: String): String? = runNonBlankOrNull("merge-base", refA, refB)
 
@@ -249,27 +241,27 @@ class GitRepo(
 			val packedBytes = packedFile.takeIf { it.isFile && it.length() <= MAX_PACKED_REFS_HASH_BYTES }?.let { runCatching { it.readBytes() }.getOrNull() }
 			val sha = resolveHeadSha(headRaw, gitDir, commonDir, packedFile, packedBytes) ?: return null
 
-			val digest = MessageDigest.getInstance("SHA-256")
-			fun feed(text: String) { digest.update(text.utf8Bytes()); digest.update(0) }
-			feed(headRaw)
-			feed(sha)
-			when {
-				packedBytes != null -> { digest.update(packedBytes); digest.update(0) }
-				packedFile.isFile -> {
-					val attrs = runCatching { Files.readAttributes(packedFile.toPath(), BasicFileAttributes::class.java) }.getOrNull() ?: return null
-					feed("packed:${attrs.lastModifiedTime().toInstant()}:${attrs.size()}:${attrs.fileKey()}")
+			return sha256Hex { digest ->
+				fun feed(text: String) { digest.update(text.utf8Bytes()); digest.update(0) }
+				feed(headRaw)
+				feed(sha)
+				when {
+					packedBytes != null -> { digest.update(packedBytes); digest.update(0) }
+					packedFile.isFile -> {
+						val attrs = packedFile.basicAttrsOrNull() ?: return null
+						feed("packed:${attrs.lastModifiedTime().toInstant()}:${attrs.size()}:${attrs.fileKey()}")
+					}
+					else -> feed("packed:none")
 				}
-				else -> feed("packed:none")
-			}
-			val tagsDir = commonDir / "refs/tags"
-			if (tagsDir.isDirectory) {
-				tagsDir.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(tagsDir).unixPath }.forEach { tag ->
-					feed(tag.relativeTo(tagsDir).unixPath)
-					digest.update(runCatching { tag.readBytes() }.getOrNull() ?: return null)
-					digest.update(0)
+				val tagsDir = commonDir / "refs/tags"
+				if (tagsDir.isDirectory) {
+					tagsDir.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(tagsDir).unixPath }.forEach { tag ->
+						feed(tag.relativeTo(tagsDir).unixPath)
+						digest.update(runCatching { tag.readBytes() }.getOrNull() ?: return null)
+						digest.update(0)
+					}
 				}
 			}
-			return toHexString(digest.digest())
 		}
 
 		/// Resolves the `.git` directory for a repository or worktree.
@@ -300,14 +292,7 @@ class GitRepo(
 		}
 
 		/// Finds the nearest enclosing directory containing a `.git` entry, or null if outside any Git repository.
-		internal fun findEnclosingRepo(file: File): File? {
-			var dir: File? = if (file.isDirectory) file else file.parentFile
-			while (dir != null) {
-				if (GitRepo(dir).isGitRepo()) return dir
-				dir = dir.parentFile
-			}
-			return null
-		}
+		internal fun findEnclosingRepo(file: File): File? = file.findAncestorDir { GitRepo(it).isGitRepo() }
 
 		/// Lightweight filesystem-only `HEAD` commit SHA lookup without spawning `git`.
 		internal fun staticHeadSha(repoDir: File): String? {
@@ -327,7 +312,7 @@ class GitRepo(
 
 		internal fun clearVersionCache() { VERSION_CACHE.clear() }
 
-		private fun tagAffixes(module: String, jdk: Int, tagFormat: String?): Pair<String, String> =
+		internal fun tagAffixes(module: String, jdk: Int, tagFormat: String?): Pair<String, String> =
 			tagFormat.trimmedOrNull()?.let { VersionFormat.splitTagFormat(it, module, jdk) } ?: ("${module}_jdk${jdk}." to "")
 
 		fun tagPrefix(module: String, jdk: Int, tagFormat: String? = null): String = tagAffixes(module, jdk, tagFormat).first

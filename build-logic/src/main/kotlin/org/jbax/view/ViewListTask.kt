@@ -5,8 +5,6 @@ import org.gradle.api.tasks.*
 import org.gradle.api.tasks.options.*
 import org.jbax.*
 import java.io.*
-import java.nio.file.*
-import java.nio.file.attribute.*
 import java.time.*
 import java.time.format.*
 
@@ -35,10 +33,7 @@ abstract class ViewListTask : ViewTask() {
 		val root = resolvedViewsRoot()
 		val entries = scanViews(root)
 		if (json.isTrue) {
-			print(JsonDocument.renderArray(entries.map { e ->
-				JsonDocument.create().set("name", e.name).set("kind", e.kind).set("state", e.state)
-					.set("createdAt", e.createdAt.toString()).set("updatedAt", e.updatedAt.toString()).set("path", e.path).set("targets", e.targets)
-			}))
+			print(toJson(entries))
 			return
 		}
 		if (entries.isEmpty()) { println("No generated views under ${root.absolutePath}"); return }
@@ -62,9 +57,9 @@ abstract class ViewListTask : ViewTask() {
 			val canonical = dir.canonicalFile
 			val propsFile = canonical / WorktreeSessionManifest.FILE_SESSION_PROPS
 			val manifest = WorktreeSessionManifest.readOrNull(canonical)
-			val createdAt = resolveCreatedAt(canonical, propsFile, manifest?.createdAt)
+			val createdAt = GitWorktreeOps.resolveCreatedAt(canonical, propsFile, manifest?.createdAt)
 			if (manifest == null) {
-				val updatedAt = maxInstant(createdAt, Instant.ofEpochMilli(maxOf(canonical.lastModified(), propsFile.lastModified())))
+				val updatedAt = GitWorktreeOps.maxInstant(createdAt, Instant.ofEpochMilli(maxOf(canonical.lastModified(), propsFile.lastModified())))
 				return ViewEntry(canonical.name, WorktreeSessionManifest.KIND_GIT_SESSION, "corrupt-manifest", createdAt, updatedAt, canonical.absolutePath, emptyList())
 			}
 
@@ -79,15 +74,8 @@ abstract class ViewListTask : ViewTask() {
 					val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
 					if (!wtDir.isDirectory) { anomalies += "missing-worktree"; return@forEach }
 					GitRepo.resolveGitDir(wtDir)?.ifDir()?.let { gitDir ->
-						latestMillis = maxOf(latestMillis, gitMetadataLastModified(gitDir))
-						val (branch, op) = GitRepo.staticWorktreeState(wtDir)
-						if (op == GitRepo.FILE_MERGE_HEAD) anomalies += "merge-conflict"
-						if (op == GitRepo.DIR_REBASE_MERGE || op == GitRepo.DIR_REBASE_APPLY) anomalies += "rebase-in-progress"
-						if (op == GitRepo.FILE_CHERRY_PICK_HEAD || op == GitRepo.FILE_BISECT_LOG) anomalies += op.lowercase()
-						if (readTrimmedOrNull(gitDir / ReactorConfig.HEAD) != null) {
-							if (branch == null) anomalies += "detached-head"
-							else if (branch != slot.branch) anomalies += "branch-drift"
-						}
+						latestMillis = maxOf(latestMillis, GitWorktreeOps.gitMetadataLastModified(gitDir))
+						GitWorktreeOps.collectStaticGitStates(wtDir, gitDir, slot.branch, includeOtherOps = true, anomalies)
 						val headSha = GitRepo.staticHeadSha(wtDir)
 						verifyStates += WorktreeSessionEngine.verificationState(slot, repo.name, headSha, dirty = false)
 					} ?: run { anomalies += "missing-worktree" }
@@ -95,7 +83,7 @@ abstract class ViewListTask : ViewTask() {
 			}
 
 			val combined = (anomalies + verifyStates).ifEmpty { listOf("clean") }
-			val updatedAt = maxInstant(createdAt, Instant.ofEpochMilli(latestMillis))
+			val updatedAt = GitWorktreeOps.maxInstant(createdAt, Instant.ofEpochMilli(latestMillis))
 			return ViewEntry(canonical.name, WorktreeSessionManifest.KIND_GIT_SESSION, combined.csv(), createdAt, updatedAt, canonical.absolutePath, manifest.slots.map { it.name })
 		}
 
@@ -103,9 +91,9 @@ abstract class ViewListTask : ViewTask() {
 			val canonical = dir.canonicalFile
 			val manifestFile = canonical.viewManifestFile
 			val manifest = ViewManifest.readOrNull(canonical)
-			val createdAt = resolveCreatedAt(canonical, manifestFile, manifest?.createdAt)
+			val createdAt = GitWorktreeOps.resolveCreatedAt(canonical, manifestFile, manifest?.createdAt)
 			if (manifest == null) {
-				val updatedAt = maxInstant(createdAt, Instant.ofEpochMilli(maxOf(canonical.lastModified(), manifestFile.lastModified())))
+				val updatedAt = GitWorktreeOps.maxInstant(createdAt, Instant.ofEpochMilli(maxOf(canonical.lastModified(), manifestFile.lastModified())))
 				return ViewEntry(canonical.name, "<corrupt>", "corrupt-manifest", createdAt, updatedAt, canonical.absolutePath, emptyList())
 			}
 
@@ -125,14 +113,9 @@ abstract class ViewListTask : ViewTask() {
 				if (!participantDir.isDirectory) return@forEach
 
 				GitRepo.resolveGitDir(participantDir)?.ifDir()?.let { gitDir ->
-					latestMillis = maxOf(latestMillis, gitMetadataLastModified(gitDir))
-					val (branch, op) = GitRepo.staticWorktreeState(participantDir)
-					if (op == GitRepo.FILE_MERGE_HEAD) states += "merge-conflict"
-					if (op == GitRepo.DIR_REBASE_MERGE || op == GitRepo.DIR_REBASE_APPLY) states += "rebase-in-progress"
-					if (manifest.kind == ReactorViewKind.WORKTREE && manifest.branch.isNotBlank() && readTrimmedOrNull(gitDir / ReactorConfig.HEAD) != null) {
-						if (branch == null) states += "detached-head"
-						else if (branch != manifest.branch) states += "branch-drift"
-					}
+					latestMillis = maxOf(latestMillis, GitWorktreeOps.gitMetadataLastModified(gitDir))
+					val expectedBranch = manifest.branch.takeIf { manifest.kind == ReactorViewKind.WORKTREE && it.isNotBlank() }
+					GitWorktreeOps.collectStaticGitStates(participantDir, gitDir, expectedBranch, includeOtherOps = false, states)
 				}
 
 				val scanDirs = if (p.isMonorepo) manifest.modules.map { (manifest.modulesDir ?: participantDir) / it }.filter { it.isDirectory } else listOf(participantDir)
@@ -146,18 +129,9 @@ abstract class ViewListTask : ViewTask() {
 			if (failedTests > 0) states += "failing-tests($failedTests)"
 			if (manifest.retired.isNotEmpty() || manifest.participants.any { it.isCloneAdded() }) states += "structural-refactor"
 
-			val updatedAt = maxInstant(createdAt, Instant.ofEpochMilli(latestMillis))
+			val updatedAt = GitWorktreeOps.maxInstant(createdAt, Instant.ofEpochMilli(latestMillis))
 			return ViewEntry(canonical.name, manifest.rawKind.ifEmpty { "?" }, if (states.isEmpty()) "clean" else states.csv(), createdAt, updatedAt, canonical.absolutePath, manifest.targets)
 		}
-
-		private fun resolveCreatedAt(dir: File, manifestFile: File, createdAtIso: String?): Instant {
-			parseIsoTimestampOrNull(createdAtIso)?.let { return it }
-			val creation = runCatching { Files.readAttributes(dir.toPath(), BasicFileAttributes::class.java).creationTime().toInstant() }.getOrNull()
-			return if (creation != null && creation.toEpochMilli() > 0L) creation else Instant.ofEpochMilli(minOf(dir.lastModified(), manifestFile.lastModified()))
-		}
-
-		private fun gitMetadataLastModified(gitDir: File): Long =
-			listOf(ReactorConfig.HEAD, "index", "logs/${ReactorConfig.HEAD}", GitRepo.FILE_MERGE_HEAD).map { gitDir / it }.filter { it.exists() }.maxOfOrNull { it.lastModified() } ?: 0L
 
 		private fun scanTestResults(moduleDir: File): Pair<Int, Long> {
 			val resultsRoot = (moduleDir / "build/test-results").ifDir() ?: return 0 to 0L
@@ -179,8 +153,6 @@ abstract class ViewListTask : ViewTask() {
 				.forEach { latest = maxOf(latest, it.lastModified()) }
 			return latest
 		}
-
-		private fun maxInstant(a: Instant, b: Instant): Instant = if (a.isAfter(b)) a else b
 	}
 }
 
@@ -194,17 +166,18 @@ abstract class ViewStatusTask : TargetViewTask() {
 	fun setJsonOption(value: Boolean) { json.set(value) }
 
 	private data class ParticipantState(val participant: ViewParticipant, val branch: String, val dirty: Boolean, val ahead: Int, val behind: Int, val removedInReactor: Boolean) {
-		fun toJson(): JsonDocument = JsonDocument.create()
-			.set(FIELD_NAME, participant.name)
-			.set(FIELD_KIND, participant.kind)
-			.set(FIELD_BRANCH, branch)
-			.set("dirty", dirty)
-			.set("ahead", ahead)
-			.set("behind", behind)
-			.setIfNotNull(FIELD_ORIGIN, participant.origin)
-			.apply { if (removedInReactor) set("removedInReactor", true) }
-			.setIfNotNull(FIELD_ROLE, participant.role)
-			.setIfNotNull(FIELD_TAG, participant.tag)
+		fun toStatusMap(): Map<String, Any?> = linkedMapOf(
+			"name" to participant.name,
+			"kind" to participant.kind,
+			"branch" to branch,
+			"dirty" to dirty,
+			"ahead" to ahead,
+			"behind" to behind,
+			"origin" to participant.origin,
+			"removedInReactor" to if (removedInReactor) true else null,
+			"role" to participant.role,
+			"tag" to participant.tag
+		)
 
 		fun summaryLine(): String =
 			"Participant: ${participant.name} [${participant.kind}${participant.role?.let { ", $it" }.orEmpty()}${participant.origin?.let { ", $it" }.orEmpty()}]${if (removedInReactor) " [REMOVED-IN-REACTOR]" else ""} ${participant.tag?.let { "tag=$it " }.orEmpty()}$branch dirty=$dirty ahead=$ahead behind=$behind"
@@ -214,17 +187,25 @@ abstract class ViewStatusTask : TargetViewTask() {
 	@TaskAction
 	fun status() {
 		val root = resolvedViewsRoot()
-		resolveSessionContext(root, "viewStatus", inferSlotFromCwd = true)?.let { ctx ->
-			printSessionStatus(ctx.sessionDir, batch.text ?: ctx.inferredSlot)
-			return
-		}
-		if (view.text == null && currentView(explicitCallerDir() ?: taskProjectDir) == null) {
-			ViewListTask.scanViews(root).firstOrNull()?.takeIf { it.kind == WorktreeSessionManifest.KIND_GIT_SESSION }?.let { newest ->
-				printSessionStatus(File(newest.path), null)
+		val resolved = resolveViewOrSession(
+			root = root,
+			taskName = "viewStatus",
+			argsUsage = "--view=<name|path> [--json]",
+			availableLabel = "Views",
+			kinds = setOf(ReactorViewKind.SHARED, ReactorViewKind.WORKTREE, ReactorViewKind.RELEASE_TAG),
+			inferSlotFromCwd = true,
+			fallbackToLatest = true
+		)
+		when (resolved) {
+			is ResolvedViewTarget.Session -> {
+				printSessionStatus(resolved.context.sessionDir, batch.text ?: resolved.context.inferredSlot)
 				return
 			}
+			is ResolvedViewTarget.ReactorView -> printReactorViewStatus(resolved.dir)
 		}
-		val viewDir = resolveTargetView(root, "viewStatus", "--view=<name|path> [--json]", "Views", setOf(ReactorViewKind.SHARED, ReactorViewKind.WORKTREE, ReactorViewKind.RELEASE_TAG), fallbackToLatest = true)
+	}
+
+	private fun printReactorViewStatus(viewDir: File) {
 		if (!viewDir.isDirectory) fail("View does not exist: ${viewDir.absolutePath}")
 		val props = readPropertiesFile(viewDir.viewPropsFile)
 		val manifest = ViewManifest.readOrNull(viewDir)
@@ -239,23 +220,23 @@ abstract class ViewStatusTask : TargetViewTask() {
 		val viewName = manifest?.view?.ifEmpty { null } ?: props[ReactorConfig.KEY_VIEW] ?: viewDir.name
 		val viewKind = manifest?.rawKind?.ifEmpty { null } ?: props[ReactorConfig.KEY_VIEW_KIND] ?: ReactorViewKind.SHARED.id
 		if (json.isTrue) {
-			print(JsonDocument.create()
-				.set(FIELD_VIEW, viewName)
-				.set("directory", viewDir.absolutePath)
-				.set(FIELD_KIND, viewKind)
-				.set(FIELD_MODE, manifest?.mode)
-				.set(FIELD_TAG, manifest?.tag)
-				.set(FIELD_TARGETS, manifest?.targets)
-				.set(FIELD_MODULES, manifest?.modules)
-				.set(FIELD_PLAN_HASH, manifest?.planHash)
-				.set(FIELD_BRANCH, manifest?.branch?.ifEmpty { null })
-				.set(FIELD_PARTICIPANTS, states.map(ParticipantState::toJson))
-				.set("addedInClone", topology?.cloneAddedParticipants.orEmpty().names())
-				.set("untrackedInClone", topology?.untrackedCloneModules.orEmpty().names())
-				.set("retiredInClone", topology?.retiredModules.orEmpty())
-				.set("removedInReactor", topology?.removedInReactor.orEmpty().names())
-				.set("addedInReactor", topology?.addedInReactor.orEmpty().names())
-				.render())
+			print(toJson(linkedMapOf(
+				"view" to viewName,
+				"directory" to viewDir.absolutePath,
+				"kind" to viewKind,
+				"mode" to manifest?.mode,
+				"tag" to manifest?.tag,
+				"targets" to manifest?.targets,
+				"modules" to manifest?.modules,
+				"planHash" to manifest?.planHash,
+				"branch" to manifest?.branch?.ifEmpty { null },
+				"participants" to states.map(ParticipantState::toStatusMap),
+				"addedInClone" to topology?.cloneAddedParticipants.orEmpty().names(),
+				"untrackedInClone" to topology?.untrackedCloneModules.orEmpty().names(),
+				"retiredInClone" to topology?.retiredModules.orEmpty(),
+				"removedInReactor" to topology?.removedInReactor.orEmpty().names(),
+				"addedInReactor" to topology?.addedInReactor.orEmpty().names()
+			)))
 			return
 		}
 		println("View:        $viewName")
@@ -276,11 +257,11 @@ abstract class ViewStatusTask : TargetViewTask() {
 	private fun printSessionStatus(sessionDir: File, slotFilter: String?) {
 		val manifest = WorktreeSessionManifest.read(sessionDir)
 		val selectedSlots = if (slotFilter != null) listOf(manifest.slot(slotFilter)) else manifest.slots
-		val slotDocs = mutableListOf<JsonDocument>()
+		val slotDocs = mutableListOf<Map<String, Any?>>()
 		val summaryLines = mutableListOf<String>()
 
 		selectedSlots.forEach { slot ->
-			val repoDocs = mutableListOf<JsonDocument>()
+			val repoDocs = mutableListOf<Map<String, Any?>>()
 			manifest.repos.forEach { repo ->
 				val wtDir = slot.worktreeFor(repo, manifest.multiRepo)
 				val git = GitRepo(wtDir)
@@ -291,41 +272,41 @@ abstract class ViewStatusTask : TargetViewTask() {
 				val ahead = if (hasGit) git.commitCount("${repo.baseBranch}..${ReactorConfig.HEAD}") else 0
 				val behind = if (hasGit) git.commitCount("${ReactorConfig.HEAD}..${repo.baseBranch}") else 0
 				val verifyStatus = WorktreeSessionEngine.verificationState(slot, repo.name, headSha, dirty)
-				repoDocs += JsonDocument.create()
-					.set("repo", repo.name)
-					.set("baseBranch", repo.baseBranch)
-					.set("branch", branch)
-					.set("status", verifyStatus)
-					.set("dirty", dirty)
-					.set("ahead", ahead)
-					.set("behind", behind)
-					.set("path", wtDir.absolutePath)
-					.setIfNotNull("headCommit", headSha)
-					.setIfNotNull("verifiedCommit", slot.verifiedCommits[repo.name])
+				repoDocs += linkedMapOf(
+					"repo" to repo.name,
+					"baseBranch" to repo.baseBranch,
+					"branch" to branch,
+					"status" to verifyStatus,
+					"dirty" to dirty,
+					"ahead" to ahead,
+					"behind" to behind,
+					"path" to wtDir.absolutePath,
+					"headCommit" to headSha,
+					"verifiedCommit" to slot.verifiedCommits[repo.name]
+				)
 				val label = if (manifest.multiRepo) "${slot.name}/${repo.name}" else slot.name
 				summaryLines += "Slot: $label [$verifyStatus] $branch dirty=$dirty ahead=$ahead behind=$behind path=${wtDir.absolutePath}"
 			}
-			slotDocs += JsonDocument.create()
-				.set("name", slot.name)
-				.set("branch", slot.branch)
-				.set("merged", slot.merged)
-				.set("path", slot.path.absolutePath)
-				.set("repos", repoDocs)
+			slotDocs += linkedMapOf(
+				"name" to slot.name,
+				"branch" to slot.branch,
+				"merged" to slot.merged,
+				"path" to slot.path.absolutePath,
+				"repos" to repoDocs
+			)
 		}
 
 		if (json.isTrue) {
-			print(
-				JsonDocument.create()
-					.set("session", manifest.session)
-					.set("directory", sessionDir.absolutePath)
-					.set(FIELD_KIND, WorktreeSessionManifest.KIND_GIT_SESSION)
-					.set("targetDir", manifest.targetDir.absolutePath)
-					.set("multiRepo", manifest.multiRepo)
-					.setIfNotNull("subpath", manifest.subpath.ifEmpty { null })
-					.set("repos", manifest.repos.map { it.name })
-					.set("slots", slotDocs)
-					.render()
-			)
+			print(toJson(linkedMapOf(
+				"session" to manifest.session,
+				"directory" to sessionDir.absolutePath,
+				"kind" to WorktreeSessionManifest.KIND_GIT_SESSION,
+				"targetDir" to manifest.targetDir.absolutePath,
+				"multiRepo" to manifest.multiRepo,
+				"subpath" to manifest.subpath.ifEmpty { null },
+				"repos" to manifest.repos.map { it.name },
+				"slots" to slotDocs
+			)))
 			return
 		}
 		println("Session:     ${manifest.session}")

@@ -1,5 +1,6 @@
 package org.jbax
 
+import org.jbax.plan.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -77,9 +78,9 @@ class ReleaseManifestTaskTest {
 	fun `release manifest writes reused tag TOML`() {
 		fixture()
 		val reuse = File(projectDir, "reuse.properties").apply { writeText("base=base_jdk21.9.9.9\n") }
-		val toml = runManifestToml("-Preactor.release.tags.file=${reuse.path}")
-		assertTrue(toml.contains("base = \"base_jdk21.9.9.9\""))
-		assertFalse(toml.contains("[test-dependencies]"), toml)
+		val parsed = parseToml<ReleaseManifestFile>(runManifestToml("-Preactor.release.tags.file=${reuse.path}"))
+		assertEquals("base_jdk21.9.9.9", parsed.dependencies["base"])
+		assertNull(parsed.testDependencies)
 	}
 
 	@Test
@@ -96,9 +97,9 @@ class ReleaseManifestTaskTest {
 			helperDependencies = "dependencies { implementation(project(\":text\")) }\n",
 			includeHelperInReactor = true
 		)
-		val toml = runManifestToml()
-		assertTrue(toml.contains("[dependencies]\nbase = \"base_jdk21.1.0.0\""), toml)
-		assertTrue(toml.contains("[test-dependencies]\nhelper = \"$helperSha\""), toml)
+		val parsed = parseToml<ReleaseManifestFile>(runManifestToml())
+		assertEquals("base_jdk21.1.0.0", parsed.dependencies["base"])
+		assertEquals(helperSha, parsed.testDependencies?.get("helper"))
 	}
 
 	@Test
@@ -108,8 +109,8 @@ class ReleaseManifestTaskTest {
 			includeHelperInReactor = true,
 			helperTag = "helper_jdk21.0.5.0"
 		)
-		val toml = runManifestToml()
-		assertTrue(toml.contains("[test-dependencies]\nhelper = \"helper_jdk21.0.5.0\""), toml)
+		val parsed = parseToml<ReleaseManifestFile>(runManifestToml())
+		assertEquals("helper_jdk21.0.5.0", parsed.testDependencies?.get("helper"))
 	}
 
 	@Test
@@ -138,10 +139,10 @@ class ReleaseManifestTaskTest {
 		fixture()
 		File(projectDir, "build-logic").mkdirs()
 		File(projectDir, "gradle/reactor.properties").appendText("reactor.release.tag.format=v{version}\n")
-		val toml = runManifestToml()
-		assertTrue(toml.contains("tag = \"v1.0.0\""), toml)
-		assertTrue(toml.contains("tagFormat = \"v{version}\""), toml)
-		assertTrue(toml.contains("base = \"v1.0.0\""), toml)
+		val parsed = parseToml<ReleaseManifestFile>(runManifestToml())
+		assertEquals("v1.0.0", parsed.release.tag)
+		assertEquals("v{version}", parsed.release.tagFormat)
+		assertEquals("v1.0.0", parsed.dependencies["base"])
 
 		val tasksOut = runner("tasks", "--all").build().output
 		assertTrue(tasksOut.contains("createView"), tasksOut)

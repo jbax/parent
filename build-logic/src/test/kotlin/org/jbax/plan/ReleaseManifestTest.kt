@@ -1,5 +1,6 @@
 package org.jbax.plan
 
+import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 
@@ -15,10 +16,14 @@ class ReleaseManifestTest {
 			dependencies = mapOf("base" to "base_jdk27.1.0.4", "functional" to "functional_jdk27.1.0.4")
 		)
 		val toml = manifest.toToml()
-		assertTrue(toml.startsWith("[release]\n"))
-		assertTrue(toml.contains("tag = \"text_jdk27.1.0.4\""))
-		assertTrue(toml.contains("parent = \"parent-abc123\""))
-		assertTrue(toml.indexOf("base =") < toml.indexOf("functional ="))
+		val parsed = parseToml<ReleaseManifestFile>(toml)
+		assertEquals("text", parsed.release.module)
+		assertEquals("text_jdk27.1.0.4", parsed.release.tag)
+		assertEquals("parent-abc123", parsed.release.parent)
+		assertEquals(27, parsed.release.jdk)
+		assertEquals(listOf("base", "functional"), parsed.dependencies.keys.toList())
+		assertEquals("base_jdk27.1.0.4", parsed.dependencies["base"])
+		assertEquals("functional_jdk27.1.0.4", parsed.dependencies["functional"])
 	}
 
 
