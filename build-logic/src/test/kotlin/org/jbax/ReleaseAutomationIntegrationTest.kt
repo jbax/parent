@@ -1,7 +1,7 @@
 package org.jbax
 
-import groovy.json.*
 import org.gradle.testkit.runner.*
+import org.jbax.plan.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.io.*
@@ -190,8 +190,9 @@ class ReleaseAutomationIntegrationTest {
 		val generatedToml = File(parent, "build/release/text/release-dependencies.toml")
 		assertTrue(generatedToml.isFile)
 		val tomlText = generatedToml.readText()
-		assertTrue(tomlText.contains("[dependencies]\nbase = \"base_jdk27.0.9.0\""), tomlText)
-		assertTrue(tomlText.contains("[test-dependencies]\nbenchmark = \"benchmark_jdk27.0.5.0\""), tomlText)
+		val parsedToml = parseToml<ReleaseManifestFile>(tomlText)
+		assertEquals("base_jdk27.0.9.0", parsedToml.dependencies["base"], tomlText)
+		assertEquals("benchmark_jdk27.0.5.0", parsedToml.testDependencies?.get("benchmark"), tomlText)
 
 		GitRepo(text).commitFile("release-dependencies.toml", tomlText, "release 1.0.0")
 		GitRepo(text).run("tag", "text_jdk27.1.0.0")
@@ -211,8 +212,7 @@ class ReleaseAutomationIntegrationTest {
 		assertNoOurDeprecations(statusRes.output)
 		val jsonStart = statusRes.output.indexOf("{\n")
 		val jsonEnd = statusRes.output.lastIndexOf("\n}") + 2
-		@Suppress("UNCHECKED_CAST")
-		val parsed = JsonSlurper().parseText(statusRes.output.substring(jsonStart, jsonEnd)) as Map<String, Any?>
+		val parsed = parseJson<Map<String, Any?>>(statusRes.output.substring(jsonStart, jsonEnd))
 		@Suppress("UNCHECKED_CAST")
 		val byName = (parsed["participants"] as List<Map<String, Any?>>).associateBy { it["name"].toString() }
 		assertEquals("owner", byName.getValue("text")["role"])
@@ -262,7 +262,7 @@ class ReleaseAutomationIntegrationTest {
 			"-PtargetJdk=21", "-Preactor.release.tags.file=${cleanReuse.path}"
 		)
 		validReuse.assertBuildSuccessful()
-		assertTrue(File(parent, "build/release/text/release-dependencies.toml").readText().contains("base = \"base_jdk21.0.9.0\""))
+		assertEquals("base_jdk21.0.9.0", readToml<ReleaseManifestFile>(File(parent, "build/release/text/release-dependencies.toml")).dependencies["base"])
 	}
 
 	@Test

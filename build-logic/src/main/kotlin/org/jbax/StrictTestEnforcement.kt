@@ -2,12 +2,13 @@ package org.jbax
 
 import org.gradle.api.*
 import org.gradle.api.initialization.*
+import org.gradle.api.model.*
 import org.gradle.api.plugins.*
+import org.gradle.api.provider.*
 import org.gradle.api.tasks.testing.*
 import org.gradle.api.tasks.testing.testng.*
 import java.io.*
 import java.lang.classfile.*
-import java.util.*
 import java.util.concurrent.atomic.*
 
 object StrictTestEnforcement {
@@ -99,63 +100,103 @@ fun Project.isStrictTestsEnabled(): Boolean {
 /// Resolves whether executed `Test` tasks must run at least one test (`reactor.test.require-executed`, default `false` when unset).
 fun Project.isRequireExecutedTestsEnabled(): Boolean = getReactorConfig().strictBoolean(ReactorConfig.KEY_TEST_REQUIRE_EXECUTED) ?: false
 
-/// Attaches bytecode and runtime strict-test enforcement to all `Test` tasks in this project.
-fun Project.configureStrictTestEnforcement() {
-	val moduleName = project.name
-	val projectPath = project.path
-	val strictEnabled = project.provider { project.isStrictTestsEnabled() }
-	val requireExecutedEnabled = project.provider { project.isRequireExecutedTestsEnabled() }
-	val guardsJarLocation = project.layout.buildDirectory.file("strict-test-guards/testng-guards.jar")
+private class StrictTestExecutionListener(
+	private val moduleName: String,
+	private val strictEnabled: Property<Boolean>,
+	private val requireExecutedEnabled: Property<Boolean>,
+	private val guardsJarFile: File
+) : TestListener {
+	private val skippedTests = ArrayList<String>()
+	private val executedCount = AtomicLong(0L)
+	private val strictActive = AtomicBoolean(false)
 
-	tasks.withType(Test::class.java).configureEach {
-		val testTask = this
-		inputs.property(StrictTestEnforcement.PROPERTY_NAME, strictEnabled)
-		inputs.property(ReactorConfig.KEY_TEST_REQUIRE_EXECUTED, requireExecutedEnabled)
-		classpath += project.files(strictEnabled.map { enabled ->
-			if (enabled && testTask.options is TestNGOptions) listOf(StrictTestEnforcement.ensureTestNgGuardsJar(guardsJarLocation.file)) else emptyList()
-		})
-
-		val skippedTests = Collections.synchronizedList(mutableListOf<String>())
-		val executedCount = AtomicLong(0L)
-		var strictActive = false
-
-		doFirst {
-			skippedTests.clear()
-			executedCount.set(0L)
-			strictActive = strictEnabled.get()
-			if (strictActive) StrictTestEnforcement.scanTestClassesForForbiddenAnnotations(testClassesDirs.files, moduleName)
-		}
-
-		addTestListener(object : TestListener {
-			override fun beforeSuite(suite: TestDescriptor) {}
-			override fun beforeTest(testDescriptor: TestDescriptor) {}
-
-			override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {
-				executedCount.incrementAndGet()
-				if (!strictActive || result.resultType != TestResult.ResultType.SKIPPED) return
-				val label = "${testDescriptor.className ?: "<unknown>"}#${testDescriptor.name}"
-				val ex = result.exception
-				skippedTests.add(if (ex != null) "$label (${ex.javaClass.simpleName}: ${ex.message})" else label)
-			}
-
-			override fun afterSuite(suite: TestDescriptor, result: TestResult) {
-				if (!strictActive) return
-				if (suite.parent == null && (result.skippedTestCount > 0 || skippedTests.isNotEmpty())) {
-					val details = synchronized(skippedTests) { skippedTests.sorted() }
-					val detailText = if (details.isEmpty()) "" else ":\n  - " + details.joinToString("\n  - ")
-					fail("BUILD FAILURE [:$moduleName]: ${maxOf(result.skippedTestCount, details.size.toLong())} test(s) were skipped$detailText")
+	fun onTaskStart(task: Test) {
+		synchronized(skippedTests) { skippedTests.clear() }
+		executedCount.set(0L)
+		val active = strictEnabled.get()
+		strictActive.set(active)
+		if (active) {
+			(task.options as? TestNGOptions)?.let { opts ->
+				StrictTestEnforcement.ensureTestNgGuardsJar(guardsJarFile)
+				StrictTestEnforcement.TESTNG_GUARD_LISTENERS.forEach { listener ->
+					if (listener !in opts.listeners) opts.listeners.add(listener)
 				}
 			}
-		})
-
-		doLast {
-			if (didWork && requireExecutedEnabled.get() && executedCount.get() == 0L) fail("BUILD FAILURE [:$moduleName]: 0 tests executed (check --tests filter and suiteFile)")
+			StrictTestEnforcement.scanTestClassesForForbiddenAnnotations(task.testClassesDirs.files, moduleName)
 		}
 	}
 
+	fun onTaskFinish(didWork: Boolean) {
+		if (didWork && requireExecutedEnabled.get() && executedCount.get() == 0L) {
+			fail("BUILD FAILURE [:$moduleName]: 0 tests executed (check --tests filter and suiteFile)")
+		}
+	}
+
+	override fun beforeSuite(suite: TestDescriptor) {}
+	override fun beforeTest(testDescriptor: TestDescriptor) {}
+
+	override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {
+		executedCount.incrementAndGet()
+		if (!strictActive.get() || result.resultType != TestResult.ResultType.SKIPPED) return
+		val label = "${testDescriptor.className ?: "<unknown>"}#${testDescriptor.name}"
+		val ex = result.exception
+		val entry = if (ex != null) "$label (${ex.javaClass.simpleName}: ${ex.message})" else label
+		synchronized(skippedTests) { skippedTests.add(entry) }
+	}
+
+	override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+		if (!strictActive.get()) return
+		if (suite.parent == null && (result.skippedTestCount > 0 || synchronized(skippedTests) { skippedTests.isNotEmpty() })) {
+			val details = synchronized(skippedTests) { skippedTests.sorted() }
+			val detailText = if (details.isEmpty()) "" else ":\n  - " + details.joinToString("\n  - ")
+			fail("BUILD FAILURE [:$moduleName]: ${maxOf(result.skippedTestCount, details.size.toLong())} test(s) were skipped$detailText")
+		}
+	}
+}
+
+private fun configureStrictTestTask(
+	testTask: Test,
+	moduleName: String,
+	strictEnabled: Property<Boolean>,
+	requireExecutedEnabled: Property<Boolean>,
+	isTestNgProp: Property<Boolean>,
+	guardsJarFile: File,
+	objects: ObjectFactory
+) {
+	testTask.inputs.property(StrictTestEnforcement.PROPERTY_NAME, strictEnabled)
+	testTask.inputs.property(ReactorConfig.KEY_TEST_REQUIRE_EXECUTED, requireExecutedEnabled)
+	testTask.classpath += objects.fileCollection().from(strictEnabled.zip(isTestNgProp) { enabled, testNg ->
+		if (enabled && testNg) listOf(guardsJarFile) else emptyList()
+	})
+
+	val listener = StrictTestExecutionListener(moduleName, strictEnabled, requireExecutedEnabled, guardsJarFile)
+	testTask.doFirst { listener.onTaskStart(this as Test) }
+	testTask.addTestListener(listener)
+	testTask.doLast { listener.onTaskFinish(didWork) }
+}
+
+/// Attaches bytecode and runtime strict-test enforcement to all `Test` tasks in this project.
+fun Project.configureStrictTestEnforcement() {
+	val moduleName = project.name
+	val strictEnabled = objects.property(Boolean::class.java).convention(true)
+	val requireExecutedEnabled = objects.property(Boolean::class.java).convention(false)
+	val guardsJarFile = rootProject.rootDir / ".gradle/strict-test-guards/testng-guards.jar"
+
+	afterEvaluate {
+		strictEnabled.set(project.isStrictTestsEnabled()); strictEnabled.finalizeValue()
+		requireExecutedEnabled.set(project.isRequireExecutedTestsEnabled()); requireExecutedEnabled.finalizeValue()
+	}
+
+	val registeredTestProps = mutableListOf<Pair<Test, Property<Boolean>>>()
+	tasks.withType(Test::class.java).configureEach {
+		val isTestNgProp = objects.property(Boolean::class.java).convention(false)
+		registeredTestProps += this to isTestNgProp
+		configureStrictTestTask(this, moduleName, strictEnabled, requireExecutedEnabled, isTestNgProp, guardsJarFile, objects)
+	}
 	gradle.taskGraph.whenReady {
-		val projectTests = allTasks.filterIsInstance<Test>().filter { it.project.path == projectPath }
-		if (projectTests.isEmpty() || !strictEnabled.get()) return@whenReady
-		projectTests.forEach { (it.options as? TestNGOptions)?.listeners?.addAll(StrictTestEnforcement.TESTNG_GUARD_LISTENERS) }
+		registeredTestProps.forEach { (testTask, prop) ->
+			prop.set(testTask.options is TestNGOptions)
+			prop.finalizeValue()
+		}
 	}
 }

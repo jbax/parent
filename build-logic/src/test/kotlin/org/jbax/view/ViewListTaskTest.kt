@@ -1,6 +1,5 @@
 package org.jbax.view
 
-import groovy.json.*
 import org.jbax.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -34,7 +33,7 @@ class ViewListTaskTest {
 			"participants" to participants,
 			"retired" to retired
 		)
-		File(viewDir, ".view.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(data)))
+		File(viewDir, ".view.json").writeUtf8(toJson(data))
 	}
 
 	@Test

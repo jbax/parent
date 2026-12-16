@@ -6,7 +6,7 @@ Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
 ## Part 1: Opt-in static analysis and coverage
 
-[testing-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/testing-conventions.gradle.kts) and [static-analysis-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/static-analysis-conventions.gradle.kts) keep `:test` runs lightweight:
+[TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) and [StaticAnalysisConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/StaticAnalysisConventionsPlugin.kt) keep `:test` runs lightweight:
 
 - JaCoCo bytecode instrumentation activates only when you request a `jacoco*` task (for example `./gradlew :text:test :text:jacocoTestReport` or `./gradlew test jacocoRootReport`)
 - SpotBugs (`spotbugsMain`) and PMD copy/paste detection (`cpdCheck`) run only when requested

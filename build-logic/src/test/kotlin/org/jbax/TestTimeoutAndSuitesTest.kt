@@ -52,9 +52,6 @@ class TestTimeoutAndSuitesTest {
 		)
 	}
 
-	private fun File.initInternalModule(name: String): File =
-		dir("modules/$name").apply { writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n") }
-
 	private fun File.assertTimeouts(module: String, vararg expectedLines: String) {
 		runGradle(this, ":$module:printTimeouts").build().apply {
 			expectedLines.forEach { assertOutputContains(it) }

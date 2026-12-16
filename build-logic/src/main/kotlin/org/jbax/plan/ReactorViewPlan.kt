@@ -1,19 +1,12 @@
 package org.jbax.plan
 
+import com.fasterxml.jackson.annotation.*
 import org.jbax.*
 import org.jbax.view.*
 import java.io.*
-import java.time.*
 
 /// One repository that must be checked out to build a plan.
-data class PlanParticipant(val name: String, val kind: String, val repo: String, val git: Boolean, val module: String? = null) {
-	internal fun toJsonDocument(includeModule: Boolean = false): JsonDocument = JsonDocument.create()
-		.set(FIELD_NAME, name)
-		.set(FIELD_KIND, kind)
-		.set(FIELD_REPO, repo)
-		.set("git", git)
-		.apply { if (includeModule) setIfNotNull(FIELD_MODULE, module) }
-}
+data class PlanParticipant(val name: String, val kind: String, val repo: String, val git: Boolean, @JsonIgnore val module: String? = null)
 
 /// Deterministic, serializable result of a reactor view plan.
 data class ReactorViewPlan(
@@ -29,55 +22,30 @@ data class ReactorViewPlan(
 	val planHash: String,
 	val schema: Int = SCHEMA
 ) {
-	fun toJson(): String = JsonDocument.create()
-		.set(FIELD_SCHEMA, schema)
-		.set(FIELD_VIEW, view)
-		.set(FIELD_TARGETS, targets)
-		.set(FIELD_MODE, mode)
-		.set(FIELD_MODULES, modules)
-		.setObject("edges") { edges.toSortedMap().forEach { (key, values) -> set(key, values.sorted()) } }
-		.set(FIELD_ORDER, order)
-		.set(FIELD_CYCLES, cycles)
-		.set(FIELD_PARTICIPANTS, participants.map { it.toJsonDocument() })
-		.set("unversioned", unversioned)
-		.set(FIELD_PLAN_HASH, planHash)
-		.render()
+	fun toJson(): String = toJson(copy(edges = edges.toSortedMap().mapValues { (_, v) -> v.sorted() }))
 
 	companion object {
 		const val SCHEMA = 1
 	}
 }
 
-/// Manifest written by `createView` for a shared plain view.
-data class PlainViewManifest(
-	val view: String,
-	val targets: List<String>,
-	val mode: String,
-	val modulesDir: String,
-	val modules: List<String>,
-	val participants: List<PlanParticipant> = emptyList(),
-	val order: List<String>,
-	val cycles: List<List<String>>,
-	val planHash: String,
-	val createdAt: String = OffsetDateTime.now().toString(),
-	val kind: String = ReactorViewKind.SHARED.id,
-	val schema: Int = ReactorViewPlan.SCHEMA
-) {
-	fun toJson(): String = JsonDocument.create()
-		.set(FIELD_SCHEMA, schema)
-		.set(FIELD_KIND, kind)
-		.set(FIELD_VIEW, view)
-		.set(FIELD_TARGETS, targets)
-		.set(FIELD_MODE, mode)
-		.set(FIELD_MODULES_DIR, modulesDir)
-		.set(FIELD_MODULES, modules)
-		.set(FIELD_PARTICIPANTS, participants.map { it.toJsonDocument(includeModule = true) })
-		.set(FIELD_ORDER, order)
-		.set(FIELD_CYCLES, cycles)
-		.set(FIELD_PLAN_HASH, planHash)
-		.set(FIELD_CREATED_AT, createdAt)
-		.render()
-}
+/// `[release]` header table inside `release-dependencies.toml`.
+data class ReleaseManifestHeader(
+	val module: String = "",
+	val version: String = "",
+	val jdk: Int? = null,
+	val tag: String = "",
+	val tagFormat: String? = null,
+	val parent: String = "",
+	val sponsor: String? = null
+)
+
+/// Jackson 3 TOML document schema for `release-dependencies.toml`.
+data class ReleaseManifestFile(
+	val release: ReleaseManifestHeader = ReleaseManifestHeader(),
+	val dependencies: Map<String, String> = emptyMap(),
+	@JsonProperty("test-dependencies") val testDependencies: Map<String, String>? = null
+)
 
 /// `release-dependencies.toml` committed with a module release tag.
 data class ReleaseManifest(
@@ -100,18 +68,13 @@ data class ReleaseManifest(
 		require('-' !in version) { "release version '$version' must not carry a qualifier" }
 	}
 
-	fun toToml(): String = TomlDocument.create()
-		.section("release")
-		.set("module", module)
-		.set("version", version)
-		.set("jdk", jdk)
-		.set("tag", tag)
-		.setIfNotBlank("tagFormat", tagFormat)
-		.set("parent", parent)
-		.section("dependencies")
-		.setAll(dependencies)
-		.apply { if (testDependencies.isNotEmpty()) section("test-dependencies").setAll(testDependencies) }
-		.render()
+	fun toToml(): String = toToml(
+		ReleaseManifestFile(
+			release = ReleaseManifestHeader(module, version, jdk, tag, tagFormat.trimmedOrNull(), parent),
+			dependencies = dependencies.toSortedMap(),
+			testDependencies = testDependencies.takeIf { it.isNotEmpty() }?.toSortedMap()
+		)
+	)
 }
 
 /// Module metadata supplied by the Gradle adapter to the pure planner.

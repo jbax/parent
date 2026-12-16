@@ -1,10 +1,12 @@
 package org.jbax.view
 
+import com.fasterxml.jackson.annotation.*
 import org.gradle.api.*
 import org.jbax.*
 import org.jbax.plan.*
 import java.io.*
 import java.nio.file.*
+import java.time.*
 import java.time.format.*
 import java.util.concurrent.*
 
@@ -14,71 +16,40 @@ internal const val DIR_RETIRED = ".retired"
 internal const val DIR_PARENT_SCAFFOLD = "parent-scaffold"
 internal val BUILD_DEF_FILES = listOf(ReactorConfig.FILE_BUILD, ReactorConfig.FILE_SETTINGS, ReactorConfig.FILE_GRADLE_PROPS)
 
-internal const val FIELD_SCHEMA = "schema"
-internal const val FIELD_KIND = "kind"
-internal const val FIELD_VIEW = "view"
-internal const val FIELD_SOURCE_VIEW = "sourceView"
-internal const val FIELD_MODE = "mode"
-internal const val FIELD_BRANCH = "branch"
-internal const val FIELD_TIMESTAMP = "timestamp"
-internal const val FIELD_TAG = "tag"
-internal const val FIELD_MODULES_DIR = "modulesDir"
-internal const val FIELD_REACTOR_MODULES_DIR = "reactorModulesDir"
-internal const val FIELD_TARGETS = "targets"
-internal const val FIELD_MODULES = "modules"
-internal const val FIELD_ORDER = "order"
-internal const val FIELD_CYCLES = "cycles"
-internal const val FIELD_PLAN_HASH = "planHash"
-internal const val FIELD_CREATED_AT = "createdAt"
-internal const val FIELD_PARENT = "parent"
-internal const val FIELD_PARENT_REPO = "parentRepo"
-internal const val FIELD_PARENT_WORKTREE = "parentWorktree"
-internal const val FIELD_PARTICIPANTS = "participants"
-internal const val FIELD_RETIRED = "retired"
-internal const val FIELD_RETIRED_PARTICIPANTS = "retiredParticipants"
-internal const val FIELD_NAME = "name"
-internal const val FIELD_ORIGIN = "origin"
-internal const val FIELD_REPO = "repo"
-internal const val FIELD_WORKTREE = "worktree"
-internal const val FIELD_BASE = "base"
-internal const val FIELD_ROLE = "role"
-internal const val FIELD_MODULE = "module"
-
 /// Classification of a participant whose backing reactor repository is missing.
 internal enum class RemovedRepoState { CLEAN_ARCHIVED, COMMITTED_ARCHIVED, ORPHANED_NO_GIT }
 
-/// Typed participant entry parsed from `.view.json`.
+/// Typed participant entry persisted inside `.view.json`.
 internal data class ViewParticipant(
-	val name: String,
-	val kind: String,
-	val origin: String?,
-	val repo: File,
-	val worktree: File?,
-	val base: String,
-	val branch: String,
-	val role: String?,
-	val tag: String?,
-	val module: String?,
-	val raw: Map<String, Any?>
+	val name: String = "",
+	val kind: String = KIND_MODULE,
+	val origin: String? = null,
+	val repo: File = File(""),
+	val worktree: File? = null,
+	@JsonProperty("base") val baseRef: String? = null,
+	@JsonInclude(JsonInclude.Include.NON_EMPTY) val branch: String = "",
+	val role: String? = null,
+	val tag: String? = null,
+	val module: String? = null,
+	val git: Boolean? = null
 ) {
-	fun isCloneAdded(): Boolean = origin == ORIGIN_CLONE_ADDED
-	val isPrivateTests: Boolean get() = kind == KIND_PRIVATE_TESTS
-	val isMonorepo: Boolean get() = kind == KIND_MONOREPO
+	@get:JsonIgnore val base: String get() = baseRef ?: ReactorConfig.HEAD
+	@JsonIgnore fun isCloneAdded(): Boolean = origin == ORIGIN_CLONE_ADDED
+	@get:JsonIgnore val isPrivateTests: Boolean get() = kind == KIND_PRIVATE_TESTS
+	@get:JsonIgnore val isMonorepo: Boolean get() = kind == KIND_MONOREPO
 	fun effectiveDir(): File = worktree ?: repo
+
 	fun worktreeUnder(viewDir: File): File = when {
 		isMonorepo -> if (worktree?.name == "repo") viewDir / "repo" else viewDir.modulesDir
 		isPrivateTests -> viewDir / "${ReactorConfig.DIR_TESTS}/$name"
 		else -> viewDir / "${ReactorConfig.DIR_MODULES}/$name"
 	}
+
 	fun repoGit(): GitRepo = GitRepo(repo)
 	fun worktreeGit(): GitRepo = GitRepo(worktree ?: fail("Missing worktree for $name"))
 
 	fun requireReadyBaseRepo() {
-		val git = repoGit()
-		val current = git.branch().orEmpty()
-		if (current != base) fail("$name reactor repo is on '$current', expected '$base'")
-		if (!git.isClean()) fail("$name reactor repo is dirty")
-		git.requireNoInProgressOperation(name)
+		GitWorktreeOps.requireReadyBaseRepo(name, repo, base)
 	}
 
 	fun conflictDetail(branch: String, files: List<String>, reason: String, sourceRef: String = base, cloneShaOverride: String? = null): ConflictModuleDetail {
@@ -93,18 +64,12 @@ internal data class ViewParticipant(
 		const val KIND_PRIVATE_TESTS = "private-tests"
 		const val ORIGIN_CLONE_ADDED = "clone-added"
 
-		fun fromDoc(doc: JsonDocument): ViewParticipant = ViewParticipant(
-			name = doc.string(FIELD_NAME, ""),
-			kind = doc.string(FIELD_KIND, KIND_MODULE),
-			origin = doc.string(FIELD_ORIGIN),
-			repo = File(doc.string(FIELD_REPO, "")),
-			worktree = doc.file(FIELD_WORKTREE),
-			base = doc.string(FIELD_BASE, ReactorConfig.HEAD),
-			branch = doc.string(FIELD_BRANCH, ""),
-			role = doc.string(FIELD_ROLE),
-			tag = doc.string(FIELD_TAG),
-			module = doc.string(FIELD_MODULE),
-			raw = doc.toMap()
+		fun fromPlanParticipant(p: PlanParticipant): ViewParticipant = ViewParticipant(
+			name = p.name,
+			kind = p.kind,
+			repo = File(p.repo),
+			module = p.module,
+			git = p.git
 		)
 	}
 }
@@ -121,30 +86,34 @@ internal data class ViewTopologyReport(
 	val addedInReactor: List<File>
 )
 
-/// Typed view manifest backed by `.view.json`.
+/// Typed view manifest backed by `.view.json` with Jackson 3 serialization for `shared`, `worktree`, and `release-tag` views.
 internal data class ViewManifest(
-	val view: String,
-	val kind: ReactorViewKind?,
-	val rawKind: String,
-	val mode: String?,
-	val branch: String,
-	val timestamp: String,
-	val tag: String?,
-	val modulesDir: File?,
-	val reactorModulesDir: File?,
-	val targets: List<String>,
-	val modules: List<String>,
-	val order: List<String>,
-	val planHash: String?,
-	val createdAt: String?,
-	val parentRepo: File?,
-	val parentWorktree: File?,
-	val participants: List<ViewParticipant>,
-	val retired: List<String>,
-	val retiredParticipants: List<ViewParticipant>,
-	val raw: Map<String, Any?>
+	val view: String = "",
+	@JsonProperty("kind") val rawKind: String = "",
+	val schema: Int = ReactorViewPlan.SCHEMA,
+	val sourceView: String? = null,
+	val mode: String? = null,
+	@JsonInclude(JsonInclude.Include.NON_EMPTY) val branch: String = "",
+	@JsonInclude(JsonInclude.Include.NON_EMPTY) val timestamp: String = "",
+	val tag: String? = null,
+	val parent: String? = null,
+	val modulesDir: File? = null,
+	val reactorModulesDir: File? = null,
+	val targets: List<String> = emptyList(),
+	val modules: List<String> = emptyList(),
+	val order: List<String> = emptyList(),
+	val cycles: List<List<String>> = emptyList(),
+	val planHash: String? = null,
+	val createdAt: String? = OffsetDateTime.now().toString(),
+	val parentRepo: File? = null,
+	val parentWorktree: File? = null,
+	val participants: List<ViewParticipant> = emptyList(),
+	val retired: List<String> = emptyList(),
+	val retiredParticipants: List<ViewParticipant> = emptyList()
 ) {
-	fun isMonorepo(): Boolean = participants.any { it.isMonorepo }
+	@get:JsonIgnore val kind: ReactorViewKind? get() = ReactorViewKind.parseOrNull(rawKind)
+
+	@JsonIgnore fun isMonorepo(): Boolean = participants.any { it.isMonorepo }
 
 	fun requireKind(expected: ReactorViewKind, target: File) {
 		if (kind != expected) fail("Expected ${expected.id} view at $target, found '$rawKind'")
@@ -161,70 +130,69 @@ internal data class ViewManifest(
 		return (order + byName.keys.filterNot { it in order }).mapNotNull { byName[it] }
 	}
 
-	/// Returns an editable [JsonDocument] initialized from this manifest's persisted fields.
-	fun edit(): JsonDocument = JsonDocument.of(raw)
+	fun toJson(): String = toJson(this)
 
-	/// Applies `block` to an editable copy of this manifest, writes `.view.json`, and updates view seeds when provided.
-	fun save(target: File, seeds: List<String>? = null, block: JsonDocument.() -> Unit) {
-		writeManifest(target, edit().apply(block))
-		if (seeds != null) updateViewSeeds(target, seeds)
+	/// Writes `.view.json` atomically and optionally updates `reactor.view` inside `gradle.view.properties`.
+	fun save(target: File, updateSeeds: Boolean = false): ViewManifest {
+		writeFileAtomically(target.viewManifestFile, toJson())
+		if (updateSeeds) updateViewSeeds(target, targets)
+		return this
 	}
 
-	/// Removes `removedNames` from modules/targets/order/participants and persists `.view.json` + view seeds.
-	fun removeParticipants(target: File, removedNames: Set<String>, extra: JsonDocument.() -> Unit = {}) {
+	/// Removes `removedNames` from modules/targets/order/participants, applies `transform`, and persists `.view.json` + view seeds.
+	fun removeParticipants(target: File, removedNames: Set<String>, transform: (ViewManifest) -> ViewManifest = { it }): ViewManifest {
 		val updatedModules = modules.filterNot { it in removedNames }
 		val updatedTargets = targets.filterNot { it in removedNames }.ifEmpty { updatedModules }
-		save(target, seeds = updatedTargets) {
-			set(FIELD_TARGETS, updatedTargets)
-			set(FIELD_MODULES, updatedModules)
-			set(FIELD_ORDER, order.filterNot { it in removedNames })
-			set(FIELD_PARTICIPANTS, participants.filterNot { it.name in removedNames }.map { it.raw })
-			extra()
-		}
+		return transform(
+			copy(
+				targets = updatedTargets,
+				modules = updatedModules,
+				order = order.filterNot { it in removedNames },
+				participants = participants.filterNot { it.name in removedNames }
+			)
+		).save(target, updateSeeds = true)
 	}
 
 	companion object {
+		fun shared(
+			view: String,
+			targets: List<String>,
+			mode: String,
+			modulesDir: File,
+			modules: List<String>,
+			participants: List<ViewParticipant> = emptyList(),
+			order: List<String>,
+			cycles: List<List<String>>,
+			planHash: String,
+			createdAt: String = OffsetDateTime.now().toString()
+		): ViewManifest = ViewManifest(
+			view = view,
+			rawKind = ReactorViewKind.SHARED.id,
+			mode = mode,
+			modulesDir = modulesDir,
+			targets = targets,
+			modules = modules,
+			order = order,
+			cycles = cycles,
+			planHash = planHash,
+			createdAt = createdAt,
+			participants = participants
+		)
+
 		fun read(viewDir: File): ViewManifest {
 			val file = viewDir.viewManifestFile.ifFile() ?: fail("Missing view manifest: ${viewDir.viewManifestFile}")
-			return fromDoc(JsonDocument.read(file))
+			return readJson(file)
 		}
 
 		fun readOrNull(viewDir: File): ViewManifest? = runCatching { read(viewDir) }.getOrNull()
-
-		private fun fromDoc(doc: JsonDocument): ViewManifest {
-			val rawKind = doc.string(FIELD_KIND, "")
-			return ViewManifest(
-				view = doc.string(FIELD_VIEW, ""),
-				kind = ReactorViewKind.parseOrNull(rawKind),
-				rawKind = rawKind,
-				mode = doc.string(FIELD_MODE),
-				branch = doc.string(FIELD_BRANCH, ""),
-				timestamp = doc.string(FIELD_TIMESTAMP, ""),
-				tag = doc.string(FIELD_TAG),
-				modulesDir = doc.file(FIELD_MODULES_DIR),
-				reactorModulesDir = doc.file(FIELD_REACTOR_MODULES_DIR),
-				targets = doc.strings(FIELD_TARGETS),
-				modules = doc.strings(FIELD_MODULES),
-				order = doc.strings(FIELD_ORDER),
-				planHash = doc.string(FIELD_PLAN_HASH),
-				createdAt = doc.string(FIELD_CREATED_AT),
-				parentRepo = doc.file(FIELD_PARENT_REPO),
-				parentWorktree = doc.file(FIELD_PARENT_WORKTREE),
-				participants = doc.objects(FIELD_PARTICIPANTS).map(ViewParticipant::fromDoc),
-				retired = doc.strings(FIELD_RETIRED),
-				retiredParticipants = doc.objects(FIELD_RETIRED_PARTICIPANTS).map(ViewParticipant::fromDoc),
-				raw = doc.toMap()
-			)
-		}
 	}
 }
 
 private val viewJvmLocks = ConcurrentHashMap<String, Any>()
 private val SLUG_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 private val RELEASE_TAG_REGEX = Regex("^[A-Za-z0-9_.-]+_jdk[0-9]+\\.[0-9].*$")
-private val COPY_EXCLUDED_DIRS = ReactorConfig.GENERATED_DIRS + "logs"
-private val INCLUDE_BUILD_LOGIC_PATTERN = Regex("""includeBuild\(\s*["'](?:\./)?build-logic["']\s*\)""")
-private val REAL_PARENT_LINE_REGEX = Regex("""(?m)^val\s+realParent\s*=\s*File\("((?:[^"\\]|\\.)*)"\)\s*$""")
+internal val COPY_EXCLUDED_DIRS = ReactorConfig.GENERATED_DIRS + "logs"
+private val INCLUDE_BUILD_LOGIC_PATTERN = Regex("""includeBuild\(\s*["']([^"']*build-logic)["']\s*\)""")
 private val TAG_TOKEN_REGEX = Regex("\\{(module|jdk|version)\\}")
 
 internal fun viewsRoot(project: Project, override: String?): File = viewsRoot(project.rootDir, project.getReactorConfig(), override)
@@ -234,9 +202,15 @@ internal fun viewsRoot(rootDir: File, config: ReactorConfig, override: String?):
 	return if (configured != null) resolvePath(rootDir, configured) else rootDir / "build/views"
 }
 
-private fun copyWrappers(fromDir: File, toDir: File) {
-	(fromDir / "gradlew").ifFile()?.copyFileTo(toDir / "gradlew")?.setExecutable(true)
-	(fromDir / "gradlew.bat").ifFile()?.copyFileTo(toDir / "gradlew.bat")
+internal fun copyWrappers(fromDir: File, toDir: File, onlyIfChanged: Boolean = false) {
+	fun copy(name: String, executable: Boolean = false) {
+		val src = (fromDir / name).ifFile() ?: return
+		val dest = toDir / name
+		if (onlyIfChanged) src.copyIfChangedTo(dest) else src.copyFileTo(dest)
+		if (executable) dest.setExecutable(true)
+	}
+	copy("gradlew", executable = true)
+	copy("gradlew.bat")
 }
 
 internal fun copyBuildDefinition(fromDir: File, toDir: File, files: List<String> = listOf(ReactorConfig.FILE_BUILD), dirs: List<String> = listOf(ReactorConfig.DIR_GRADLE, ReactorConfig.DIR_BUILD_LOGIC)) {
@@ -294,17 +268,16 @@ internal fun validateWorktreeTree(viewDir: File, manifest: ViewManifest, require
 	val knownNames = manifest.participants.names().toSet()
 
 	fun checkWorktree(name: String, dir: File?) {
-		if (dir == null || !dir.isDirectory) { violations += "$name: missing worktree directory ($dir)"; return }
-		checkedDirs += dir.canonicalFile
-		val git = GitRepo(dir, execRunner)
-		if (!git.isGitRepo()) { violations += "$name ($dir): not a Git worktree"; return }
-		git.inProgressOperation()?.let { violations += "$name ($dir): in-progress Git operation '$it' (resolve or abort before continuing)"; return }
-		val actualBranch = git.branch()
-		if (actualBranch != expectedBranch) {
-			val state = actualBranch ?: "detached HEAD (${git.shortSha() ?: "?"})"
-			violations += "$name ($dir): on '$state', expected uniform view branch '$expectedBranch' (fix: git -C $dir checkout $expectedBranch)"
-		}
-		if (requireClean && !git.isClean()) violations += "$name ($dir): Dirty worktree$dirtyHint"
+		if (dir != null && dir.isDirectory) checkedDirs += dir.canonicalFile
+		GitWorktreeOps.checkWorktreeIntegrity(
+			label = name,
+			worktreeDir = dir,
+			expectedBranch = expectedBranch,
+			requireClean = requireClean,
+			expectedBranchPrefix = "expected uniform view branch",
+			dirtyHint = dirtyHint,
+			execRunner = execRunner
+		)?.let { violations += it }
 	}
 
 	manifest.orderedParticipants().filterNot { it.name in manifest.retired }.forEach { checkWorktree(it.name, it.worktree) }
@@ -333,75 +306,36 @@ private fun linkOrCopyParentScaffold(target: File, buildDirName: String) {
 	catch (_: Exception) { copyTreeWithExecutableWrapper(target / DIR_PARENT_SCAFFOLD, link) }
 }
 
-/// Links the scaffold's `build-logic` to the view's own copy so both include one build instead of two directories.
-private fun linkScaffoldBuildLogic(target: File) {
-	val canonical = target.buildLogicDir
+/// Links the scaffold's `build-logic` to the canonical `build-logic` directory (live parent or view copy)
+/// so the view root and nested builds share a single included build.
+internal fun linkScaffoldBuildLogic(target: File, externalBuildLogic: File? = null) {
+	val canonical = externalBuildLogic?.ifDir()?.canonicalFile ?: target.buildLogicDir.ifDir() ?: return
 	val scaffoldBuildLogic = target / "$DIR_PARENT_SCAFFOLD/${ReactorConfig.DIR_BUILD_LOGIC}"
-	if (!canonical.isDirectory || scaffoldBuildLogic.exists()) return
-	try { Files.createSymbolicLink(scaffoldBuildLogic.toPath(), File("../${ReactorConfig.DIR_BUILD_LOGIC}").toPath()) }
+	val linkTarget = if (externalBuildLogic != null) canonical.toPath() else File("../${ReactorConfig.DIR_BUILD_LOGIC}").toPath()
+	if (Files.isSymbolicLink(scaffoldBuildLogic.toPath()) && runCatching { scaffoldBuildLogic.canonicalFile == canonical.canonicalFile }.getOrDefault(false)) return
+	if (scaffoldBuildLogic.toPath().existsNoFollow()) {
+		if (externalBuildLogic == null && scaffoldBuildLogic.isDirectory) return
+		scaffoldBuildLogic.deleteTree()
+	}
+	scaffoldBuildLogic.parentFile?.ensureDir()
+	try { Files.createSymbolicLink(scaffoldBuildLogic.toPath(), linkTarget) }
 	catch (_: Exception) { copyTree(canonical, scaffoldBuildLogic) }
 }
+
+internal fun rewriteBuildLogicInclude(text: String, targetPath: String): String =
+	INCLUDE_BUILD_LOGIC_PATTERN.replace(text) { "includeBuild(\"${targetPath.replace('\\', '/')}\")" }
 
 /// Points the view's settings at the scaffold's `build-logic`, so a nested build and the view root include the same directory.
 internal fun pointViewAtScaffoldBuildLogic(target: File, buildDirName: String) {
 	val settings = target.settingsFile.ifFile() ?: return
 	if (!(target / "${ReactorConfig.DIR_MODULES}/$buildDirName").buildLogicDir.isDirectory) return
-	val text = settings.readUtf8()
-	val rewritten = INCLUDE_BUILD_LOGIC_PATTERN.replace(text, "includeBuild(\"${ReactorConfig.DIR_MODULES}/$buildDirName/${ReactorConfig.DIR_BUILD_LOGIC}\")")
-	if (rewritten != text) settings.writeUtf8(rewritten)
+	settings.writeUtf8IfChanged(rewriteBuildLogicInclude(settings.readUtf8(), "${ReactorConfig.DIR_MODULES}/$buildDirName/${ReactorConfig.DIR_BUILD_LOGIC}"))
 }
 
-private fun escapeKotlinStringLiteral(value: String): String =
-	value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
-
-private fun unescapeKotlinStringLiteral(value: String): String =
-	value.replace("\\$", "$").replace("\\\"", "\"").replace("\\\\", "\\")
-
-internal fun readRefreshHookParent(hookFile: File): File? {
-	if (!hookFile.isFile) return null
-	val raw = REAL_PARENT_LINE_REGEX.find(hookFile.readUtf8())?.groupValues?.get(1) ?: return null
-	return File(unescapeKotlinStringLiteral(raw)).ifDir()
-}
-
-/// Writes a view's `gradle.properties`, `settings.gradle.kts` (with refresh hook apply), and `.view-refresh/<name>.settings.gradle.kts`.
-internal fun writeViewBuildFilesWithRefreshHook(realParent: File, viewsRoot: File, viewDir: File, viewName: String, heap: String) {
-	PropertiesFile.read(realParent.gradlePropsFile)
-		.removeIf { it.startsWith("reactor.") || it == "org.gradle.jvmargs" }
-		.setIfNotBlank("org.gradle.jvmargs", heap)
-		.save(viewDir.gradlePropsFile)
-	viewDir.settingsFile.writeUtf8(
-		"${realParent.settingsFile.readUtf8().trimEnd()}\napply(from = \"../${ReactorConfig.DIR_VIEW_REFRESH}/$viewName.${ReactorConfig.FILE_SETTINGS}\")\n"
-	)
-	val template = readClasspathResourceText(ViewManifest::class.java, "/org/jbax/view-refresh.settings.gradle.kts.template", "Missing view refresh template resource.")
-	viewsRoot.refreshHookFile(viewName).writeUtf8(
-		template
-			.replace("@@REAL_PARENT@@", escapeKotlinStringLiteral(realParent.absoluteFile.unixPath))
-			.replace("@@VIEW_DIR@@", escapeKotlinStringLiteral(viewDir.absoluteFile.unixPath))
-			.replace("@@VIEW_JVMARGS@@", escapeKotlinStringLiteral(heap))
-	)
-}
-
-internal fun rewriteRefreshHook(root: File, oldDir: File, targetDir: File, newSlug: String, deleteOld: Boolean = false) {
-	val oldHook = root.refreshHookFile(oldDir.name).ifFile() ?: return
-	root.refreshHookFile(newSlug).writeUtf8(oldHook.readUtf8().replace(oldDir.absoluteFile.unixPath, targetDir.absoluteFile.unixPath))
-	targetDir.settingsFile.ifFile()?.let { settings ->
-		settings.writeUtf8(settings.readUtf8().replace("/${oldDir.name}.${ReactorConfig.FILE_SETTINGS}", "/$newSlug.${ReactorConfig.FILE_SETTINGS}"))
-	}
-	if (deleteOld) oldHook.delete()
-}
-
-internal fun rollbackWorktrees(created: List<Pair<File, File>>, target: File, root: File? = null, slug: String? = null, branchesToDelete: List<File> = emptyList(), branchName: String? = null) {
-	created.reversed().forEach { (repo, worktree) -> GitRepo(repo).removeWorktree(worktree) }
-	(created.map { it.first } + branchesToDelete).distinct().forEach { GitRepo(it).pruneWorktrees() }
-	if (!branchName.isNullOrBlank()) branchesToDelete.forEach { repo -> runCatching { GitRepo(repo).deleteBranch(branchName) } }
-	target.deleteRecursively()
-	if (root != null && slug != null) root.refreshHookFile(slug).delete()
-}
-
-internal fun wireNestedBuildScaffold(target: File, buildDirName: String, copyFromTarget: Boolean) {
+internal fun wireNestedBuildScaffold(target: File, buildDirName: String, copyFromTarget: Boolean, externalBuildLogic: File? = null) {
 	if (copyFromTarget) {
 		copyBuildDefinition(target, target / DIR_PARENT_SCAFFOLD, listOf(ReactorConfig.FILE_GRADLE_PROPS), listOf(ReactorConfig.DIR_GRADLE))
-		linkScaffoldBuildLogic(target)
+		linkScaffoldBuildLogic(target, externalBuildLogic)
 	}
 	linkOrCopyParentScaffold(target, buildDirName)
 	pointViewAtScaffoldBuildLogic(target, buildDirName)
@@ -416,23 +350,12 @@ internal fun copyParentScaffoldLink(oldDir: File, targetDir: File, buildDirName:
 	}
 }
 
-internal fun participantJson(name: String, kind: String, repo: File, worktree: File, base: String? = null, branch: String? = null, origin: String? = null, module: String? = null, role: String? = null, tag: String? = null): JsonDocument =
-	JsonDocument.create()
-		.set(FIELD_NAME, name)
-		.set(FIELD_KIND, kind)
-		.setIfNotNull(FIELD_ORIGIN, origin)
-		.setIfNotNull(FIELD_ROLE, role)
-		.set(FIELD_REPO, repo.path)
-		.set(FIELD_WORKTREE, worktree.path)
-		.setIfNotNull(FIELD_BASE, base)
-		.setIfNotNull(FIELD_BRANCH, branch)
-		.setIfNotNull(FIELD_TAG, tag)
-		.setIfNotNull(FIELD_MODULE, module)
-
 internal fun currentView(projectDir: File): File? = projectDir.takeIf { it.viewManifestFile.isFile }
+
+/// Walks `dir` and its ancestors returning the nearest enclosing directory containing `.view.json`, or null.
+internal fun findEnclosingView(dir: File): File? =
+	runCatching { dir.canonicalFile }.getOrDefault(dir).findAncestorDir { it.viewManifestFile.isFile }
 internal fun viewDirs(root: File): List<File> = root.childDirs.filter { it.viewManifestFile.isFile }
-internal fun writeManifest(viewDir: File, manifest: JsonDocument) { writeFileAtomically(viewDir.viewManifestFile, manifest.render()) }
-internal fun writeManifest(viewDir: File, manifest: Map<String, Any?>) { writeManifest(viewDir, JsonDocument.of(manifest)) }
 
 internal fun buildRemovedRepoConflictDetails(manifest: ViewManifest, inspected: List<Triple<ViewParticipant, RemovedRepoState, File?>>): List<ConflictModuleDetail> = inspected.map { (p, state, archive) ->
 	val reason = when (state) {
@@ -457,17 +380,9 @@ internal fun removedRepoRecoverySteps(target: File, manifest: ViewManifest, insp
 
 internal fun requireSafeToRemoveWorktrees(manifest: ViewManifest, entries: List<Pair<ViewParticipant, File>>, verb: String, label: (ViewParticipant, File) -> String = { _, wt -> wt.toString() }) {
 	entries.forEach { (p, worktree) ->
-		val git = GitRepo(worktree)
-		if (!git.isGitRepo()) return@forEach
-		val dirty = !git.isClean()
-		val unmerged = when {
-			p.isCloneAdded() -> !p.repo.isDirectory && git.headSha() != null
-			manifest.branch.isBlank() -> false
-			!p.repo.isDirectory -> git.commitCount("${p.base}..${manifest.branch}") > 0
-			else -> git.commitCountOrNull("${p.base}..${manifest.branch}")?.let { it > 0 } ?: true
+		GitWorktreeOps.checkRemovalHazard(worktree, p.repo, p.base, manifest.branch, cloneAdded = p.isCloneAdded())?.let { h ->
+			fail("Refusing to $verb ${label(p, worktree)}: dirty=${h.dirty} unmerged=${h.unmerged} inProgress=${h.inProgress}; commit or pass --force")
 		}
-		val inProgress = git.inProgressOperation() != null
-		if (dirty || unmerged || inProgress) fail("Refusing to $verb ${label(p, worktree)}: dirty=$dirty unmerged=$unmerged inProgress=$inProgress; commit or pass --force")
 	}
 }
 
@@ -489,12 +404,11 @@ internal fun copyTree(source: File, target: File) {
 		stream.forEach { path ->
 			val relative = source.toPath().relativize(path)
 			if (relative.any { it.fileName.toString() in COPY_EXCLUDED_DIRS }) return@forEach
-			val name = path.fileName.toString()
 			val dest = target.toPath().resolve(relative)
 			when {
 				Files.isSymbolicLink(path) -> { Files.createDirectories(dest.parent); linkOrCopyTarget(path, dest) }
 				Files.isDirectory(path) -> Files.createDirectories(dest)
-				name == ReactorConfig.NOISE_FILE_DS_STORE || name.endsWith(".log") -> {}
+				path.toFile().isNoiseFile() -> {}
 				else -> path.toFile().copyFileTo(dest.toFile())
 			}
 		}
@@ -504,16 +418,14 @@ internal fun copyTree(source: File, target: File) {
 /// Recreates a link when the host allows it, else copies the linked tree so a rename never leaves an empty folder.
 private fun linkOrCopyTarget(link: Path, dest: Path) {
 	if (Files.isSymbolicLink(dest)) Files.delete(dest)
-	val linked = !Files.exists(dest, LinkOption.NOFOLLOW_LINKS) && runCatching { Files.createSymbolicLink(dest, Files.readSymbolicLink(link)) }.isSuccess
+	val linked = !dest.existsNoFollow() && runCatching { Files.createSymbolicLink(dest, Files.readSymbolicLink(link)) }.isSuccess
 	if (!linked) copyTree(link.toFile().canonicalFile, dest.toFile())
 }
-
-internal fun writeProperties(viewDir: File, values: Map<String, String>) { PropertiesFile.create().setAll(values).save(viewDir.viewPropsFile) }
 
 /// Updates `reactor.view` inside `gradle.view.properties` while preserving all other view identity keys.
 private fun updateViewSeeds(viewDir: File, targets: List<String>) {
 	val propsFile = viewDir.viewPropsFile.ifFile() ?: return
-	if (targets.isNotEmpty()) PropertiesFile.read(propsFile).set(ReactorConfig.KEY_VIEW, targets.distinct().csv(",")).save()
+	if (targets.isNotEmpty()) editPropertiesFile(propsFile) { setProperty(ReactorConfig.KEY_VIEW, targets.distinct().csv(",")) }
 }
 
 private fun releaseTagRegex(module: String, tagFormat: String?): Regex {
@@ -577,7 +489,7 @@ internal fun viewUsage(task: String, args: String): String = "Usage: ./gradlew $
 
 internal fun availableLine(label: String, values: List<String>): String = if (values.isEmpty()) "$label: none" else "$label (most recent first): ${values.csv()}"
 
-internal fun destroyView(viewDir: File, root: File, force: Boolean = false, keepBranches: Boolean = false) {
+internal fun destroyView(viewDir: File, force: Boolean = false, keepBranches: Boolean = false) {
 	val manifest = ViewManifest.read(viewDir)
 	if (manifest.kind != ReactorViewKind.WORKTREE && manifest.kind != ReactorViewKind.RELEASE_TAG) fail("Refusing to destroy view kind: ${manifest.rawKind}")
 	val entries = manifest.participants.mapNotNull { p -> p.worktree?.ifDir()?.let { p to it } }
@@ -588,6 +500,8 @@ internal fun destroyView(viewDir: File, root: File, force: Boolean = false, keep
 	}
 	val worktreesToRemove = entries.filter { (p, _) -> !p.isCloneAdded() && p.repo.isDirectory }.map { (p, wt) -> p.repo to wt } +
 		listOfNotNull(manifest.parentRepo?.ifDir()?.let { pr -> manifest.parentWorktree?.let { pw -> pr to pw } })
-	val branchesToDelete = if (manifest.branch.isNotBlank() && !keepBranches) manifest.participants.filter { !it.isCloneAdded() && it.repo.isDirectory }.map { it.repo } else emptyList()
-	rollbackWorktrees(worktreesToRemove, viewDir, root, viewDir.name, branchesToDelete, manifest.branch)
+	val branchesToDelete = if (manifest.branch.isNotBlank() && !keepBranches) {
+		manifest.participants.filter { !it.isCloneAdded() && it.repo.isDirectory }.map { it.repo to manifest.branch }
+	} else emptyList()
+	GitWorktreeOps.cleanupWorktrees(worktreesToRemove, branchesToDelete, targetDir = viewDir, forceDeleteBranches = false)
 }

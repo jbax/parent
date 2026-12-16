@@ -130,7 +130,7 @@ Local installs use the clone timestamp (`1.0.14-2611251430`). Clones block remot
 
 #### Same-branch safety check
 
-Every participant in a clone must stay on the uniform clone branch with no detached `HEAD` or active merge/rebase. @@LINK(reactor-conventions.gradle.kts) enforces this via @@LINK(ViewSupport.kt) before tasks execute and prints the exact `git -C <path> checkout <branch>` fix on mismatch.
+Every participant in a clone must stay on the uniform clone branch with no detached `HEAD` or active merge/rebase. @@LINK(ReactorConventionsPlugin.kt) enforces this via @@LINK(ViewSupport.kt) before tasks execute and prints the exact `git -C <path> checkout <branch>` fix on mismatch.
 
 > NOTE: `viewStatus`, `viewDestroy`, `viewAddModule`, `viewRetireModule`, `help`, and `tasks` remain runnable on broken clones for inspection and repair.
 

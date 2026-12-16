@@ -1,7 +1,6 @@
 package org.jbax.view
 
 import com.github.tomakehurst.wiremock.client.WireMock.*
-import groovy.json.*
 import org.gradle.api.*
 import org.jbax.*
 import org.junit.jupiter.api.*
@@ -14,9 +13,6 @@ import java.io.*
 /// reports, and escalation notifications (inbox and webhook).
 class MultiCloneMergeAndBranchGuardTest {
 	@TempDir lateinit var root: File
-
-	private inline fun <reified T : Task> Project.task(name: String): T =
-		tasks.register(name, T::class.java).get()
 
 	private fun setupReactor(extraProps: String = ""): Triple<File, File, Pair<File, File>> {
 		val reactor = root.dir("reactor")
@@ -182,8 +178,7 @@ class MultiCloneMergeAndBranchGuardTest {
 			val reportFile = File(cloneB, ViewEscalationNotifier.FILE_CONFLICT_REPORT)
 			assertTrue(reportFile.isFile)
 			val reportText = reportFile.readText()
-			@Suppress("UNCHECKED_CAST")
-			val reportJson = JsonSlurper().parseText(reportText) as Map<String, Any?>
+			val reportJson = parseJson<Map<String, Any?>>(reportText)
 			assertEquals(true, reportJson["atomicRollback"])
 			@Suppress("UNCHECKED_CAST")
 			val conflicts = reportJson["conflicts"] as List<Map<String, Any?>>

@@ -43,7 +43,7 @@ Inspect external dependency trees or trace version resolution on any module:
 
 ## Part 2: Static analysis and coverage (SpotBugs, CPD, JaCoCo)
 
-@@LINK(static-analysis-conventions.gradle.kts) and @@LINK(testing-conventions.gradle.kts) keep SpotBugs, CPD, and JaCoCo opt-in. JaCoCo instrumentation runs only when you request a `jacoco*` task alongside `test`.
+@@LINK(StaticAnalysisConventionsPlugin.kt) and @@LINK(TestingConventionsPlugin.kt) keep SpotBugs, CPD, and JaCoCo opt-in. JaCoCo instrumentation runs only when you request a `jacoco*` task alongside `test`.
 
 ### Running SpotBugs
 
@@ -63,7 +63,7 @@ Detect duplicated java blocks in `src/main` (default `reactor.cpd.min-tokens=15`
 
 ### Running JaCoCo code coverage (per-module and aggregated)
 
-Single module (`../text/build/reports/jacoco/test/html/index.html`) or aggregated across the reactor via `jacoco-report-aggregation` in @@LINK(reactor-conventions.gradle.kts) (`parent/build/reports/jacoco/jacocoRootReport/html/index.html`):
+Single module (`../text/build/reports/jacoco/test/html/index.html`) or aggregated across the reactor via `jacoco-report-aggregation` in @@LINK(ReactorConventionsPlugin.kt) (`parent/build/reports/jacoco/jacocoRootReport/html/index.html`):
 
 ```bash
 ./gradlew :text:test :text:jacocoTestReport

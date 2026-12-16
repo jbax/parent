@@ -127,6 +127,7 @@ fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
 		}
 	} else targetJdk()
 	val viewKindVal = reactorViewKind().id
+	val activeBinaryDeps = config.binaryDeps
 
 	val prepareTask = tasks.register("prepareRelease", PrepareReleaseTask::class.java) {
 		group = "release"
@@ -139,7 +140,7 @@ fun Project.registerPrepareReleaseTask(isRoot: Boolean) {
 		configuredTasks.set(gateTasks)
 		viewKindId.set(viewKindVal)
 		doFirst {
-			config.binaryDeps?.let { fail("Refusing to run prepareRelease while ${ReactorConfig.KEY_DEPS_BINARY}='$it' is active. Clear ${ReactorConfig.KEY_DEPS_BINARY} first.") }
+			activeBinaryDeps?.let { fail("Refusing to run prepareRelease while ${ReactorConfig.KEY_DEPS_BINARY}='$it' is active. Clear ${ReactorConfig.KEY_DEPS_BINARY} first.") }
 		}
 	}
 

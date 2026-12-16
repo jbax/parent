@@ -1,6 +1,5 @@
 package org.jbax.view
 
-import groovy.json.*
 import org.gradle.api.*
 import org.gradle.testkit.runner.*
 import org.jbax.*
@@ -492,12 +491,11 @@ class ViewOperationsTest {
 		File(testsRepo, "src/test/java/PrivateTest.java").writeText("public class PrivateTest {}\n")
 		testsRepo.gitInitAndCommit("tests")
 		val sourceManifest = File(pv.views, "source/.view.json")
-		@Suppress("UNCHECKED_CAST")
-		val manifest = JsonSlurper().parse(sourceManifest) as MutableMap<String, Any?>
+		val manifest = readJson<MutableMap<String, Any?>>(sourceManifest)
 		@Suppress("UNCHECKED_CAST")
 		val participants = manifest["participants"] as MutableList<Any?>
 		participants += mapOf("name" to "text-tests", "kind" to "private-tests", "repo" to testsRepo.path, "git" to true, "module" to "text")
-		sourceManifest.writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
+		sourceManifest.writeUtf8(toJson(manifest))
 		val clone = clone(pv)
 		assertTrue(File(clone, "tests/text-tests/src/test/java/PrivateTest.java").isFile)
 		assertTrue(File(clone, "gradle.view.properties").readText().contains("reactor.test.private.root=tests"))
@@ -541,14 +539,13 @@ class ViewOperationsTest {
 	fun `clone re-plans instead of trusting stale source module list`() {
 		val (pv, _, _) = fixture()
 		val file = File(pv.views, "source/.view.json")
-		@Suppress("UNCHECKED_CAST")
-		val manifest = JsonSlurper().parse(file) as MutableMap<String, Any?>
+		val manifest = readJson<MutableMap<String, Any?>>(file)
 		manifest["modules"] = listOf("base")
 		@Suppress("UNCHECKED_CAST")
 		val participants = (manifest["participants"] as MutableList<Any?>).filterIsInstance<Map<String, Any?>>()
 			.filter { it["name"] == "base" }.toMutableList()
 		manifest["participants"] = participants
-		file.writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
+		file.writeUtf8(toJson(manifest))
 		val clone = clone(pv)
 		assertTrue(File(clone, "modules/text/build.gradle.kts").isFile)
 	}
@@ -820,6 +817,9 @@ class ViewOperationsTest {
 			pluginManagement {
 				includeBuild("build-logic")
 			}
+			plugins {
+				id("org.jbax.reactor-view")
+			}
 			rootProject.name = "toy-parent"
 			"""
 		)
@@ -883,44 +883,50 @@ class ViewOperationsTest {
 
 		val views = root.dir("views")
 		val source = views.dir("shared-v1")
-		copyBuildDefinition(parent, source)
-		writeViewBuildFilesWithRefreshHook(parent, views, source, "shared-v1", "-Xmx2g")
+		copyBuildDefinition(parent, source, dirs = listOf(ReactorConfig.DIR_GRADLE))
+		writePropertiesFile(
+			source.viewPropsFile,
+			linkedMapOf(
+				ReactorConfig.KEY_VIEW to "base",
+				ReactorConfig.KEY_VIEW_KIND to ReactorViewKind.SHARED.id,
+				ReactorConfig.KEY_MODULES_DIR to reactor.absoluteFile.unixPath,
+				ReactorConfig.KEY_VIEW_PARENT_DIR to parent.absoluteFile.unixPath
+			)
+		)
+		ViewRefreshSync.writeViewBuildFiles(parent, source, "-Xmx2g")
 		source.writeSharedViewManifest(reactor, "base" to base)
 
 		// V2 in live parent: build-logic and gradle/ change incompatibly (alpha removed, beta required).
-		// The existing shared view `shared-v1` remains stale on disk (still on V1).
+		// The existing shared view `shared-v1` has stale gradle/toy.properties on disk (still alpha=1),
+		// while pointing directly at live parent's build-logic (zero copy).
 		writeToyPlugin("beta")
 		parent.writeFile("gradle/toy.properties", "beta=2\n")
 
-		// Part A: cloning from stale shared-v1 must copy live parent's V2 build definition, so run 1 succeeds.
+		// Part A: cloning from stale shared-v1 copies live parent's gradle/ and points directly at live parent's build-logic.
 		val parentProject = parent.testProject()
 		val clone = parentProject.cloneView(views, "fresh-clone", sourceView = source, taskName = "viewCloneFresh")
+		assertFalse(File(clone, "build-logic").exists(), "WORKTREE clone must not copy build-logic/")
 		assertTrue(File(clone, "gradle/toy.properties").readText().contains("beta=2"))
 		assertTrue(File(clone, "gradle.properties").readText().contains("-Xmx2g"))
-		val cloneRun1 = GradleRunner.create().withProjectDir(clone).withArguments("help", "--offline").build()
+		val cloneRun1 = GradleRunner.create().withProjectDir(clone).withPluginClasspath().withArguments("help", "--offline").build()
 		assertTrue(cloneRun1.output.contains("View build definition tracked from"), cloneRun1.output)
 
-		// Part B: running directly in stale shared-v1 with no .view-build.sha256 must detect that build-logic
-		// changed on disk and fail fast asking to re-run (not crash with split-brain "Missing required key 'alpha'").
+		// Part B: running directly in stale shared-v1 with no .view-build.sha256 refreshes gradle/toy.properties
+		// and compiles live parent's V2 build-logic in a single run without a two-step restart.
 		File(source, ".view-build.sha256").delete()
-		val staleRun1 = GradleRunner.create().withProjectDir(source).withArguments("help", "--offline").buildAndFail()
-		assertTrue(
-			staleRun1.output.contains("View build definition changed in") && staleRun1.output.contains("Run the build/sync again"),
-			"Expected refresh reload failure, got:\n${staleRun1.output}"
-		)
+		val staleRun1 = GradleRunner.create().withProjectDir(source).withPluginClasspath().withArguments("help", "--offline").build()
+		assertTrue(staleRun1.output.contains("View build definition tracked from"), staleRun1.output)
 		assertFalse(staleRun1.output.contains("Missing required key 'alpha'"), staleRun1.output)
-		GradleRunner.create().withProjectDir(source).withArguments("help", "--offline").build()
+
+		// Part C: structural change to live parent settings.gradle.kts refreshes settings and asks to re-run once.
+		File(parent, "settings.gradle.kts").appendText("// settings update\n")
+		val settingsFail = GradleRunner.create().withProjectDir(source).withPluginClasspath().withArguments("help", "--offline").buildAndFail()
+		assertTrue(
+			settingsFail.output.contains("View build definition changed in") && settingsFail.output.contains("Run the build/sync again"),
+			"Expected settings reload failure, got:\n${settingsFail.output}"
+		)
+		GradleRunner.create().withProjectDir(source).withPluginClasspath().withArguments("help", "--offline").build()
 	}
 
-	private fun captureStdout(block: () -> Unit): String {
-		val old = System.out
-		val buffer = ByteArrayOutputStream()
-		System.setOut(PrintStream(buffer))
-		try { block() } finally { System.setOut(old) }
-		return buffer.toString()
-	}
-
-	@Suppress("UNCHECKED_CAST")
-	private fun manifest(view: File): Map<String, Any?> =
-		JsonSlurper().parse(File(view, ".view.json")) as Map<String, Any?>
+	private fun manifest(view: File): Map<String, Any?> = readJson(File(view, ".view.json"))
 }

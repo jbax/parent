@@ -8,6 +8,12 @@ import org.jbax.*
 import java.io.*
 import java.nio.file.*
 
+/// Resolved execution target for tasks that operate on either a pure Git worktree session or a `.view.json` reactor view.
+internal sealed interface ResolvedViewTarget {
+	data class Session(val context: ResolvedSessionContext) : ResolvedViewTarget
+	data class ReactorView(val dir: File) : ResolvedViewTarget
+}
+
 /// Shared base task for all reactor view and Git session operations owning `--views-root`, `--caller-dir`, slug validation, and locking.
 abstract class ViewTask : DefaultTask() {
 	@get:Input @get:Optional abstract val viewsRoot: Property<String>
@@ -25,6 +31,7 @@ abstract class ViewTask : DefaultTask() {
 
 	protected fun explicitCallerDir(): File? = callerDir.text?.let { File(expandHomePath(it)) }
 	protected fun callerBaseDir(): File = explicitCallerDir()?.canonicalFile ?: taskRootDir
+	protected fun callerOrProjectView(): File? = explicitCallerDir()?.let(::findEnclosingView) ?: currentView(taskProjectDir)
 
 	protected fun resolvedViewsRoot(): File {
 		val override = viewsRoot.text
@@ -80,7 +87,15 @@ abstract class TargetViewTask : ViewTask() {
 	@Option(option = "batch", description = "Single batch name inside a worktree session.")
 	fun setBatchOption(value: String) { batch.set(value) }
 
-	internal fun resolveSessionContext(root: File, taskName: String, inferSlotFromCwd: Boolean = false): ResolvedSessionContext? =
+	internal fun resolveViewOrSession(
+		root: File,
+		taskName: String,
+		argsUsage: String,
+		availableLabel: String = "Worktree views",
+		kinds: Set<ReactorViewKind> = setOf(ReactorViewKind.WORKTREE),
+		inferSlotFromCwd: Boolean = false,
+		fallbackToLatest: Boolean = false
+	): ResolvedViewTarget {
 		WorktreeSessionEngine.resolveSessionContextOrNull(
 			viewsRoot = root,
 			callerDir = explicitCallerDir(),
@@ -90,19 +105,31 @@ abstract class TargetViewTask : ViewTask() {
 			targetOpt = target.orNull,
 			inferSlotFromCwd = inferSlotFromCwd,
 			taskName = taskName
-		)
+		)?.let { return ResolvedViewTarget.Session(it) }
+
+		if (fallbackToLatest && view.text == null && callerOrProjectView() == null) {
+			ViewListTask.scanViews(root).firstOrNull()?.takeIf { it.kind == WorktreeSessionManifest.KIND_GIT_SESSION }?.let { newest ->
+				return ResolvedViewTarget.Session(ResolvedSessionContext(File(newest.path), null))
+			}
+		}
+		return ResolvedViewTarget.ReactorView(resolveTargetView(root, taskName, argsUsage, availableLabel, kinds, fallbackToLatest))
+	}
 
 	protected fun resolveWorktreeView(root: File, taskName: String, argsUsage: String): File =
 		resolveTargetView(root, taskName, argsUsage, "Worktree views", setOf(ReactorViewKind.WORKTREE))
 
-	internal fun withLockedWorktreeView(taskName: String, argsUsage: String, action: (root: File, target: File, manifest: ViewManifest) -> Unit) {
-		val root = resolvedViewsRoot()
-		val target = resolveWorktreeView(root, taskName, argsUsage)
+	internal fun withLockedWorktreeView(root: File, target: File, action: (root: File, target: File, manifest: ViewManifest) -> Unit) {
 		withMergeLock(root) {
 			val manifest = ViewManifest.read(target)
 			manifest.requireKind(ReactorViewKind.WORKTREE, target)
 			action(root, target, manifest)
 		}
+	}
+
+	internal fun withLockedWorktreeView(taskName: String, argsUsage: String, action: (root: File, target: File, manifest: ViewManifest) -> Unit) {
+		val root = resolvedViewsRoot()
+		val target = resolveWorktreeView(root, taskName, argsUsage)
+		withLockedWorktreeView(root, target, action)
 	}
 
 	internal fun escalate(
@@ -130,7 +157,7 @@ abstract class TargetViewTask : ViewTask() {
 
 	protected fun resolveTargetView(root: File, taskName: String, argsUsage: String, availableLabel: String, kinds: Set<ReactorViewKind>, fallbackToLatest: Boolean = false): File {
 		val value = view.text
-			?: currentView(taskProjectDir)?.path
+			?: callerOrProjectView()?.path
 			?: (if (fallbackToLatest) availableViews(root, kinds).firstOrNull() else null)
 			?: fail(if (fallbackToLatest) viewUsage(taskName, argsUsage) else "${viewUsage(taskName, argsUsage)}\n${availableLine(availableLabel, availableViews(root, kinds))}")
 		return resolvePath(root, value)
@@ -150,14 +177,16 @@ abstract class ViewDestroyTask : TargetViewTask() {
 	@TaskAction
 	fun destroy() {
 		val root = resolvedViewsRoot()
-		resolveSessionContext(root, "viewDestroy")?.let { ctx ->
-			withMergeLock(root) { WorktreeSessionEngine.destroySession(ctx.sessionDir, force.isTrue, keepBranches.isTrue, logger) }
-			logger.lifecycle("View session destroyed: {}", ctx.sessionDir.absolutePath)
-			return
+		when (val resolved = resolveViewOrSession(root, "viewDestroy", "[--view=<name|path>] [--force] [--keep-branches]", "Views", setOf(ReactorViewKind.WORKTREE, ReactorViewKind.RELEASE_TAG))) {
+			is ResolvedViewTarget.Session -> {
+				withMergeLock(root) { WorktreeSessionEngine.destroySession(resolved.context.sessionDir, force.isTrue, keepBranches.isTrue, logger) }
+				logger.lifecycle("View session destroyed: {}", resolved.context.sessionDir.absolutePath)
+			}
+			is ResolvedViewTarget.ReactorView -> {
+				withMergeLock(root) { destroyView(resolved.dir, force.isTrue, keepBranches.isTrue) }
+				logger.lifecycle("View destroyed: {}", resolved.dir.absolutePath)
+			}
 		}
-		val target = resolveTargetView(root, "viewDestroy", "[--view=<name|path>] [--force] [--keep-branches]", "Views", setOf(ReactorViewKind.WORKTREE, ReactorViewKind.RELEASE_TAG))
-		withMergeLock(root) { destroyView(target, root, force.isTrue, keepBranches.isTrue) }
-		logger.lifecycle("View destroyed: {}", target.absolutePath)
 	}
 }
 
@@ -203,17 +232,24 @@ abstract class ViewAddModuleTask : TargetViewTask() {
 			val existingBases = manifest.participants.filterNot { it.isCloneAdded() }.map { it.base }.distinct()
 			val targetBase = base.text ?: existingBases.singleOrNull()
 				?: fail("Cannot determine target reactor base branch for '$moduleName' (existing reactor participants have bases: ${existingBases.ifEmpty { listOf("none") }.csv()}). Pass --base=<branch> explicitly.")
-			val newEntry = participantJson(moduleName, ViewParticipant.KIND_MODULE, targetReactorRepo, worktreeDir, base = targetBase, branch = branch, origin = ViewParticipant.ORIGIN_CLONE_ADDED)
-			val updatedTargets = (manifest.targets + moduleName).distinct()
-			manifest.save(target, seeds = updatedTargets) {
-				set(FIELD_REACTOR_MODULES_DIR, reactorModulesDir.path)
-				set(FIELD_TARGETS, updatedTargets)
-				set(FIELD_MODULES, (manifest.modules + moduleName).distinct())
-				set(FIELD_ORDER, (manifest.order + moduleName).distinct())
-				set(FIELD_PARTICIPANTS, manifest.participants.map { it.raw } + newEntry)
-				set(FIELD_RETIRED, manifest.retired.filterNot { it == moduleName })
-				set(FIELD_RETIRED_PARTICIPANTS, manifest.retiredParticipants.filterNot { it.name == moduleName }.map { it.raw })
-			}
+			val newParticipant = ViewParticipant(
+				name = moduleName,
+				kind = ViewParticipant.KIND_MODULE,
+				origin = ViewParticipant.ORIGIN_CLONE_ADDED,
+				repo = targetReactorRepo,
+				worktree = worktreeDir,
+				baseRef = targetBase,
+				branch = branch
+			)
+			manifest.copy(
+				reactorModulesDir = reactorModulesDir,
+				targets = (manifest.targets + moduleName).distinct(),
+				modules = (manifest.modules + moduleName).distinct(),
+				order = (manifest.order + moduleName).distinct(),
+				participants = manifest.participants + newParticipant,
+				retired = manifest.retired.filterNot { it == moduleName },
+				retiredParticipants = manifest.retiredParticipants.filterNot { it.name == moduleName }
+			).save(target, updateSeeds = true)
 			logger.lifecycle("Added clone module '{}' to view '{}' on branch {} (promotes to {} [{}])", moduleName, manifest.view, branch, targetReactorRepo.path, targetBase)
 		}
 	}
@@ -245,21 +281,22 @@ abstract class ViewRetireModuleTask : TargetViewTask() {
 				requireSafeToRemoveWorktrees(manifest, toRetire.mapNotNull { p -> p.worktree?.ifDir()?.let { p to it } }, "retire") { p, _ -> "'${p.name}'" }
 			}
 
-			toRetire.forEach { p ->
-				val wt = p.worktree
-				if (!p.isCloneAdded() && p.repo.isDirectory && wt != null) {
-					val repoGit = p.repoGit()
-					repoGit.removeWorktree(wt)
-					repoGit.pruneWorktrees()
-					repoGit.deleteBranchSafely(manifest.branch)
-				}
-				wt?.deleteRecursively()
+			val worktrees = toRetire.mapNotNull { p ->
+				val wt = p.worktree ?: return@mapNotNull null
+				if (!p.isCloneAdded() && p.repo.isDirectory) p.repo to wt else { wt.deleteTree(); null }
 			}
+			val branches = if (manifest.branch.isNotBlank()) {
+				toRetire.filter { !it.isCloneAdded() && it.repo.isDirectory }.map { it.repo to manifest.branch }
+			} else emptyList()
+			GitWorktreeOps.cleanupWorktrees(worktrees, branches, forceDeleteBranches = false)
 
 			val retiredNames = toRetire.names().toSet()
-			manifest.removeParticipants(target, retiredNames) {
-				set(FIELD_RETIRED, if (participant.isCloneAdded()) manifest.retired else (manifest.retired + moduleName).distinct())
-				set(FIELD_RETIRED_PARTICIPANTS, if (participant.isCloneAdded()) manifest.retiredParticipants.map { it.raw } else (manifest.retiredParticipants.filterNot { it.name in retiredNames } + toRetire).map { it.raw })
+			manifest.removeParticipants(target, retiredNames) { updated ->
+				if (participant.isCloneAdded()) updated
+				else updated.copy(
+					retired = (manifest.retired + moduleName).distinct(),
+					retiredParticipants = manifest.retiredParticipants.filterNot { it.name in retiredNames } + toRetire
+				)
 			}
 			if (participant.isCloneAdded()) logger.lifecycle("Removed clone-added module '{}' from view '{}'", moduleName, manifest.view)
 			else logger.lifecycle("Retired module '{}' in view '{}' (will archive reactor repo on viewMerge --allow-retire)", moduleName, manifest.view)
@@ -310,27 +347,26 @@ abstract class ViewRenameTask : TargetViewTask() {
 					}
 				}
 				target.viewPropsFile.ifFile()?.let { props ->
-					PropertiesFile.read(props)
-						.set(ReactorConfig.KEY_MODULES_DIR, targetModulesDir.unixPath)
-						.set(ReactorConfig.KEY_VIEW_BRANCH, newBranch)
-						.set(ReactorConfig.KEY_VERSION_QUALIFIER, "${manifest.timestamp}-$slug")
-						.set(ReactorConfig.KEY_NAME, "$slug-view")
-						.save()
+					editPropertiesFile(props) {
+						setProperty(ReactorConfig.KEY_MODULES_DIR, targetModulesDir.unixPath)
+						setProperty(ReactorConfig.KEY_VIEW_BRANCH, newBranch)
+						setProperty(ReactorConfig.KEY_VERSION_QUALIFIER, "${manifest.timestamp}-$slug")
+						setProperty(ReactorConfig.KEY_NAME, "$slug-view")
+					}
 				}
-				manifest.save(target) {
-					set(FIELD_VIEW, slug)
-					set(FIELD_BRANCH, newBranch)
-					set(FIELD_MODULES_DIR, targetModulesDir.path)
-					set(FIELD_PARTICIPANTS, manifest.participants.map { p -> JsonDocument.of(p.raw).set(FIELD_WORKTREE, p.worktreeUnder(target).path).set(FIELD_BRANCH, newBranch) })
-				}
+				manifest.copy(
+					view = slug,
+					branch = newBranch,
+					modulesDir = targetModulesDir,
+					participants = manifest.participants.map { p -> p.copy(worktree = p.worktreeUnder(target), branch = newBranch) }
+				).save(target)
 				manifest.participants.forEach { p ->
 					val movedDir = p.worktreeUnder(target)
 					if (p.isCloneAdded()) {
 						if (!movedDir.isDirectory || GitRepo(movedDir).branch() != newBranch) fail("Moved clone-added module ${p.name} is not on $newBranch at $movedDir")
 					} else if (!p.repoGit().run("worktree", "list").contains(movedDir.canonicalPath)) fail("Worktree move not visible in ${p.repo}")
 				}
-				rewriteRefreshHook(root, old, target, slug, deleteOld = true)
-				old.deleteRecursively()
+				old.deleteTree()
 			} catch (e: Exception) {
 				moved.reversed().forEach { (p, oldWorktree, newWorktree) ->
 					if (p.isCloneAdded()) runCatching { Files.move(newWorktree.toPath(), oldWorktree.toPath()) }
@@ -338,8 +374,7 @@ abstract class ViewRenameTask : TargetViewTask() {
 					GitRepo(oldWorktree).renameCurrentBranchOrNull(manifest.branch)
 					if (!p.isCloneAdded()) p.repoGit().pruneWorktrees()
 				}
-				target.deleteRecursively()
-				root.refreshHookFile(slug).delete()
+				target.deleteTree()
 				throw e
 			}
 			logger.lifecycle("renamed {} -> {}; branch {}", old.absolutePath, target.absolutePath, newBranch)

@@ -1,6 +1,6 @@
 # Shading and non-modular dependencies
 
-[java-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/java-conventions.gradle.kts) enables `modularity.inferModulePath = true`. [ShadingSupport.kt](../build-logic/src/main/kotlin/org/jbax/ShadingSupport.kt) provides three shading modes and two module-path helpers for non-JPMS dependencies, split-package SPI libraries, and standalone CLI or Java agent jars.
+[JavaConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/JavaConventionsPlugin.kt) enables `modularity.inferModulePath = true`. [ShadingSupport.kt](../build-logic/src/main/kotlin/org/jbax/ShadingSupport.kt) provides three shading modes and two module-path helpers for non-JPMS dependencies, split-package SPI libraries, and standalone CLI or Java agent jars.
 
 Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
@@ -99,7 +99,7 @@ dependencies {
 
 ### Forcing all dependencies onto the module path (`ext["forceModulePath"] = true`)
 
-Add `ext["forceModulePath"] = true` in `build.gradle.kts`. [java-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/java-conventions.gradle.kts) moves every jar on `compileJava` and `javadoc` from `classpath` onto `--module-path` and clears `classpath`.
+Add `ext["forceModulePath"] = true` in `build.gradle.kts`. [JavaConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/JavaConventionsPlugin.kt) moves every jar on `compileJava` and `javadoc` from `classpath` onto `--module-path` and clears `classpath`.
 
 ### Sharing test helpers across modules (`ext["buildTestJar"] = true`)
 

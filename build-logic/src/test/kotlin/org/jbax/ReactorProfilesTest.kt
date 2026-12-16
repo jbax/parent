@@ -51,9 +51,6 @@ class ReactorProfilesTest {
 		assertThrows(Exception::class.java) { loadReactorProfiles(root) }
 	}
 
-	private fun File.initInternalModule(name: String, extraBuild: String = ""): File =
-		dir("modules/$name").apply { writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n$extraBuild") }
-
 	private fun File.htmlTestReport(module: String = "app"): File =
 		File(this, "modules/$module/build/reports/tests/test/index.html")
 
@@ -928,7 +925,7 @@ class ReactorProfilesTest {
 
 		// :relaxed replaced default.reject with bare 'javadoc' (allowing clean) and disabled HTML reports via universal reactor.test.reports.relaxed=false.
 		runGradle(root, ":relaxed:javadoc").buildAndFail().assertOutputContains("matched default.relaxed.reject pattern 'javadoc'")
-		runGradle(root, ":relaxed:clean", ":relaxed:test").build().assertSucceeded(":relaxed:test")
+		runGradle(root, ":relaxed:clean", ":relaxed:test", "--no-build-cache").build().assertSucceeded(":relaxed:test")
 		assertFalse(root.htmlTestReport("relaxed").exists(), "reactor.test.reports.relaxed=false must disable HTML reports on :relaxed")
 
 		// Dependent sibling :other is unaffected by default.app.reject even though :app:jar is in the task graph.

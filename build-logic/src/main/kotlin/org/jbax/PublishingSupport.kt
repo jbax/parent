@@ -1,11 +1,10 @@
 package org.jbax
 
 import aQute.bnd.gradle.*
-import groovy.util.*
 import org.gradle.api.*
 import org.gradle.api.artifacts.*
 import org.gradle.api.artifacts.component.*
-import org.gradle.api.artifacts.repositories.*
+import org.gradle.api.artifacts.result.*
 import org.gradle.api.component.*
 import org.gradle.api.file.*
 import org.gradle.api.logging.*
@@ -17,72 +16,10 @@ import org.gradle.api.publish.tasks.*
 import org.gradle.api.tasks.*
 import org.gradle.jvm.tasks.*
 import org.gradle.plugins.signing.*
+import org.w3c.dom.*
 import java.io.*
 import java.time.*
 import java.util.*
-import java.util.concurrent.*
-
-/// External credentials loaded once from a properties file outside every Git worktree.
-class ReactorSecrets private constructor(private val values: Map<String, String>, val file: File?, private val logger: Logger) {
-	private val warned: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
-	fun value(key: String): String = values[key].orEmpty()
-
-	fun required(key: String): String {
-		val keyValue = value(key)
-		if (keyValue.isBlank() && warned.add(key)) {
-			if (file == null) logger.warn("Required secret '{}' is unavailable: no reactor secrets file is configured.", key)
-			else logger.warn("Required secret '{}' is missing from the configured secrets file: {}", key, file.absolutePath)
-		}
-		return keyValue
-	}
-
-	companion object {
-		internal const val EXTRA_KEY = "org.jbax.reactorSecrets"
-		private const val PREFIX_ENV = "env:"
-		private const val PREFIX_SYS = "sys:"
-		private val ENV_VAR_REGEX = Regex("\\$\\{([A-Za-z_][A-Za-z0-9_]*)}")
-
-		internal fun load(project: Project): ReactorSecrets = load(project.rootDir, project.rootProject.getReactorConfig(), project.rootProject.logger)
-
-		fun load(rootDir: File, config: ReactorConfig, logger: Logger): ReactorSecrets {
-			val rawFile = config[ReactorConfig.KEY_SECRETS_FILE] ?: return ReactorSecrets(emptyMap(), null, logger)
-			val env = resolveEnv(config)
-			var spec = expandPath(rawFile, env)
-			if (spec.startsWith(PREFIX_ENV)) {
-				val variable = spec.removePrefix(PREFIX_ENV).trim()
-				if (variable.isEmpty()) fail("${ReactorConfig.KEY_SECRETS_FILE} uses $PREFIX_ENV but names no environment variable.")
-				spec = expandPath(System.getenv(variable) ?: fail("${ReactorConfig.KEY_SECRETS_FILE} references environment variable '$variable', which is not set."), env)
-			}
-			if (spec.isBlank()) fail("${ReactorConfig.KEY_SECRETS_FILE} resolved to an empty path.")
-			val resolved = resolvePath(rootDir, spec).canonicalFile
-			if (!resolved.isFile) fail("Configured secrets file does not exist or is not a file: ${resolved.absolutePath}")
-
-			val allowInRepo = config.strictBoolean(ReactorConfig.KEY_SECRETS_ALLOW_IN_REPO) ?: parseOptionalBoolean(config.rawValue("allow.secrets.in.repo"), "allow.secrets.in.repo")
-			if (!allowInRepo) {
-				GitRepo.findEnclosingRepo(resolved)?.let { repo ->
-					fail("Secrets file '${resolved.absolutePath}' is inside a Git worktree ('${repo.absolutePath}'). Move it outside the repository or set ${ReactorConfig.KEY_SECRETS_ALLOW_IN_REPO}=true deliberately.")
-				}
-			}
-			return ReactorSecrets(readPropertiesFile(resolved), resolved, logger)
-		}
-
-		private fun resolveEnv(config: ReactorConfig): String {
-			val raw = config[ReactorConfig.KEY_SECRETS_ENV] ?: config["env"] ?: return ""
-			return when {
-				raw.startsWith(PREFIX_SYS) -> System.getProperty(raw.removePrefix(PREFIX_SYS), "")
-				raw.startsWith(PREFIX_ENV) -> System.getenv(raw.removePrefix(PREFIX_ENV)) ?: ""
-				else -> raw
-			}
-		}
-
-		private fun expandPath(spec: String, env: String): String =
-			ENV_VAR_REGEX.replace(expandHomePath(spec.replace("#{env}", env))) { System.getenv(it.groupValues[1]) ?: "" }
-	}
-}
-
-/// One secrets file per build, loaded once at the root project and shared by every module/plugin.
-fun Project.getReactorSecrets(): ReactorSecrets = rootProject.getOrPutExtra(ReactorSecrets.EXTRA_KEY) { ReactorSecrets.load(this) }
 
 /// Records published OSS release versions and commit changelogs under `reactor.publish.manifest.dir`.
 abstract class RecordReleaseManifestTask : DefaultTask() {
@@ -91,6 +28,8 @@ abstract class RecordReleaseManifestTask : DefaultTask() {
 	@get:Input abstract val moduleName: Property<String>
 	@get:Input abstract val publishedArtifactId: Property<String>
 	@get:Input abstract val currentVersion: Property<String>
+	@get:Input @get:org.gradle.api.tasks.Optional abstract val targetJdk: Property<Int>
+	@get:Input @get:org.gradle.api.tasks.Optional abstract val tagFormat: Property<String>
 
 	@TaskAction
 	fun recordRelease() {
@@ -114,10 +53,23 @@ abstract class RecordReleaseManifestTask : DefaultTask() {
 	}
 
 	private fun resolveChangelog(baseDir: File, lastManifestTimestamp: String?, module: String, repo: GitRepo): String {
-		if (lastManifestTimestamp.isNullOrBlank() || lastManifestTimestamp == "none") return "Initial release."
+		if (lastManifestTimestamp.isNullOrBlank() || lastManifestTimestamp == "none") {
+			val prevTag = previousMatchingReleaseTag(repo, module)
+			return if (prevTag != null) repo.runOrNull("log", "$prevTag..${ReactorConfig.HEAD}", "--oneline", "--no-merges").orEmpty() else "Initial release."
+		}
 		val lastManifestFile = (baseDir / "manifest-$lastManifestTimestamp.toml").ifFile() ?: return "Previous manifest not found."
-		val lastSha = TomlDocument.read(lastManifestFile).get(module, "commit") ?: return "Previous commit not found."
+		val lastSha = readToml<Map<String, ModuleManifestEntry>>(lastManifestFile)[module]?.commit.trimmedOrNull() ?: return "Previous commit not found."
 		return repo.runOrNull("log", "$lastSha..${ReactorConfig.HEAD}", "--oneline", "--no-merges").orEmpty()
+	}
+
+	private fun previousMatchingReleaseTag(repo: GitRepo, module: String): String? {
+		val jdk = targetJdk.orNull ?: return null
+		val (prefix, suffix) = GitRepo.tagAffixes(module, jdk, tagFormat.orNull)
+		val pattern = "$prefix*$suffix"
+		val exactAtHead = repo.exactTagsAtHead(pattern).toSet()
+		return repo.runOrNull("tag", "--merged", ReactorConfig.HEAD, "--sort=-creatordate", "--list", pattern)
+			?.nonBlankLines()
+			?.firstOrNull { it !in exactAtHead }
 	}
 }
 
@@ -125,6 +77,127 @@ internal fun isRemotePublishTask(task: Task): Boolean = task is PublishToMavenRe
 
 /// Wires POM metadata, remote publish gates, in-memory PGP signing, repositories, test jars, and manifest recording.
 private fun Project.publishingExtension(): PublishingExtension = extensions.getByType(PublishingExtension::class.java)
+
+private data class PublishGateSnapshot(
+	val moduleName: String,
+	val moduleDir: File,
+	val buildRootDir: File,
+	val viewKind: ReactorViewKind,
+	val viewValue: String,
+	val versionQualifier: String,
+	val binaryDeps: String?,
+	val requireReleaseTagView: Boolean,
+	val requireTag: Boolean,
+	val allowPrerelease: Boolean,
+	val targetJdk: Int,
+	val configuredTagFormat: String?,
+	val secretsSpec: SecretsSpec
+) : Serializable {
+	fun loadSecrets(logger: Logger): ReactorSecrets = secretsSpec.load(buildRootDir, logger)
+
+	fun verify(allowQualifiedVersion: Boolean, currentVersion: String) {
+		binaryDeps?.let { fail("Refusing to release '$moduleName' while ${ReactorConfig.KEY_DEPS_BINARY}='$it' is active. Clear ${ReactorConfig.KEY_DEPS_BINARY} to release against source.") }
+		if (viewKind == ReactorViewKind.SHARED || viewKind == ReactorViewKind.WORKTREE) {
+			fail("Refusing to release '$moduleName' from ${viewKind.id} view (${ReactorConfig.KEY_VIEW}=$viewValue, qualifier=$versionQualifier). Only the reactor or a release-tag view may publish remotely.")
+		}
+		if (requireReleaseTagView && viewKind != ReactorViewKind.RELEASE_TAG) {
+			fail("Refusing to release '$moduleName' from ${viewKind.id}: ${ReactorConfig.KEY_PUBLISH_REQUIRE_RELEASE_TAG_VIEW}=true requires publishing from a detached viewFromTag (release-tag) view.")
+		}
+		val repo = GitRepo(moduleDir)
+		if (!repo.isClean()) fail("Refusing to release '$moduleName': the working tree is not clean.")
+		if (requireTag) {
+			val info = repo.releaseInfo(moduleName, targetJdk, configuredTagFormat)
+			if (info.tagProblem != null) fail("Refusing to release '$moduleName': ${info.tagProblem}")
+			if (info.exactTag == null) fail("Refusing to release '$moduleName': HEAD is not on an exact tag. Tag the commit first.")
+		}
+		if (currentVersion.contains('-') && !allowQualifiedVersion && !allowPrerelease) {
+			fail("Refusing to publish '$moduleName': version '$currentVersion' has a qualifier.")
+		}
+	}
+
+	fun runGates(allowQualifiedVersionProp: Property<Boolean>, currentVersionProp: Property<String>, afterPublishGates: List<() -> Unit>) {
+		verify(allowQualifiedVersionProp.get(), currentVersionProp.get())
+		afterPublishGates.forEach { it.invoke() }
+	}
+
+	fun allowsManifestRecording(): Boolean {
+		if (viewKind != ReactorViewKind.REACTOR) return false
+		if (!requireTag) return true
+		val repo = GitRepo(moduleDir)
+		return repo.isClean() && repo.releaseInfo(moduleName, targetJdk, configuredTagFormat).let { it.tagProblem == null && it.exactTag != null }
+	}
+}
+
+private fun configureSharedViewPublishGuard(task: Task, viewKind: ReactorViewKind, moduleName: String, reactorView: String) {
+	task.doFirst {
+		if (viewKind == ReactorViewKind.SHARED) fail("Refusing to publish '$moduleName': shared view (${ReactorConfig.KEY_VIEW}=$reactorView) is read-only. Use a worktree clone for local development or a release-tag view/reactor for a release.")
+	}
+}
+
+private fun configureRemotePublishAction(
+	task: Task,
+	gate: PublishGateSnapshot,
+	allowQualifiedVersionProp: Property<Boolean>,
+	currentVersionProp: Property<String>,
+	afterPublishGates: List<() -> Unit>,
+	credentialPrefixes: Map<String, String>
+) {
+	task.doFirst {
+		gate.runGates(allowQualifiedVersionProp, currentVersionProp, afterPublishGates)
+		if (this is PublishToMavenRepository) {
+			val prefix = credentialPrefixes[repository.name] ?: return@doFirst
+			val secrets = gate.loadSecrets(logger)
+			val username = secrets.required("$prefix.username")
+			val password = secrets.required("$prefix.password")
+			if (username.isBlank() || password.isBlank()) fail("Refusing to publish '${gate.moduleName}' to the ${repository.name} repository: $prefix.username/password are not set in the configured secrets file.")
+			repository.credentials.username = username
+			repository.credentials.password = password
+		}
+	}
+}
+
+private fun configureInMemorySigningTask(
+	task: Sign,
+	remoteSignActive: Property<Boolean>,
+	gate: PublishGateSnapshot,
+	allowQualifiedVersionProp: Property<Boolean>,
+	currentVersionProp: Property<String>,
+	afterPublishGates: List<() -> Unit>
+) {
+	task.onlyIf { remoteSignActive.get() }
+	task.doFirst {
+		gate.runGates(allowQualifiedVersionProp, currentVersionProp, afterPublishGates)
+		val secrets = gate.loadSecrets(logger)
+		val signingKey = secrets.required("signing.key")
+		val signingPassword = secrets.value("signing.password")
+		if (signingKey.isBlank()) fail("Refusing to publish '${gate.moduleName}': signing.key is not set in the configured secrets file.")
+		val signTask = this as Sign
+		signTask.signatory = try {
+			createInMemoryPgpSignatory(signingKey, signingPassword).also { it.sign(ByteArrayInputStream(ByteArray(0))) }
+		} catch (e: Exception) {
+			val sanitized = (e.message ?: e.javaClass.simpleName).replace(signingKey, "<redacted>").let { if (signingPassword.isNotBlank()) it.replace(signingPassword, "<redacted>") else it }
+			fail("Refusing to publish '${gate.moduleName}': invalid PGP signing key or passphrase ($sanitized).")
+		}
+	}
+}
+
+private fun configureOptionalPomXml(pom: MavenPom, optionalCoordsProp: ListProperty<String>) {
+	pom.withXml {
+		val coords = optionalCoordsProp.get().mapNotNull { encoded ->
+			val parts = encoded.split('\u0000')
+			if (parts.size == 3) Triple(parts[0], parts[1], parts[2]) else null
+		}
+		if (coords.isNotEmpty()) injectOptionalPomDependencies(asElement(), coords)
+	}
+}
+
+private fun configureBackportPomXml(pom: MavenPom, currentGroupProp: Property<String>, artifactSuffix: String) {
+	pom.withXml { rewriteBackportDependencies(asElement(), currentGroupProp.get(), artifactSuffix) }
+}
+
+private fun configureRecordManifestOnlyIf(task: RecordReleaseManifestTask, isOssProp: Property<Boolean>, gate: PublishGateSnapshot) {
+	task.onlyIf { isOssProp.get() && gate.allowsManifestRecording() }
+}
 
 internal fun Project.configureReactorPublishing(componentName: String = "java") {
 	if (extraBoolean(ReactorConfig.EXTRA_PUBLISHING_CONFIGURED)) return
@@ -147,25 +220,65 @@ internal fun Project.configureReactorPublishing(componentName: String = "java") 
 	val viewKind = reactorViewKind()
 	val moduleName = name
 	val moduleDir = projectDir
-	val buildRootDir = rootDir
 	val rootReactorConfig = rootProject.getReactorConfig()
-	val rootLogger = rootProject.logger
-	val moduleGitRepo = GitRepo(moduleDir)
-	val loadSecrets = { ReactorSecrets.load(buildRootDir, rootReactorConfig, rootLogger) }
+	val gateSnapshot = PublishGateSnapshot(
+		moduleName = moduleName,
+		moduleDir = moduleDir,
+		buildRootDir = rootDir,
+		viewKind = viewKind,
+		viewValue = reactorView,
+		versionQualifier = config.versionQualifier,
+		binaryDeps = config.binaryDeps,
+		requireReleaseTagView = config.boolean(ReactorConfig.KEY_PUBLISH_REQUIRE_RELEASE_TAG_VIEW),
+		requireTag = requireTag,
+		allowPrerelease = config.boolean(ReactorConfig.KEY_PUBLISH_ALLOW_PRERELEASE),
+		targetJdk = targetJdk,
+		configuredTagFormat = configuredTagFormat,
+		secretsSpec = SecretsSpec.from(rootReactorConfig)
+	)
 
+	val moduleExt = reactorModuleExtension()
 	val currentVersionProp = objects.property(String::class.java)
 	val currentGroupProp = objects.property(String::class.java)
-	val isOssProp = objects.property(Boolean::class.java)
-	val allowQualifiedVersionProp = objects.property(Boolean::class.java).convention(false)
-	val disableSigningProp = objects.property(Boolean::class.java).convention(false)
+	val isOssProp = moduleExt.isOss
+	val allowQualifiedVersionProp = moduleExt.allowQualifiedVersion
+	val disableSigningProp = moduleExt.disableSigning
 	val afterPublishGates = mutableListOf<() -> Unit>()
 	extensions.extraProperties["reactor.publish.afterGates"] = afterPublishGates
+	val publishInternalLocal = config.boolean(ReactorConfig.KEY_PUBLISH_INTERNAL_LOCAL, true)
+	val publishTestFixtures = config.boolean(ReactorConfig.KEY_PUBLISH_TEST_FIXTURES, false)
+	val publishPomOptional = config.boolean(ReactorConfig.KEY_PUBLISH_POM_OPTIONAL, false)
+	val osgiEnabled = config.boolean(ReactorConfig.KEY_OSGI_ENABLED, false)
+	val optionalCoordsProp = objects.listProperty(String::class.java).convention(emptyList())
+	val compileRootComponent = if (componentName == "java" && publishPomOptional) {
+		configurations.named("compileClasspath").flatMap { it.incoming.resolutionResult.rootComponent }
+	} else null
+
 	gradle.projectsEvaluated {
-		currentVersionProp.set(version.toString())
-		currentGroupProp.set(group.toString())
-		isOssProp.set(extraBoolean("isOss"))
-		allowQualifiedVersionProp.set(extraBoolean("reactor.publish.allowQualifiedVersion"))
-		disableSigningProp.set(extraBoolean("reactor.publish.disableSigning"))
+		val resolvedVersion = version.toString()
+		val resolvedGroup = group.toString()
+		currentVersionProp.set(resolvedVersion); currentVersionProp.finalizeValue()
+		currentGroupProp.set(resolvedGroup); currentGroupProp.finalizeValue()
+		if (compileRootComponent != null) {
+			val declared = collectDeclaredOptionalPomDependencies(resolvedGroup, resolvedVersion)
+			when {
+				declared.isEmpty() -> { optionalCoordsProp.set(emptyList()); optionalCoordsProp.finalizeValue() }
+				declared.all { it.third != null } -> {
+					optionalCoordsProp.set(declared.map { (g, a, v) -> "$g\u0000$a\u0000$v" })
+					optionalCoordsProp.finalizeValue()
+				}
+				else -> {
+					optionalCoordsProp.set(compileRootComponent.map { root ->
+						val resolvedVersions = resolveComponentVersions(root)
+						declared.mapNotNull { (g, a, v) ->
+							val ver = v ?: resolvedVersions[g to a] ?: return@mapNotNull null
+							"$g\u0000$a\u0000$ver"
+						}
+					})
+					optionalCoordsProp.finalizeValueOnRead()
+				}
+			}
+		}
 	}
 
 	val centralUrl = config["reactor.publish.central.url"]
@@ -183,21 +296,9 @@ internal fun Project.configureReactorPublishing(componentName: String = "java") 
 		if (hasRemotePublish) validateAndWireGateTasks("Remote publish on '$projectPath'", ReactorConfig.KEY_PUBLISH_TASKS, publishGateTasks)
 	}
 
-	fun verifyRemoteGates() {
-		verifyRemotePublishGates(config, moduleName, viewKind, targetJdk, configuredTagFormat, allowQualifiedVersionProp.get(), currentVersionProp.get(), moduleGitRepo)
-		afterPublishGates.forEach { it.invoke() }
-	}
-
 	tasks.matching { it.name == "publish" || it.name == "publishToMavenLocal" || it.name.startsWith("publishMavenPublication") }.configureEach {
-		doFirst {
-			if (viewKind == ReactorViewKind.SHARED) fail("Refusing to publish '$moduleName': shared view (${ReactorConfig.KEY_VIEW}=$reactorView) is read-only. Use a worktree clone for local development or a release-tag view/reactor for a release.")
-		}
+		configureSharedViewPublishGuard(this, viewKind, moduleName, reactorView)
 	}
-
-	val publishInternalLocal = config.boolean(ReactorConfig.KEY_PUBLISH_INTERNAL_LOCAL, true)
-	val publishTestFixtures = config.boolean(ReactorConfig.KEY_PUBLISH_TEST_FIXTURES, false)
-	val publishPomOptional = config.boolean(ReactorConfig.KEY_PUBLISH_POM_OPTIONAL, false)
-	val osgiEnabled = config.boolean(ReactorConfig.KEY_OSGI_ENABLED, false)
 
 	if (componentName == "java" && !publishTestFixtures) {
 		plugins.withId("java-test-fixtures") {
@@ -218,19 +319,16 @@ internal fun Project.configureReactorPublishing(componentName: String = "java") 
 		onlyIf { isOssProp.get() || publishInternalLocal }
 	}
 
-	val remoteCredentialConfigurators = linkedMapOf<String, () -> Unit>()
+	val credentialPrefixes = linkedMapOf<String, String>()
 	tasks.matching(::isRemotePublishTask).configureEach {
-		doFirst {
-			verifyRemoteGates()
-			if (this is PublishToMavenRepository) remoteCredentialConfigurators[repository.name]?.invoke()
-		}
+		configureRemotePublishAction(this, gateSnapshot, allowQualifiedVersionProp, currentVersionProp, afterPublishGates, credentialPrefixes)
 	}
 
 	afterEvaluate {
 		forEachExistingGateTask(publishGateTasks) { gateName -> tasks.matching(::isRemotePublishTask).configureEach { dependsOn(gateName) } }
 		if (componentName == "java") {
 			configureBundledLicenseAndTestJar()
-			if (osgiEnabled && extraBoolean("isOss")) configureOsgiBundle(config)
+			if (osgiEnabled && isModuleOss()) configureOsgiBundle(config)
 		}
 	}
 
@@ -245,34 +343,23 @@ internal fun Project.configureReactorPublishing(componentName: String = "java") 
 			}
 		}
 		configureStandardPom(this@configureReactorPublishing, config, pom)
-		if (componentName == "java" && publishPomOptional) {
-			pom.withXml {
-				val optionalCoords = collectOptionalPomDependencies(currentGroupProp.get(), currentVersionProp.get())
-				if (optionalCoords.isNotEmpty()) injectOptionalPomDependencies(asNode(), optionalCoords)
-			}
-		}
-		if (artifactSuffix.isNotEmpty()) pom.withXml { rewriteBackportDependencies(asNode(), currentGroupProp.get(), artifactSuffix) }
+		if (componentName == "java" && publishPomOptional) configureOptionalPomXml(pom, optionalCoordsProp)
+		if (artifactSuffix.isNotEmpty()) configureBackportPomXml(pom, currentGroupProp, artifactSuffix)
 	}
 
 	signingExt.sign(publishing.publications.getByName("maven"))
-	configureInMemorySigning(signingExt, remoteSignActive, moduleName, loadSecrets, ::verifyRemoteGates)
+	tasks.withType(Sign::class.java).configureEach {
+		configureInMemorySigningTask(this, remoteSignActive, gateSnapshot, allowQualifiedVersionProp, currentVersionProp, afterPublishGates)
+	}
 
 	fun registerRemoteRepo(repoName: String, repoUrl: String, allowInsecureKey: String, credentialPrefix: String) {
-		var creds: PasswordCredentials? = null
 		publishing.repositories.maven {
 			name = repoName
 			url = uri(repoUrl)
 			isAllowInsecureProtocol = config.boolean(allowInsecureKey)
-			credentials { creds = this; username = ""; password = "" }
+			credentials { username = ""; password = "" }
 		}
-		remoteCredentialConfigurators[repoName] = {
-			val secrets = loadSecrets()
-			val username = secrets.required("$credentialPrefix.username")
-			val password = secrets.required("$credentialPrefix.password")
-			if (username.isBlank() || password.isBlank()) fail("Refusing to publish '$moduleName' to the $repoName repository: $credentialPrefix.username/password are not set in the configured secrets file.")
-			creds?.username = username
-			creds?.password = password
-		}
+		credentialPrefixes[repoName] = credentialPrefix
 	}
 
 	if (backportBuild) {
@@ -282,37 +369,19 @@ internal fun Project.configureReactorPublishing(componentName: String = "java") 
 		registerRemoteRepo("central", centralUrl, "reactor.publish.central.allow-insecure", "central.portal")
 	}
 
-	tasks.register("recordReleaseToManifest", RecordReleaseManifestTask::class.java) {
-		group = "publishing"
-		manifestDir.set(rootProject.layout.projectDirectory.dir(config.manifestDir))
-		this.moduleDir.set(moduleDir)
-		this.moduleName.set(moduleName)
-		this.publishedArtifactId.set(publishedArtifactId)
-		this.currentVersion.set(currentVersionProp)
-		onlyIf {
-			isOssProp.get() && recordManifest && viewKind == ReactorViewKind.REACTOR &&
-				(!requireTag || (moduleGitRepo.isClean() && moduleGitRepo.releaseInfo(moduleName, targetJdk, configuredTagFormat).let { it.tagProblem == null && it.exactTag != null }))
+	if (recordManifest) {
+		tasks.register("recordReleaseToManifest", RecordReleaseManifestTask::class.java) {
+			group = "publishing"
+			manifestDir.set(rootProject.layout.projectDirectory.dir(config.manifestDir))
+			this.moduleDir.set(moduleDir)
+			this.moduleName.set(moduleName)
+			this.publishedArtifactId.set(publishedArtifactId)
+			this.currentVersion.set(currentVersionProp)
+			this.targetJdk.set(targetJdk)
+			configuredTagFormat?.let { this.tagFormat.set(it) }
+			configureRecordManifestOnlyIf(this, isOssProp, gateSnapshot)
 		}
-	}
-	if (recordManifest) tasks.named("publish") { finalizedBy("recordReleaseToManifest") }
-}
-
-private fun verifyRemotePublishGates(config: ReactorConfig, moduleName: String, viewKind: ReactorViewKind, targetJdk: Int, configuredTagFormat: String?, allowQualifiedVersion: Boolean, currentVersion: String, moduleGitRepo: GitRepo) {
-	config.binaryDeps?.let { fail("Refusing to release '$moduleName' while ${ReactorConfig.KEY_DEPS_BINARY}='$it' is active. Clear ${ReactorConfig.KEY_DEPS_BINARY} to release against source.") }
-	if (viewKind == ReactorViewKind.SHARED || viewKind == ReactorViewKind.WORKTREE) {
-		fail("Refusing to release '$moduleName' from ${viewKind.id} view (${ReactorConfig.KEY_VIEW}=${config.value(ReactorConfig.KEY_VIEW)}, qualifier=${config.versionQualifier}). Only the reactor or a release-tag view may publish remotely.")
-	}
-	if (config.boolean(ReactorConfig.KEY_PUBLISH_REQUIRE_RELEASE_TAG_VIEW) && viewKind != ReactorViewKind.RELEASE_TAG) {
-		fail("Refusing to release '$moduleName' from ${viewKind.id}: ${ReactorConfig.KEY_PUBLISH_REQUIRE_RELEASE_TAG_VIEW}=true requires publishing from a detached viewFromTag (release-tag) view.")
-	}
-	if (!moduleGitRepo.isClean()) fail("Refusing to release '$moduleName': the working tree is not clean.")
-	if (config.boolean(ReactorConfig.KEY_PUBLISH_REQUIRE_TAG, true)) {
-		val info = moduleGitRepo.releaseInfo(moduleName, targetJdk, configuredTagFormat)
-		if (info.tagProblem != null) fail("Refusing to release '$moduleName': ${info.tagProblem}")
-		if (info.exactTag == null) fail("Refusing to release '$moduleName': HEAD is not on an exact tag. Tag the commit first.")
-	}
-	if (currentVersion.contains('-') && !allowQualifiedVersion && !config.boolean(ReactorConfig.KEY_PUBLISH_ALLOW_PRERELEASE)) {
-		fail("Refusing to publish '$moduleName': version '$currentVersion' has a qualifier.")
+		tasks.named("publish") { finalizedBy("recordReleaseToManifest") }
 	}
 }
 
@@ -386,7 +455,6 @@ private fun configureStandardPom(project: Project, config: ReactorConfig, pom: M
 }
 
 private fun Project.configureOsgiBundle(config: ReactorConfig) {
-	pluginManager.apply("biz.aQute.bnd.builder")
 	val exportContents = config[ReactorConfig.KEY_OSGI_EXPORT] ?: "!*.internal,!*.internal.*,*;-noimport:=true"
 	val importPackage = config[ReactorConfig.KEY_OSGI_IMPORT] ?: "*"
 	val bundleDescription = config[ReactorConfig.KEY_OSGI_DESCRIPTION]
@@ -404,21 +472,22 @@ private fun Project.configureOsgiBundle(config: ReactorConfig) {
 	).apply {
 		if (!docUrl.isNullOrBlank()) put("Bundle-DocURL", docUrl)
 	}
+	val bndFile = layout.projectDirectory.file("bnd.bnd")
 	tasks.named("jar", Jar::class.java).configure {
-		extensions.getByType(BundleTaskExtension::class.java).bnd(bndProps)
+		val bundleExt = extensions.findByType(BundleTaskExtension::class.java)
+			?: extensions.create(BundleTaskExtension.NAME, BundleTaskExtension::class.java, this).also { ext ->
+				if (bndFile.asFile.isFile) ext.bndfile.convention(bndFile)
+				doLast("buildBundle", ext.buildAction())
+			}
+		bundleExt.bnd(bndProps)
 	}
 }
 
-private fun Project.collectOptionalPomDependencies(currentGroup: String, currentVersion: String): List<Triple<String, String, String>> {
+private fun Project.collectDeclaredOptionalPomDependencies(currentGroup: String, currentVersion: String): List<Triple<String, String, String?>> {
 	val optionalDeps = listOf(ReactorConfig.CONFIG_OPTIONAL_IMPLEMENTATION, ReactorConfig.CONFIG_OPTIONAL_API)
 		.mapNotNull { configurations.findByName(it) }
 		.flatMap { it.dependencies }
 	if (optionalDeps.isEmpty()) return emptyList()
-	val resolvedVersions = linkedMapOf<Pair<String, String>, String>()
-	configurations.findByName("compileClasspath")?.incoming?.resolutionResult?.allComponents?.forEach { component ->
-		val id = component.id as? ModuleComponentIdentifier ?: return@forEach
-		resolvedVersions[id.group to id.module] = id.version
-	}
 	val seen = linkedSetOf<Pair<String, String>>()
 	return buildList {
 		optionalDeps.forEach { dep ->
@@ -428,83 +497,102 @@ private fun Project.collectOptionalPomDependencies(currentGroup: String, current
 			} ?: return@forEach
 			val artifactId = dep.name
 			if (!seen.add(groupId to artifactId)) return@forEach
-			val resolvedVersion = when (dep) {
+			val declaredVersion = when (dep) {
 				is ProjectDependency -> dep.version.trimmedOrNull() ?: currentVersion
-				else -> dep.version.trimmedOrNull() ?: resolvedVersions[groupId to artifactId]
-			} ?: return@forEach
-			add(Triple(groupId, artifactId, resolvedVersion))
+				else -> dep.version.trimmedOrNull()
+			}
+			add(Triple(groupId, artifactId, declaredVersion))
 		}
 	}
 }
 
-private fun injectOptionalPomDependencies(rootNode: Node, optionalCoords: List<Triple<String, String, String>>) {
-	val depsNode = rootNode.childNodes("dependencies").firstOrNull() ?: rootNode.appendNode("dependencies")
+private fun resolveComponentVersions(root: ResolvedComponentResult): Map<Pair<String, String>, String> {
+	val versions = linkedMapOf<Pair<String, String>, String>()
+	val visited = hashSetOf<ComponentIdentifier>()
+	val stack = ArrayDeque<ResolvedComponentResult>()
+	stack.add(root)
+	while (stack.isNotEmpty()) {
+		val component = stack.removeFirst()
+		if (!visited.add(component.id)) continue
+		(component.id as? ModuleComponentIdentifier)?.let { id -> versions[id.group to id.module] = id.version }
+		component.dependencies.forEach { dep ->
+			if (dep is ResolvedDependencyResult) stack.add(dep.selected)
+		}
+	}
+	return versions
+}
+
+private fun Element.directChildElements(tagName: String): List<Element> = buildList {
+	val list = childNodes
+	for (i in 0 until list.length) {
+		val node = list.item(i)
+		if (node is Element && (node.localName == tagName || node.tagName == tagName)) add(node)
+	}
+}
+
+private fun Element.firstChildElement(tagName: String): Element? = directChildElements(tagName).firstOrNull()
+
+private fun Element.appendTextElement(tagName: String, text: String? = null): Element {
+	val doc = ownerDocument
+	val child = if (namespaceURI != null) doc.createElementNS(namespaceURI, tagName) else doc.createElement(tagName)
+	if (text != null) child.textContent = text
+	appendChild(child)
+	return child
+}
+
+internal fun injectOptionalPomDependencies(root: Element, optionalCoords: List<Triple<String, String, String>>) {
+	val depsElem = root.firstChildElement("dependencies") ?: root.appendTextElement("dependencies")
 	optionalCoords.forEach { (groupId, artifactId, version) ->
-		val existing = depsNode.childNodes("dependency").firstOrNull { dep ->
-			dep.childNodes("groupId").firstOrNull()?.text() == groupId &&
-				dep.childNodes("artifactId").firstOrNull()?.text() == artifactId
+		val existing = depsElem.directChildElements("dependency").firstOrNull { dep ->
+			dep.firstChildElement("groupId")?.textContent?.trim() == groupId &&
+				dep.firstChildElement("artifactId")?.textContent?.trim() == artifactId
 		}
 		if (existing != null) {
-			if (existing.childNodes("optional").isEmpty()) existing.appendNode("optional", "true")
+			if (existing.firstChildElement("optional") == null) existing.appendTextElement("optional", "true")
 		} else {
-			depsNode.appendNode("dependency").apply {
-				appendNode("groupId", groupId)
-				appendNode("artifactId", artifactId)
-				appendNode("version", version)
-				appendNode("scope", "compile")
-				appendNode("optional", "true")
+			depsElem.appendTextElement("dependency").apply {
+				appendTextElement("groupId", groupId)
+				appendTextElement("artifactId", artifactId)
+				appendTextElement("version", version)
+				appendTextElement("scope", "compile")
+				appendTextElement("optional", "true")
 			}
 		}
 	}
 }
 
-private fun Node.childNodes(name: String): List<Node> = (get(name) as? NodeList)?.filterIsInstance<Node>().orEmpty()
-
-private fun rewriteBackportDependencies(rootNode: Node, currentGroup: String, artifactSuffix: String) {
-	fun rewriteList(dependenciesNode: Node?) {
-		dependenciesNode?.childNodes("dependency")?.forEach { dependency ->
-			val group = dependency.childNodes("groupId").firstOrNull()?.text()
-			val artifact = dependency.childNodes("artifactId").firstOrNull()
-			if (group == currentGroup && artifact != null && !artifact.text().endsWith(artifactSuffix)) artifact.setValue("${artifact.text()}$artifactSuffix")
+internal fun rewriteBackportDependencies(root: Element, currentGroup: String, artifactSuffix: String) {
+	fun rewriteList(dependenciesElem: Element?) {
+		dependenciesElem?.directChildElements("dependency")?.forEach { dependency ->
+			val group = dependency.firstChildElement("groupId")?.textContent?.trim()
+			val artifact = dependency.firstChildElement("artifactId")
+			val artifactText = artifact?.textContent?.trim()
+			if (group == currentGroup && artifact != null && artifactText != null && !artifactText.endsWith(artifactSuffix)) {
+				artifact.textContent = "$artifactText$artifactSuffix"
+			}
 		}
 	}
-	rewriteList(rootNode.childNodes("dependencies").firstOrNull())
-	rootNode.childNodes("dependencyManagement").forEach { dm ->
-		rewriteList(dm.childNodes("dependencies").firstOrNull())
+	rewriteList(root.firstChildElement("dependencies"))
+	root.directChildElements("dependencyManagement").forEach { dm ->
+		rewriteList(dm.firstChildElement("dependencies"))
 	}
 }
 
-private fun Project.configureInMemorySigning(signingExt: SigningExtension, remoteSignActive: Property<Boolean>, moduleName: String, loadSecrets: () -> ReactorSecrets, verifyRemoteGates: () -> Unit) {
-	tasks.withType(Sign::class.java).configureEach {
-		onlyIf { remoteSignActive.get() }
-		doFirst {
-			verifyRemoteGates()
-			val secrets = loadSecrets()
-			val signingKey = secrets.required("signing.key")
-			val signingPassword = secrets.value("signing.password")
-			if (signingKey.isBlank()) fail("Refusing to publish '$moduleName': signing.key is not set in the configured secrets file.")
-			signatory = try {
-				signingExt.useInMemoryPgpKeys(signingKey, signingPassword)
-				signingExt.signatory?.also { it.sign(ByteArrayInputStream(ByteArray(0))) }
-			} catch (e: Exception) {
-				val sanitized = (e.message ?: e.javaClass.simpleName).replace(signingKey, "<redacted>").let { if (signingPassword.isNotBlank()) it.replace(signingPassword, "<redacted>") else it }
-				fail("Refusing to publish '$moduleName': invalid PGP signing key or passphrase ($sanitized).")
-			} ?: fail("Refusing to publish '$moduleName': failed to initialize in-memory PGP signatory from signing.key.")
-		}
-	}
-}
-
-private val LICENSE_FILE_PREFIXES = listOf("LICENSE", "COPYRIGHT", "NOTICE")
+private val LICENSE_CANDIDATE_NAMES = listOf(
+	"LICENSE", "LICENSE.txt", "LICENSE.TXT", "LICENSE.md", "LICENSE.MD",
+	"LICENSE-APACHE", "LICENSE-APACHE.txt", "LICENSE-MIT", "LICENSE-MIT.txt", "LICENSE-BSD", "LICENSE-2.0.txt",
+	"COPYRIGHT", "COPYRIGHT.txt", "COPYRIGHT.TXT", "COPYRIGHT.md",
+	"NOTICE", "NOTICE.txt", "NOTICE.TXT", "NOTICE.md", "NOTICE.MD",
+	"license", "license.txt", "license.md", "copyright", "copyright.txt", "notice", "notice.txt"
+)
 
 private fun findLicenseFiles(dirs: List<File>): List<File> {
 	val seen = linkedSetOf<String>()
 	val found = mutableListOf<File>()
 	dirs.map { it.canonicalFile }.distinct().forEach { dir ->
 		if (!dir.isDirectory) return@forEach
-		dir.childFiles.filter { file ->
-			val upper = file.name.uppercase(Locale.ROOT)
-			LICENSE_FILE_PREFIXES.any { prefix -> upper == prefix || upper.startsWith("$prefix.") || upper.startsWith("$prefix-") || upper.startsWith("${prefix}_") }
-		}.forEach { file ->
+		LICENSE_CANDIDATE_NAMES.forEach { name ->
+			val file = (dir / name).ifFile() ?: return@forEach
 			if (seen.add(file.name.lowercase(Locale.ROOT))) found += file
 		}
 	}
@@ -518,14 +606,15 @@ private fun Project.configureBundledLicenseAndTestJar() {
 			from(licenseFiles) { duplicatesStrategy = DuplicatesStrategy.EXCLUDE }
 		}
 	}
-	val extraName = extraString("bundledLicenseName")
-	val extraUrl = extraString("bundledLicenseUrl")
+	val moduleExt = reactorModuleExtension()
+	val extraName = moduleExt.bundledLicenseName.orNull.trimmedOrNull()
+	val extraUrl = moduleExt.bundledLicenseUrl.orNull.trimmedOrNull()
 	if (extraName != null && extraUrl != null) {
 		publishingExtension().publications.named("maven", MavenPublication::class.java) {
-			pom.licenses { license { name.set(extraName); url.set(extraUrl); extraString("bundledLicenseComments")?.let { comments.set(it) } } }
+			pom.licenses { license { name.set(extraName); url.set(extraUrl); moduleExt.bundledLicenseComments.orNull.trimmedOrNull()?.let { comments.set(it) } } }
 		}
 	}
-	if (extraBoolean("buildTestJar")) {
+	if (moduleExt.buildTestJar.get()) {
 		val sourceSets = extensions.getByType(SourceSetContainer::class.java)
 		val testJar = tasks.register("testJar", Jar::class.java) {
 			group = "build"
@@ -593,10 +682,10 @@ private fun Project.autoPopulateBomConstraints() {
 			if (modName in existingNames || "$modName$artifactSuffix" in existingNames) return@forEach
 			val activeSub = activeSubprojects[modName]
 			if (activeSub != null) {
-				if (activeSub.extraBoolean("isOss") && !activeSub.plugins.hasPlugin("org.jbax.bom-conventions")) {
+				if (activeSub.isModuleOss() && !activeSub.plugins.hasPlugin("org.jbax.bom-conventions")) {
 					dependencies.constraints.add("api", dependencies.project(mapOf("path" to ":$modName")))
 				}
-			} else if (isPublishedOssModuleDir(modDir)) {
+			} else if (BuildScriptInspector.isPublishedOssLibrary(modDir)) {
 				val modVersion = resolveSiblingBomVersion(modDir, bomGitRoot, bomVersion)
 				if (groupStr.isNotBlank() && modVersion.isNotBlank() && modVersion != Project.DEFAULT_VERSION) {
 					dependencies.constraints.add("api", "$groupStr:$modName$artifactSuffix:$modVersion")

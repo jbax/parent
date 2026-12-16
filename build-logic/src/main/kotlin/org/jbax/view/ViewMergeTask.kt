@@ -53,69 +53,73 @@ abstract class ViewMergeTask : TargetViewTask() {
 	@TaskAction
 	fun mergeView() {
 		val root = resolvedViewsRoot()
-		resolveSessionContext(root, "viewMerge")?.let { ctx ->
-			withMergeLock(root) {
-				WorktreeSessionEngine.mergeSession(
-					sessionDir = ctx.sessionDir,
-					slotName = batch.text,
-					keep = keep.isTrue,
-					dryRun = dryRun.isTrue,
-					verifyBeforeMerge = verify.isTrue,
-					push = push.isTrue,
-					verifyCmdOverride = verifyCmd.text,
-					preMergeCmdOverride = preMergeCmd.text,
-					logger = logger
-				)
-			}
-			return
-		}
-		withLockedWorktreeView("viewMerge", "[--view=<name|path>] [--merge-dry-run] [--verify] [--auto-sync] [--allow-retire] [--push] [--keep]") { _, target, manifest ->
-			val isDumpOver = dumpOver.isTrue
-			val topology = inspectTopology(target, manifest, taskConfig.ignoredDirs())
-			if (topology.removedInReactor.isNotEmpty()) failOnRemovedReactorRepos(target, manifest, topology.removedInReactor)
-
-			validateWorktreeTree(target, manifest, requireClean = !isDumpOver, dirtyHint = "; commit/stash changes or use --dump-over")
-
-			val all = manifest.orderedParticipants()
-			if (isDumpOver) { dumpChanges(all.filterNot { it.isCloneAdded() }); return@withLockedWorktreeView }
-
-			val cloneAdded = all.filter { it.isCloneAdded() }
-			val retiredParticipants = manifest.retiredParticipants
-			validateStructuralPreFlight(manifest, cloneAdded, retiredParticipants, all)
-
-			val modified = collectModifiedParticipants(manifest, all)
-			if (modified.isEmpty() && cloneAdded.isEmpty() && retiredParticipants.isEmpty()) {
-				logger.lifecycle("Nothing to merge from {}", target)
-				ViewEscalationNotifier.clearConflictReport(target)
-				if (!keep.isTrue && !dryRun.isTrue) destroyView(target, root)
-				return@withLockedWorktreeView
-			}
-
-			val useAutoSync = autoSync.isTrue
-			syncOrVerifyUpToDate(target, manifest, modified, useAutoSync)
-
-			if (dryRun.isTrue) {
-				modified.forEach { logger.lifecycle("would merge {} ({} <- {})", it.name, it.base, manifest.branch) }
-				cloneAdded.forEach { logger.lifecycle("would promote new module {} -> {} [{}]", it.name, it.repo.path, it.base) }
-				retiredParticipants.forEach { logger.lifecycle("would retire module {} ({})", it.name, it.repo.path) }
-				return@withLockedWorktreeView
-			}
-
-			if (!diffTool.isTrue) simulateMergePreFlight(target, manifest, modified, useAutoSync)
-			if (verify.isTrue) verifyCloneTests(target)
-
-			val archivedRepos = executeAtomicMerge(target, manifest, modified, cloneAdded, retiredParticipants, useAutoSync)
-			if (purgeRetired.isTrue) {
-				archivedRepos.forEach { (_, archived) ->
-					archived.deleteRecursively()
-					archived.parentFile?.takeIf { it.name == DIR_RETIRED && it.list()?.isEmpty() == true }?.delete()
+		val usage = "[--view=<name|path>] [--merge-dry-run] [--verify] [--auto-sync] [--allow-retire] [--push] [--keep]"
+		when (val resolved = resolveViewOrSession(root, "viewMerge", usage)) {
+			is ResolvedViewTarget.Session -> {
+				withMergeLock(root) {
+					WorktreeSessionEngine.mergeSession(
+						sessionDir = resolved.context.sessionDir,
+						slotName = batch.text,
+						keep = keep.isTrue,
+						dryRun = dryRun.isTrue,
+						verifyBeforeMerge = verify.isTrue,
+						push = push.isTrue,
+						verifyCmdOverride = verifyCmd.text,
+						preMergeCmdOverride = preMergeCmd.text,
+						logger = logger
+					)
 				}
 			}
-			if (push.isTrue) pushMergedBranches(target, manifest, modified, useAutoSync)
+			is ResolvedViewTarget.ReactorView -> {
+				withLockedWorktreeView(root, resolved.dir) { _, target, manifest ->
+					val isDumpOver = dumpOver.isTrue
+					val topology = inspectTopology(target, manifest, taskConfig.ignoredDirs())
+					if (topology.removedInReactor.isNotEmpty()) failOnRemovedReactorRepos(target, manifest, topology.removedInReactor)
 
-			ViewEscalationNotifier.clearConflictReport(target)
-			if (!keep.isTrue) destroyView(target, root, force = cloneAdded.isNotEmpty())
-			logger.lifecycle("merged {} module(s), promoted {} new module(s), retired {} module(s)", modified.size, cloneAdded.size, retiredParticipants.size)
+					validateWorktreeTree(target, manifest, requireClean = !isDumpOver, dirtyHint = "; commit/stash changes or use --dump-over")
+
+					val all = manifest.orderedParticipants()
+					if (isDumpOver) { dumpChanges(all.filterNot { it.isCloneAdded() }); return@withLockedWorktreeView }
+
+					val cloneAdded = all.filter { it.isCloneAdded() }
+					val retiredParticipants = manifest.retiredParticipants
+					validateStructuralPreFlight(manifest, cloneAdded, retiredParticipants, all)
+
+					val modified = collectModifiedParticipants(manifest, all)
+					if (modified.isEmpty() && cloneAdded.isEmpty() && retiredParticipants.isEmpty()) {
+						logger.lifecycle("Nothing to merge from {}", target)
+						ViewEscalationNotifier.clearConflictReport(target)
+						if (!keep.isTrue && !dryRun.isTrue) destroyView(target)
+						return@withLockedWorktreeView
+					}
+
+					val useAutoSync = autoSync.isTrue
+					syncOrVerifyUpToDate(target, manifest, modified, useAutoSync)
+
+					if (dryRun.isTrue) {
+						modified.forEach { logger.lifecycle("would merge {} ({} <- {})", it.name, it.base, manifest.branch) }
+						cloneAdded.forEach { logger.lifecycle("would promote new module {} -> {} [{}]", it.name, it.repo.path, it.base) }
+						retiredParticipants.forEach { logger.lifecycle("would retire module {} ({})", it.name, it.repo.path) }
+						return@withLockedWorktreeView
+					}
+
+					if (!diffTool.isTrue) simulateMergePreFlight(target, manifest, modified, useAutoSync)
+					if (verify.isTrue) verifyCloneTests(target)
+
+					val archivedRepos = executeAtomicMerge(target, manifest, modified, cloneAdded, retiredParticipants, useAutoSync)
+					if (purgeRetired.isTrue) {
+						archivedRepos.forEach { (_, archived) ->
+							archived.deleteTree()
+							archived.parentFile?.takeIf { it.name == DIR_RETIRED && it.list()?.isEmpty() == true }?.delete()
+						}
+					}
+					if (push.isTrue) pushMergedBranches(target, manifest, modified, useAutoSync)
+
+					ViewEscalationNotifier.clearConflictReport(target)
+					if (!keep.isTrue) destroyView(target, force = cloneAdded.isNotEmpty())
+					logger.lifecycle("merged {} module(s), promoted {} new module(s), retired {} module(s)", modified.size, cloneAdded.size, retiredParticipants.size)
+				}
+			}
 		}
 	}
 
@@ -149,26 +153,23 @@ abstract class ViewMergeTask : TargetViewTask() {
 
 	/// Atomic merge + structural promotion/retirement with full rollback on any failure.
 	private fun executeAtomicMerge(target: File, manifest: ViewManifest, modified: List<ViewParticipant>, cloneAdded: List<ViewParticipant>, retiredParticipants: List<ViewParticipant>, useAutoSync: Boolean): List<Pair<File, File>> {
-		val preMergeHeads = modified.associateWith { it.repoGit().requireHeadSha() }
-		val merged = mutableListOf<ViewParticipant>()
+		val mergeTargets = modified.map { p ->
+			GitWorktreeOps.MergeTarget(p, p.repo, p.base, manifest.branch, "merge view ${manifest.view} into ${p.base}")
+		}
+		val (committed, preMergeHeads) = GitWorktreeOps.executeTransactionalMerge(
+			targets = mergeTargets,
+			beforeMerge = { mt -> logger.lifecycle("merging {} into {}", mt.item.name, mt.item.base) },
+			onConflict = { mt, _, files, _, rollback, e ->
+				val p = mt.item
+				if (diffTool.isTrue) ExternalDiff.openConflicts(p.repo, logger)
+				val rolledBack = rollback().map { it.item.name }
+				val detail = p.conflictDetail(manifest.branch, files, e.message.orEmpty())
+				escalate(manifest, target, "viewMerge", listOf(detail), recoverySteps(manifest, target, listOf(detail)), "Conflict in ${p.name}; atomically rolled back: ${rolledBack.ifEmpty { listOf("none") }.csv()}.", "Conflict in ${p.name}; rolled back already merged repos: $rolledBack", atomicRollback = true, autoSyncAttempted = useAutoSync, rolledBackModules = rolledBack, includeRecoverySteps = false, trailingDetail = e.message)
+			}
+		)
 		val promotedRepos = mutableListOf<File>()
 		val archivedRepos = mutableListOf<Pair<File, File>>()
 		try {
-			modified.forEach { p ->
-				logger.lifecycle("merging {} into {}", p.name, p.base)
-				val repoGit = p.repoGit()
-				try {
-					repoGit.run("merge", "--no-ff", "-m", "merge view ${manifest.view} into ${p.base}", manifest.branch)
-					merged += p
-				} catch (e: GradleException) {
-					val files = repoGit.conflictedFiles()
-					if (diffTool.isTrue) ExternalDiff.openConflicts(p.repo, logger)
-					repoGit.abortMerge()
-					val rolledBack = rollbackAll(merged, preMergeHeads, promotedRepos, archivedRepos)
-					val detail = p.conflictDetail(manifest.branch, files, e.message.orEmpty())
-					escalate(manifest, target, "viewMerge", listOf(detail), recoverySteps(manifest, target, listOf(detail)), "Conflict in ${p.name}; atomically rolled back: ${rolledBack.ifEmpty { listOf("none") }.csv()}.", "Conflict in ${p.name}; rolled back already merged repos: $rolledBack", atomicRollback = true, autoSyncAttempted = useAutoSync, rolledBackModules = rolledBack, includeRecoverySteps = false, trailingDetail = e.message)
-				}
-			}
 			cloneAdded.forEach { p ->
 				promoteCloneModule(p, manifest.branch)
 				promotedRepos += p.repo
@@ -187,7 +188,9 @@ abstract class ViewMergeTask : TargetViewTask() {
 				}
 			}
 		} catch (e: Exception) {
-			if (promotedRepos.isNotEmpty() || archivedRepos.isNotEmpty()) rollbackAll(merged, preMergeHeads, promotedRepos, archivedRepos)
+			archivedRepos.reversed().forEach { (original, archived) -> if (archived.exists() && !original.exists()) runCatching { moveFileAtomically(archived.toPath(), original.toPath()) } }
+			promotedRepos.reversed().forEach { repo -> runCatching { repo.deleteTree() } }
+			GitWorktreeOps.rollbackCommitted(committed, preMergeHeads)
 			throw e
 		}
 		return archivedRepos
@@ -274,12 +277,6 @@ abstract class ViewMergeTask : TargetViewTask() {
 				escalate(manifest, target, "viewMergeAutoSync", listOf(detail), recoverySteps(manifest, target, listOf(detail)), "Auto-sync rebase conflict in ${p.name}; clone rolled back to clean pre-sync state.", "Auto-sync conflict in ${p.name}; rolled back auto-rebased worktrees: $rolledBack", atomicRollback = true, autoSyncAttempted = true, rolledBackModules = rolledBack, includeRecoverySteps = false, trailingDetail = e.message)
 			}
 		}
-	}
-
-	private fun rollbackAll(merged: List<ViewParticipant>, preMergeHeads: Map<ViewParticipant, String>, promotedRepos: List<File>, archivedRepos: List<Pair<File, File>>): List<String> {
-		archivedRepos.reversed().forEach { (original, archived) -> if (archived.exists() && !original.exists()) runCatching { moveFileAtomically(archived.toPath(), original.toPath()) } }
-		promotedRepos.reversed().forEach { repo -> runCatching { repo.deleteRecursively() } }
-		return merged.reversed().map { done -> done.repoGit().resetHard(preMergeHeads.getValue(done)); done.name }
 	}
 
 	private fun recoverySteps(manifest: ViewManifest, viewDir: File, conflicts: List<ConflictModuleDetail>): List<String> = buildList {

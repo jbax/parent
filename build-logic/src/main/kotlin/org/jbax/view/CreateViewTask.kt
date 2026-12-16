@@ -18,8 +18,6 @@ abstract class CreateViewTask : ViewTask() {
 	@get:Input @get:Optional abstract val profile: Property<String>
 	@get:Input @get:Optional abstract val lockProfile: Property<Boolean>
 
-	@get:Internal private val taskSubprojectNames: List<String> = project.subprojects.map { it.name }.sorted()
-
 	@Option(option = "module", description = "Target reactor module(s), comma-separated.")
 	fun setModuleOption(value: String) { module.set(value) }
 	@Option(option = "all", description = "Include every discovered reactor module.")
@@ -38,7 +36,11 @@ abstract class CreateViewTask : ViewTask() {
 	@TaskAction
 	fun createView() {
 		val discoveredModules = reactorModules(taskRootDir, taskModulesRoot, taskConfig.ignoredDirs())
-		val availableModules = if (taskConfig.view != null) taskSubprojectNames else discoveredModules.names().sorted()
+		val availableModules = if (taskConfig.view != null) {
+			ViewManifest.readOrNull(taskRootDir)?.modules?.sorted() ?: discoveredModules.names().sorted()
+		} else {
+			discoveredModules.names().sorted()
+		}
 		val usageArgs = "--module=<name[,name]>|--all [--view-name=<slug>] [--dependents] [--profile=<name>] [--lock-profile]"
 		val isAll = all.isTrue
 		if (isAll && module.text != null) fail("Cannot combine --all with --module.")
@@ -74,14 +76,14 @@ abstract class CreateViewTask : ViewTask() {
 		val plan = planReactorModules(discoveredModules, name, targetModules, if (isDependents) ReactorViewPlanner.MODE_DEPENDENTS else ReactorViewPlanner.MODE_DEPENDENCIES, reactorName = taskConfig.baseReactorName)
 		val heap = jvmArgs.textOr(readPropertiesFile(taskRootDir.gradlePropsFile).trimmed("org.gradle.jvmargs").orEmpty())
 
-		(viewDir / taskConfig.buildDir).ifDir()?.let { it.deleteRecursively(); (viewDir / ".idea").deleteRecursively() }
-		listOf("gradlew", "gradlew.bat", "gradle", ReactorConfig.DIR_BUILD_LOGIC, ReactorConfig.FILE_BUILD, ReactorConfig.FILE_SETTINGS).forEach { (viewDir / it).deleteRecursively() }
+		(viewDir / taskConfig.buildDir).ifDir()?.let { it.deleteTree(); (viewDir / ".idea").deleteTree() }
+		listOf("gradlew", "gradlew.bat", "gradle", ReactorConfig.DIR_BUILD_LOGIC, ReactorConfig.FILE_BUILD, ReactorConfig.FILE_SETTINGS).forEach { (viewDir / it).deleteTree() }
 		if (!viewDir.mkdirs() && !viewDir.isDirectory) fail("Cannot create view directory: ${viewDir.absolutePath}")
 
-		copyBuildDefinition(taskRootDir, viewDir)
+		copyBuildDefinition(taskRootDir, viewDir, dirs = listOf(ReactorConfig.DIR_GRADLE))
 		if (!(viewDir / "gradlew").isFile) fail("Failed to copy gradlew into ${viewDir.absolutePath}")
 		writeViewProperties(viewDir, targetModules.csv(","), name, isDependents, preservedProps, profileSelection)
-		writeViewBuildFilesWithRefreshHook(taskRootDir, viewsDir, viewDir, name, heap)
+		ViewRefreshSync.writeViewBuildFiles(taskRootDir, viewDir, heap)
 		writeManifest(viewDir, plan, discoveredModules)
 		(viewDir / ".view-build.sha256").delete()
 
@@ -103,25 +105,36 @@ abstract class CreateViewTask : ViewTask() {
 		}
 	}
 
-	/// View/clone identity is immutable state; the refresh hook never rewrites it.
+	/// View/clone identity is immutable state; build-definition refreshes never rewrite it.
 	private fun writeViewProperties(viewDir: File, moduleName: String, viewName: String, dependents: Boolean, preserved: Map<String, String>, profileSelection: ViewProfileSelection) {
 		val props = linkedMapOf(
 			ReactorConfig.KEY_NAME to "${taskConfig.value(ReactorConfig.KEY_NAME, "reactor").removeSuffix("-reactor")}-view-$viewName",
 			ReactorConfig.KEY_VIEW to moduleName,
 			ReactorConfig.KEY_VIEW_KIND to ReactorViewKind.SHARED.id,
-			ReactorConfig.KEY_MODULES_DIR to taskModulesRoot.absoluteFile.unixPath
+			ReactorConfig.KEY_MODULES_DIR to taskModulesRoot.absoluteFile.unixPath,
+			ReactorConfig.KEY_VIEW_PARENT_DIR to taskRootDir.absoluteFile.unixPath
 		).apply {
 			if (dependents) put(ReactorConfig.KEY_VIEW_DEPENDENTS, "true")
 			applySharedViewSettings(profileSelection, preserved = preserved)
 		}
-		writeProperties(viewDir, props)
+		writePropertiesFile(viewDir.viewPropsFile, props)
 	}
 
 	private fun writeManifest(viewDir: File, plan: ReactorViewPlan, discoveredModules: List<File>) {
 		val moduleDirs = discoveredModules.associateBy { it.name }.filterKeys { it in plan.modules }
 		val privateParticipants = discoverPrivateTestRepos(taskRootDir, taskConfig, moduleDirs, logger).map { (moduleName, tests) ->
-			PlanParticipant(tests.name, ViewParticipant.KIND_PRIVATE_TESTS, tests.absolutePath, git = true, module = moduleName)
+			ViewParticipant(name = tests.name, kind = ViewParticipant.KIND_PRIVATE_TESTS, repo = tests.absoluteFile, module = moduleName, git = true)
 		}
-		writeFileAtomically(viewDir.viewManifestFile, PlainViewManifest(plan.view, plan.targets, plan.mode, taskModulesRoot.absolutePath, plan.modules, plan.participants + privateParticipants, plan.order, plan.cycles, plan.planHash).toJson())
+		ViewManifest.shared(
+			view = plan.view,
+			targets = plan.targets,
+			mode = plan.mode,
+			modulesDir = taskModulesRoot.absoluteFile,
+			modules = plan.modules,
+			participants = plan.participants.map(ViewParticipant::fromPlanParticipant) + privateParticipants,
+			order = plan.order,
+			cycles = plan.cycles,
+			planHash = plan.planHash
+		).save(viewDir)
 	}
 }

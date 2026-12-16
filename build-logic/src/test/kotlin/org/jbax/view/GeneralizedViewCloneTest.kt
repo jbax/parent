@@ -1,6 +1,5 @@
 package org.jbax.view
 
-import groovy.json.*
 import org.gradle.api.*
 import org.jbax.*
 import org.junit.jupiter.api.*
@@ -67,20 +66,20 @@ class GeneralizedViewCloneTest {
 			}.mergeView()
 		}
 
-	private fun captureStatus(proj: Project, taskName: String, views: File, sessionName: String? = null, asJson: Boolean = false): String {
-		val orig = System.out
-		val buf = ByteArrayOutputStream()
-		System.setOut(PrintStream(buf, true, Charsets.UTF_8))
-		try {
-			proj.registerTestTask<ViewStatusTask>(taskName) {
-				if (sessionName != null) session.set(sessionName)
-				if (asJson) json.set(true)
-				viewsRoot.set(views.absolutePath)
-			}.status()
-		} finally {
-			System.setOut(orig)
-		}
-		return buf.toString(Charsets.UTF_8)
+	private fun captureStatus(
+		proj: Project,
+		taskName: String,
+		views: File,
+		sessionName: String? = null,
+		asJson: Boolean = false,
+		configure: ViewStatusTask.() -> Unit = {}
+	): String = captureStdout {
+		proj.registerTestTask<ViewStatusTask>(taskName) {
+			if (sessionName != null) session.set(sessionName)
+			if (asJson) json.set(true)
+			viewsRoot.set(views.absolutePath)
+			configure()
+		}.status()
 	}
 
 	@Test
@@ -131,8 +130,7 @@ class GeneralizedViewCloneTest {
 
 		// Check viewStatus reports VERIFIED for all 3 slots.
 		val statusJson1 = captureStatus(proj, "viewStatusDocs1", views, sessionName = "docs-wave", asJson = true)
-		@Suppress("UNCHECKED_CAST")
-		val parsed1 = JsonSlurper().parseText(statusJson1) as Map<String, Any?>
+		val parsed1 = parseJson<Map<String, Any?>>(statusJson1)
 		assertEquals("docs-wave", parsed1["session"])
 		assertEquals("git-session", parsed1["kind"])
 		@Suppress("UNCHECKED_CAST")
@@ -383,7 +381,7 @@ class GeneralizedViewCloneTest {
 
 		// Configure uncommitted local hook under <gitCommonDir>/gitview.properties (leaves repo tracked tree 100% untouched).
 		val commonDir = GitRepo.resolveGitDirs(repo)!!.second
-		writeStandardPropertiesFile(
+		writePropertiesFile(
 			commonDir / GitViewHookConfig.FILE_LOCAL_HOOKS,
 			mapOf("verify.command" to "echo \"\$GIT_VIEW_SLOT\" >> \"${verifyCounter.absolutePath}\"")
 		)
@@ -434,10 +432,10 @@ class GeneralizedViewCloneTest {
 			"multiline" to "line1\nline2\tindented",
 			"unicodePath" to "/tmp/caf\u00e9/\u65e5\u672c\u8a9e/repo"
 		)
-		writeStandardPropertiesFile(propsFile, original)
+		writePropertiesFile(propsFile, original)
 		val rawText = propsFile.readUtf8()
 		assertTrue(rawText.all { it.code <= 0x7E }, "Serialized session.properties must remain pure ASCII")
-		assertTrue(rawText.contains("\\u00e9"), rawText)
+		assertTrue(rawText.contains("\\u00e9", ignoreCase = true), rawText)
 		val loaded = readPropertiesFile(propsFile)
 		assertEquals(original, loaded)
 	}
@@ -645,5 +643,67 @@ class GeneralizedViewCloneTest {
 		assertFalse(repoGit.branchExists("view/abandon-sess/batch-2"))
 		assertFalse(repoGit.branchExists("view/abandon-sess/batch-3"))
 		assertEquals("from-b1\n", (repo / "shared.txt").readUtf8())
+	}
+
+	@Test
+	fun `callerDir inside reactor view root or nested module subdir resolves enclosing view manifest`() {
+		val reactor = root.dir("cwd-reactor")
+		val base = reactor.dir("base").apply {
+			writeFile("settings.gradle.kts", "rootProject.name = \"base\"\n")
+			writeFile("build.gradle.kts", "// base\n")
+		}
+		base.gitInitAndCommit("init base")
+		val views = root.dir("views-cwd")
+		val sharedView = views.dir("shared-base")
+		val nestedSubdir = sharedView.dir("modules/base/src")
+		sharedView.writeSharedViewManifest(
+			modulesDir = reactor,
+			participants = listOf(Triple("base", base, "main")),
+			targets = listOf("base")
+		)
+		sharedView.writeFile("gradle.view.properties", "reactor.view=base\nreactor.view.kind=shared\n")
+
+		assertEquals(sharedView.canonicalFile, findEnclosingView(sharedView))
+		assertEquals(sharedView.canonicalFile, findEnclosingView(nestedSubdir))
+		assertNull(findEnclosingView(reactor))
+
+		// Status invoked from <viewDir>/modules/base/src resolves the enclosing .view.json view without --view.
+		val proj = hostProject()
+		val statusFromSubdir = captureStatus(proj, "statusEnclosingView", views) {
+			callerDir.set(nestedSubdir.absolutePath)
+		}
+		assertTrue(statusFromSubdir.contains("View:        shared-base"), statusFromSubdir)
+		assertTrue(statusFromSubdir.contains("Kind:        shared"), statusFromSubdir)
+
+		// ViewCloneTask invoked from <sharedView>/modules/base/src clones the shared reactor view (not a generic session).
+		proj.registerTestTask<ViewCloneTask>("cloneFromEnclosingShared") {
+			slug.set("work-base")
+			callerDir.set(nestedSubdir.absolutePath)
+			viewsRoot.set(views.absolutePath)
+		}.cloneView()
+		val cloned = views / "work-base"
+		assertTrue(cloned.viewManifestFile.isFile, "Expected .view.json worktree clone at $cloned")
+		assertEquals(ReactorViewKind.WORKTREE, ViewManifest.read(cloned).kind)
+	}
+
+	@Test
+	fun `bin view-clone subcommand --help prints usage and boolean Gradle flags pass through`() {
+		if (isWindowsOs()) return
+		val bin = parentRepoDir() / "bin/view-clone"
+		val (helpCode, helpOut) = runCommand(root, listOf(bin.absolutePath, "merge", "--help"))
+		assertEquals(0, helpCode, helpOut)
+		assertTrue(helpOut.contains("Usage: view-clone"), helpOut)
+
+		val (shortHelpCode, shortHelpOut) = runCommand(root, listOf(bin.absolutePath, "status", "-h"))
+		assertEquals(0, shortHelpCode, shortHelpOut)
+		assertTrue(shortHelpOut.contains("Usage: view-clone"), shortHelpOut)
+
+		val emptyViews = root.dir("views-bool-flags")
+		val (listCode, listOut) = runCommand(
+			root,
+			listOf(bin.absolutePath, "list", "--parallel", "--build-cache", "--daemon", "--views-root", emptyViews.absolutePath, "--offline")
+		)
+		assertEquals(0, listCode, listOut)
+		assertTrue(listOut.contains("No generated views"), listOut)
 	}
 }

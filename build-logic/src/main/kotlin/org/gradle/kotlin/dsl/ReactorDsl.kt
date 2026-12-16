@@ -112,9 +112,14 @@ fun Project.testMaxHeap(heap: String) {
 	tasks.withType(Test::class.java).configureEach { maxHeapSize = heap }
 }
 
+/// Configures typed module settings (`isOss`, `automaticModuleName`, `buildTestJar`, `shade`, etc.) on this project.
+fun Project.reactorModule(configure: ReactorModuleExtension.() -> Unit) {
+	reactorModuleExtension().configure()
+}
+
 /// Sets the `Automatic-Module-Name` JAR manifest entry for a non-JPMS module.
 fun Project.automaticModuleName(name: String) {
-	extensions.extraProperties["automaticModuleName"] = name
+	reactorModuleExtension().automaticModuleName.set(name)
 }
 
 /// Excludes specific sibling module names from auto-populated BOM constraints in `org.jbax.bom-conventions`.
