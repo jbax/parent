@@ -76,16 +76,58 @@ Backport release flow in a worktree clone:
 
 ## Documentation
 
-| Guide | Key sections |
-|---|---|
-| [Case study: migrating resilience4j onto parent](docs/case-study-resilience4j.md#case-study-migrating-resilience4j-onto-parent) | [Reproduce this case study](docs/case-study-resilience4j.md#reproduce-this-case-study); [Scorecard: upstream vs. parent](docs/case-study-resilience4j.md#scorecard-upstream-vs-parent); [Side-by-side before vs. after snippets](docs/case-study-resilience4j.md#side-by-side-before-vs-after-snippets) |
-| [Migrating existing gradle, maven, and monorepo projects](docs/migration.md#migrating-existing-gradle-maven-and-monorepo-projects) | [Part 1: Creating a new workspace from scratch](docs/migration.md#part-1-creating-a-new-workspace-from-scratch); [Part 2: Migrating an existing multi-module gradle repository](docs/migration.md#part-2-migrating-an-existing-multi-module-gradle-repository); [Part 3: Migrating from maven](docs/migration.md#part-3-migrating-from-maven); [Part 4: Monorepos and nested multi-project gradle builds](docs/migration.md#part-4-monorepos-and-nested-multi-project-gradle-builds) |
-| [Configuration, module DSL, and workspace audits](docs/configuration-and-audits.md#configuration-module-dsl-and-workspace-audits) | [Part 1: Configuration files and layering](docs/configuration-and-audits.md#part-1-configuration-files-and-layering); [Part 3: Declarative open-source and build properties](docs/configuration-and-audits.md#part-3-declarative-open-source-and-build-properties); [Part 4: Module Kotlin DSL reference](docs/configuration-and-audits.md#part-4-module-kotlin-dsl-reference); [Part 5: Checking workspace health and saving a commit snapshot](docs/configuration-and-audits.md#part-5-checking-workspace-health-and-saving-a-commit-snapshot) |
-| [Fast builds, named profiles, and binary dependencies](docs/fast-builds-and-profiles.md#fast-builds-named-profiles-and-binary-dependencies) | [Part 2: Explicit configuration and CLI overrides](docs/fast-builds-and-profiles.md#part-2-explicit-configuration-and-cli-overrides); [Part 3: Named build profiles](docs/fast-builds-and-profiles.md#part-3-named-build-profiles); [Part 4: Binary jar dependency substitution (reactor.deps.binary)](docs/fast-builds-and-profiles.md#part-4-binary-jar-dependency-substitution-reactordepsbinary) |
-| [Focused mini-reactor views and isolated git worktree clones](docs/views-and-worktrees.md#focused-mini-reactor-views-and-isolated-git-worktree-clones) | [Part 2: Creating a smaller workspace folder](docs/views-and-worktrees.md#part-2-creating-a-smaller-workspace-folder); [Part 3: Full end-to-end isolated git worktree workflow](docs/views-and-worktrees.md#part-3-full-end-to-end-isolated-git-worktree-workflow); [Part 4: Structural refactors (splitting and retiring modules)](docs/views-and-worktrees.md#part-4-structural-refactors-splitting-and-retiring-modules); [Part 5: Standalone git worktree sessions](docs/views-and-worktrees.md#part-5-standalone-git-worktree-sessions) |
-| [Versioning, releases, backports, and publishing](docs/releases-and-backports.md#versioning-releases-backports-and-publishing) | [Part 2: Preparing and tagging releases with prepareRelease](docs/releases-and-backports.md#part-2-preparing-and-tagging-releases-with-preparerelease); [Part 3: Reproducible releases](docs/releases-and-backports.md#part-3-reproducible-releases); [Part 4: Building and publishing older java versions](docs/releases-and-backports.md#part-4-building-and-publishing-older-java-versions); [Part 5: Publish safety checks, maven central, private servers, and secrets](docs/releases-and-backports.md#part-5-publish-safety-checks-maven-central-private-servers-and-secrets) |
-| [Shading and non-modular dependencies](docs/shading-and-jpms.md#shading-and-non-modular-dependencies) | [Strategy 1: Embed and relocate a non-JPMS library inside your module (shadeEmbed)](docs/shading-and-jpms.md#strategy-1-embed-and-relocate-a-non-jpms-library-inside-your-module-shadeembed); [Strategy 2: Build an SPI bridge module keeping original packages (shadeBundle)](docs/shading-and-jpms.md#strategy-2-build-an-spi-bridge-module-keeping-original-packages-shadebundle); [Strategy 3: Executable CLI and Java agent fat jars (reactorModule { shade.set(true) })](docs/shading-and-jpms.md#strategy-3-executable-cli-and-java-agent-fat-jars-reactormodule-shadesettrue-) |
-| [Quality, static analysis, dependencies, and coupling audits](docs/quality-and-coupling.md#quality-static-analysis-dependencies-and-coupling-audits) | [Part 1: Inspecting module and library dependencies](docs/quality-and-coupling.md#part-1-inspecting-module-and-library-dependencies); [Part 2: Static analysis and coverage (SpotBugs, CPD, JaCoCo)](docs/quality-and-coupling.md#part-2-static-analysis-and-coverage-spotbugs-cpd-jacoco); [Part 3: Structural JPMS coupling audit and interactive browser viewer](docs/quality-and-coupling.md#part-3-structural-jpms-coupling-audit-and-interactive-browser-viewer) |
-| [Writing live documentation with render-docs](docs/writing-documentation.md#writing-live-documentation-with-render-docs) | [Step 1: Organize your module's templates](docs/writing-documentation.md#step-1-organize-your-modules-templates); [Step 4: Injecting live code and config snippets](docs/writing-documentation.md#step-4-injecting-live-code-and-config-snippets); [Step 6: Build-failure guarantees](docs/writing-documentation.md#step-6-build-failure-guarantees); [Step 7: Direct-edit protection, --check mode, and optional release checks](docs/writing-documentation.md#step-7-direct-edit-protection---check-mode-and-optional-release-checks) |
+- [Case study: migrating resilience4j onto parent](docs/case-study-resilience4j.md)
+  - [Reproduce this case study](docs/case-study-resilience4j.md#reproduce-this-case-study)
+  - [Scorecard: upstream vs. parent](docs/case-study-resilience4j.md#scorecard-upstream-vs-parent)
+  - [Side-by-side before vs. after snippets](docs/case-study-resilience4j.md#side-by-side-before-vs-after-snippets)
+  - [Capabilities verified on Resilience4j](docs/case-study-resilience4j.md#capabilities-verified-on-resilience4j)
+- [Migrating existing gradle, maven, and monorepo projects](docs/migration.md)
+  - [Part 1: Creating a new workspace from scratch](docs/migration.md#part-1-creating-a-new-workspace-from-scratch)
+  - [Part 2: Migrating an existing multi-module gradle repository](docs/migration.md#part-2-migrating-an-existing-multi-module-gradle-repository)
+  - [Part 3: Migrating from maven](docs/migration.md#part-3-migrating-from-maven)
+  - [Part 4: Monorepos and nested multi-project gradle builds](docs/migration.md#part-4-monorepos-and-nested-multi-project-gradle-builds)
+- [Configuration, module DSL, and workspace audits](docs/configuration-and-audits.md)
+  - [Part 1: Configuration files and layering](docs/configuration-and-audits.md#part-1-configuration-files-and-layering)
+  - [Part 2: Module structure and built-in conventions](docs/configuration-and-audits.md#part-2-module-structure-and-built-in-conventions)
+  - [Part 3: Declarative open-source and build properties](docs/configuration-and-audits.md#part-3-declarative-open-source-and-build-properties)
+  - [Part 4: Module Kotlin DSL reference](docs/configuration-and-audits.md#part-4-module-kotlin-dsl-reference)
+  - [Part 5: Checking workspace health and saving a commit snapshot](docs/configuration-and-audits.md#part-5-checking-workspace-health-and-saving-a-commit-snapshot)
+  - [Part 6: Adjusting memory and upgrading gradle](docs/configuration-and-audits.md#part-6-adjusting-memory-and-upgrading-gradle)
+- [Fast builds, named profiles, and binary dependencies](docs/fast-builds-and-profiles.md)
+  - [Part 1: Opt-in static analysis and coverage](docs/fast-builds-and-profiles.md#part-1-opt-in-static-analysis-and-coverage)
+  - [Part 2: Explicit configuration and CLI overrides](docs/fast-builds-and-profiles.md#part-2-explicit-configuration-and-cli-overrides)
+  - [Part 3: Named build profiles](docs/fast-builds-and-profiles.md#part-3-named-build-profiles)
+  - [Part 4: Binary jar dependency substitution (reactor.deps.binary)](docs/fast-builds-and-profiles.md#part-4-binary-jar-dependency-substitution-reactordepsbinary)
+- [Focused mini-reactor views and isolated git worktree clones](docs/views-and-worktrees.md)
+  - [Part 1: Filtering one command](docs/views-and-worktrees.md#part-1-filtering-one-command)
+  - [Part 2: Creating a smaller workspace folder](docs/views-and-worktrees.md#part-2-creating-a-smaller-workspace-folder)
+  - [Part 3: Full end-to-end isolated git worktree workflow](docs/views-and-worktrees.md#part-3-full-end-to-end-isolated-git-worktree-workflow)
+  - [Part 4: Structural refactors (splitting and retiring modules)](docs/views-and-worktrees.md#part-4-structural-refactors-splitting-and-retiring-modules)
+  - [Part 5: Standalone git worktree sessions](docs/views-and-worktrees.md#part-5-standalone-git-worktree-sessions)
+- [Versioning, releases, backports, and publishing](docs/releases-and-backports.md)
+  - [Part 1: Open-source vs. private modules and version numbers](docs/releases-and-backports.md#part-1-open-source-vs-private-modules-and-version-numbers)
+  - [Part 2: Preparing and tagging releases with prepareRelease](docs/releases-and-backports.md#part-2-preparing-and-tagging-releases-with-preparerelease)
+  - [Part 3: Reproducible releases](docs/releases-and-backports.md#part-3-reproducible-releases)
+  - [Part 4: Building and publishing older java versions](docs/releases-and-backports.md#part-4-building-and-publishing-older-java-versions)
+  - [Part 5: Publish safety checks, maven central, private servers, and secrets](docs/releases-and-backports.md#part-5-publish-safety-checks-maven-central-private-servers-and-secrets)
+  - [Part 6: Keeping private tests separate, public exports, and CI](docs/releases-and-backports.md#part-6-keeping-private-tests-separate-public-exports-and-ci)
+- [Shading and non-modular dependencies](docs/shading-and-jpms.md)
+  - [Strategy 1: Embed and relocate a non-JPMS library inside your module (shadeEmbed)](docs/shading-and-jpms.md#strategy-1-embed-and-relocate-a-non-jpms-library-inside-your-module-shadeembed)
+  - [Strategy 2: Build an SPI bridge module keeping original packages (shadeBundle)](docs/shading-and-jpms.md#strategy-2-build-an-spi-bridge-module-keeping-original-packages-shadebundle)
+  - [Strategy 3: Executable CLI and Java agent fat jars (reactorModule { shade.set(true) })](docs/shading-and-jpms.md#strategy-3-executable-cli-and-java-agent-fat-jars-reactormodule-shadesettrue-)
+  - [Additional module-path and test-artifact knobs](docs/shading-and-jpms.md#additional-module-path-and-test-artifact-knobs)
+- [Quality, static analysis, dependencies, and coupling audits](docs/quality-and-coupling.md)
+  - [Part 1: Inspecting module and library dependencies](docs/quality-and-coupling.md#part-1-inspecting-module-and-library-dependencies)
+  - [Part 2: Static analysis and coverage (SpotBugs, CPD, JaCoCo)](docs/quality-and-coupling.md#part-2-static-analysis-and-coverage-spotbugs-cpd-jacoco)
+  - [Part 3: Structural JPMS coupling audit and interactive browser viewer](docs/quality-and-coupling.md#part-3-structural-jpms-coupling-audit-and-interactive-browser-viewer)
+  - [Part 4: Testing parent itself (build-logic)](docs/quality-and-coupling.md#part-4-testing-parent-itself-build-logic)
+- [Writing live documentation with render-docs](docs/writing-documentation.md)
+  - [Step 1: Organize your module's templates](docs/writing-documentation.md#step-1-organize-your-modules-templates)
+  - [Step 2: Verified file and cross-module links (@@LINK)](docs/writing-documentation.md#step-2-verified-file-and-cross-module-links-link)
+  - [Step 3: Verified section links (@@SECTION_LINK) and tables of contents (@@TOC)](docs/writing-documentation.md#step-3-verified-section-links-sectionlink-and-tables-of-contents-toc)
+  - [Step 4: Injecting live code and config snippets](docs/writing-documentation.md#step-4-injecting-live-code-and-config-snippets)
+  - [Step 5: Composing pages, embedding images, and live properties](docs/writing-documentation.md#step-5-composing-pages-embedding-images-and-live-properties)
+  - [Step 6: Build-failure guarantees](docs/writing-documentation.md#step-6-build-failure-guarantees)
+  - [Step 7: Direct-edit protection, --check mode, and optional release checks](docs/writing-documentation.md#step-7-direct-edit-protection---check-mode-and-optional-release-checks)
 
 This page was generated from [docs/templates/README.md](docs/templates/README.md) using `./gradlew :render-docs`.
