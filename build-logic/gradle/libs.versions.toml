@@ -1,5 +1,9 @@
 [versions]
 java = "27"
+jackson = "3.1.2"
+commons-configuration2 = "2.15.1"
+javaparser = "3.28.2"
+commonmark = "0.32.0"
 testng = "7.10.2"
 junit5 = "5.10.2"
 junit-platform = "1.10.2"
@@ -11,6 +15,12 @@ cpd = "4.0.22"
 bnd = "7.2.3"
 
 [libraries]
+jackson-databind = { module = "tools.jackson.core:jackson-databind", version.ref = "jackson" }
+jackson-module-kotlin = { module = "tools.jackson.module:jackson-module-kotlin", version.ref = "jackson" }
+jackson-dataformat-toml = { module = "tools.jackson.dataformat:jackson-dataformat-toml", version.ref = "jackson" }
+commons-configuration2 = { module = "org.apache.commons:commons-configuration2", version.ref = "commons-configuration2" }
+javaparser-core = { module = "com.github.javaparser:javaparser-core", version.ref = "javaparser" }
+commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
 testng = { group = "org.testng", name = "testng", version.ref = "testng" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }

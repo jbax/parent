@@ -6,7 +6,7 @@ Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 
 ## Part 1: Opt-in static analysis and coverage
 
-@@LINK(testing-conventions.gradle.kts) and @@LINK(static-analysis-conventions.gradle.kts) keep `:test` runs lightweight:
+@@LINK(TestingConventionsPlugin.kt) and @@LINK(StaticAnalysisConventionsPlugin.kt) keep `:test` runs lightweight:
 
 - JaCoCo bytecode instrumentation activates only when you request a `jacoco*` task (for example `./gradlew :text:test :text:jacocoTestReport` or `./gradlew test jacocoRootReport`)
 - SpotBugs (`spotbugsMain`) and PMD copy/paste detection (`cpdCheck`) run only when requested

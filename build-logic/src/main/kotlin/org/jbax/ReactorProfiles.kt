@@ -12,7 +12,6 @@ import org.gradle.api.tasks.*
 import org.gradle.api.tasks.options.*
 import org.gradle.api.tasks.testing.*
 import java.io.*
-import java.lang.reflect.*
 import java.time.*
 import java.util.concurrent.*
 
@@ -97,12 +96,6 @@ private fun explicitlyTargetedModules(taskNames: List<String>): Set<String> =
 internal fun invokedProfileNames(requestedTasks: List<String>, profiles: Map<String, ReactorProfile>): List<String> =
 	requestedTasks.map { it.substringAfterLast(':') }.filter { it in profiles }.distinct()
 
-private fun startParameterOptionBoolean(gradle: Gradle, getterName: String): Boolean? = runCatching {
-	val sp = gradle.startParameter
-	val valueObj = sp.javaClass.getMethod(getterName).invoke(sp) ?: return@runCatching null
-	valueObj.javaClass.getMethod("get").invoke(valueObj) as? Boolean
-}.getOrNull()
-
 private val START_PARAM_FLAG_CHECKS: Map<String, (StartParameter) -> Boolean> = mapOf(
 	"--rerun-tasks" to StartParameter::isRerunTasks,
 	"--dry-run" to StartParameter::isDryRun,
@@ -152,21 +145,6 @@ internal fun isCliFlagActive(gradle: Gradle, rawFlag: String, systemPropertyLook
 		lower.startsWith("--warning-mode=") -> sp.warningMode.name.equals(lower.removePrefix("--warning-mode="), ignoreCase = true)
 		else -> hasTaskRequestFlag(gradle, flag)
 	}
-}
-
-/// True when the current build is running without a reusable Gradle daemon (`--no-daemon` or `-Dorg.gradle.daemon=false`).
-internal fun isSingleUseDaemon(gradle: Gradle, systemPropertyLookup: (String) -> String? = System::getProperty): Boolean {
-	val daemonProp = gradle.startParameter.systemPropertiesArgs["org.gradle.daemon"] ?: systemPropertyLookup("org.gradle.daemon")
-	if (daemonProp?.trim().equals("false", ignoreCase = true)) return true
-	return runCatching {
-		val loader = gradle.javaClass.classLoader
-		val gradleInternal = Class.forName("org.gradle.api.internal.GradleInternal", false, loader)
-		val serviceRegistry = Class.forName("org.gradle.internal.service.ServiceRegistry", false, loader)
-		val scanInfoClass = Class.forName("org.gradle.launcher.daemon.server.scaninfo.DaemonScanInfo", false, loader)
-		val services = gradleInternal.getMethod("getServices").invoke(gradle)
-		val scanInfo = serviceRegistry.getMethod("find", Type::class.java).invoke(services, scanInfoClass)
-		if (scanInfo != null) scanInfoClass.getMethod("isSingleUse").invoke(scanInfo) as? Boolean ?: false else false
-	}.getOrDefault(false)
 }
 
 internal fun profileLockedException(detail: String): GradleException = GradleException("$PROFILE_LOCKED_PREFIX: $detail")
@@ -221,12 +199,19 @@ private fun resolveBaseAndExtensionProfilesFiles(rootDir: File, configValues: Ma
 private fun siblingLocalProfilesFile(mainFile: File): File =
 	mainFile.parentFile / if (mainFile.name.endsWith(".properties")) mainFile.name.removeSuffix(".properties") + ".local.properties" else mainFile.name + ".local"
 
-/// Loads all profiles from `profiles.properties` (plus local overlays and `-D`/`-P` overrides). Profile entries
-/// coming from `reactor.extensions.dir` folders merge in declaration order and fail when two folders disagree.
-internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String> = emptyMap(), projectProperties: Map<String, String> = emptyMap(), applyCli: Boolean = true): Map<String, ReactorProfile> {
+/// Raw profile property entries loaded from disk before CLI overrides or parsing.
+internal data class RawProfileLayer(
+	val rawEntries: Map<String, String>,
+	val primaryPath: String?,
+	val declaredProfileNames: Set<String>,
+	val lockedProfileNames: Set<String>,
+	val lockedModulePairs: Set<Pair<String, String>>
+)
+
+internal fun readRawProfileLayer(rootDir: File, configValues: Map<String, String>): RawProfileLayer {
 	val (baseFiles, extFiles) = resolveBaseAndExtensionProfilesFiles(rootDir, configValues)
 	val allFiles = baseFiles + extFiles
-	if (allFiles.isEmpty()) return emptyMap()
+	if (allFiles.isEmpty()) return RawProfileLayer(emptyMap(), null, emptySet(), emptySet(), emptySet())
 
 	val rawEntries = LinkedHashMap<String, String>()
 	baseFiles.forEach { file -> readPropertiesFile(file).forEach { (k, v) -> rawEntries[k] = stripInlineComment(v) } }
@@ -247,27 +232,48 @@ internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String
 			}
 		}
 	}
+	return RawProfileLayer(rawEntries, allFiles.first().path, declaredProfileNames, lockedProfileNames, lockedModulePairs)
+}
+
+internal fun parseProfileLayer(
+	layer: RawProfileLayer,
+	configValues: Map<String, String>,
+	projectProperties: Map<String, String> = emptyMap(),
+	applyCli: Boolean = true,
+	systemProperties: Map<String, String>? = null
+): Map<String, ReactorProfile> {
+	val primaryPath = layer.primaryPath ?: return emptyMap()
+	val rawEntries = LinkedHashMap(layer.rawEntries)
+	val lockedProfileNames = buildSet {
+		addAll(layer.lockedProfileNames)
+		if (configValues.optionalBoolean(ReactorConfig.KEY_PROFILE_LOCK)) configValues.trimmed(ReactorConfig.KEY_PROFILE)?.let(::add)
+	}
 
 	if (applyCli) {
 		fun applyProfileOverride(key: String, value: String) {
 			val dot = key.indexOf('.')
 			if (dot <= 0) return
 			val profileName = key.substring(0, dot)
-			if (profileName !in declaredProfileNames) return
+			if (profileName !in layer.declaredProfileNames) return
 			if (profileName in lockedProfileNames) throw profileLockedException("Profile '$profileName' is locked and cannot be overridden via CLI property '$key'.")
 			val rest = key.substring(dot + 1)
 			val modDot = rest.indexOf('.')
 			if (modDot > 0) {
 				val mod = rest.substring(0, modDot)
-				if ((profileName to mod) in lockedModulePairs) throw profileLockedException("Profile '$profileName' (module ':$mod') is locked and cannot be overridden via CLI property '$key'.")
+				if ((profileName to mod) in layer.lockedModulePairs) throw profileLockedException("Profile '$profileName' (module ':$mod') is locked and cannot be overridden via CLI property '$key'.")
 			}
 			rawEntries[key] = stripInlineComment(value)
 		}
-		System.getProperties().stringPropertyNames().forEach { key -> applyProfileOverride(key, System.getProperty(key)) }
+		if (systemProperties != null) {
+			systemProperties.forEach(::applyProfileOverride)
+		} else {
+			System.getProperties().stringPropertyNames()
+				.filter { key -> val dot = key.indexOf('.'); dot > 0 && key.substring(0, dot) in layer.declaredProfileNames }
+				.forEach { key -> applyProfileOverride(key, System.getProperty(key)) }
+		}
 		projectProperties.forEach(::applyProfileOverride)
 	}
 
-	val primaryPath = allFiles.first().path
 	val grouped = LinkedHashMap<String, MutableMap<String, String>>()
 	val moduleGrouped = LinkedHashMap<String, MutableMap<String, MutableMap<String, String>>>()
 	rawEntries.forEach { (fullKey, value) ->
@@ -319,19 +325,10 @@ internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String
 	}
 }
 
-internal fun cachedReactorProfiles(gradle: Gradle, rootDir: File, config: ReactorConfig): Map<String, ReactorProfile> {
-	val configValues = config.allValues()
-	val projectProps = gradle.startParameter.projectProperties
-	val baseKey = listOf(sortedPropertiesKey(projectProps), configValues[ReactorConfig.KEY_PROFILES_FILE].orEmpty(), configValues[ReactorConfig.KEY_EXTENSIONS_DIR].orEmpty(), configValues[ReactorConfig.KEY_PROFILE].orEmpty(), configValues[ReactorConfig.KEY_PROFILE_LOCK].orEmpty()).joinToString("|")
-	val watched = (baseProfilesFiles(rootDir, configValues) + extensionDirectories(rootDir, configValues).map { it / localReactorProfilesFileName }).distinct()
-	return cachedOnGradle(
-		gradle = gradle,
-		cacheKey = "profiles:${rootDir.canonicalPath}",
-		extraKey = { profiles -> "$baseKey|${systemPropertiesKey { it.substringBefore('.') in profiles.keys }}" },
-		watchedFiles = { watched },
-		compute = { loadReactorProfiles(rootDir, configValues, projectProps) }
-	)
-}
+/// Loads all profiles from `profiles.properties` (plus local overlays and `-D`/`-P` overrides). Profile entries
+/// coming from `reactor.extensions.dir` folders merge in declaration order and fail when two folders disagree.
+internal fun loadReactorProfiles(rootDir: File, configValues: Map<String, String> = emptyMap(), projectProperties: Map<String, String> = emptyMap(), applyCli: Boolean = true): Map<String, ReactorProfile> =
+	parseProfileLayer(readRawProfileLayer(rootDir, configValues), configValues, projectProperties, applyCli)
 
 /// Validates that `profileName` is declared in the reactor's profiles files.
 internal fun validateProfileName(rootDir: File, configValues: Map<String, String>, profileName: String) {
@@ -353,23 +350,20 @@ internal fun resolveActiveProfile(profiles: Map<String, ReactorProfile>, configV
 	return invokedNames.firstOrNull()?.let { profiles[it] } ?: profiles[DEFAULT_PROFILE_NAME]
 }
 
-internal fun resolveActiveProfileForProject(project: Project): ReactorProfile? {
-	val config = project.rootProject.getReactorConfig()
-	return resolveActiveProfile(cachedReactorProfiles(project.gradle, project.rootDir, config), config.allValues(), project.gradle.startParameter.taskNames)
-}
+internal fun resolveActiveProfileForProject(project: Project): ReactorProfile? = cachedReactorBuildState(project.gradle, project.rootDir).activeProfile
 
 /// Shared wall-clock budget tracker for an active profile with `<profile>.timeout`.
 abstract class ProfileBudgetService : BuildService<ProfileBudgetService.Params> {
 	interface Params : BuildServiceParameters {
 		val profileName: Property<String>
 		val timeoutMillis: Property<Long>
-		val startNanos: Property<Long>
 	}
 
+	private val startedNanos = System.nanoTime()
 	private val taskStarts = ConcurrentHashMap<String, Long>()
 	private val taskDurationsMs = ConcurrentHashMap<String, Long>()
 
-	fun elapsedMillis(): Long = (System.nanoTime() - parameters.startNanos.get()) / 1_000_000L
+	fun elapsedMillis(): Long = (System.nanoTime() - startedNanos) / 1_000_000L
 	fun remainingMillis(): Long = parameters.timeoutMillis.get() - elapsedMillis()
 	fun recordTaskStart(taskPath: String) { taskStarts[taskPath] = System.nanoTime() }
 
@@ -423,9 +417,9 @@ abstract class ProfileTask : DefaultTask() {
 
 /// Registers shorthand tasks for all configured profiles and installs guard + timeout enforcement.
 fun Project.registerReactorProfiles(isRoot: Boolean) {
-	val buildStartNanos = rootProject.getOrPutExtra("reactorBuildStartNanos") { System.nanoTime() }
-	val config = rootProject.getReactorConfig()
-	val profiles = cachedReactorProfiles(gradle, rootDir, config)
+	val state = cachedReactorBuildState(gradle, rootDir)
+	val config = state.rootConfig
+	val profiles = state.profiles
 	if (profiles.isEmpty()) return
 
 	val targetPath = project.path
@@ -473,7 +467,7 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 
 	if (!isRoot) return
 
-	val activeProfile = resolveActiveProfile(profiles, config.allValues(), gradle.startParameter.taskNames) ?: return
+	val activeProfile = state.activeProfile ?: return
 	val pinnedProfile = config.profile != null
 	val pinnedLock = pinnedProfile && config.profileLocked
 	val effectiveLocked = activeProfile.locked || pinnedLock
@@ -488,7 +482,6 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 		gradle.sharedServices.registerIfAbsent("reactorProfileBudget", ProfileBudgetService::class.java) {
 			parameters.profileName.set(activeProfile.name)
 			parameters.timeoutMillis.set(timeout.toMillis())
-			parameters.startNanos.set(buildStartNanos)
 		}
 	}
 
@@ -632,29 +625,29 @@ private fun enforceDirectTestRules(profile: ReactorProfile, locked: Boolean, dir
 	}
 	if (profile.allowsAllTests()) return
 	val unfilteredTests = directTests.filter { t ->
-		val cliPatterns = runCatching {
-			t.filter.javaClass.methods.firstOrNull { it.name == "getCommandLineIncludePatterns" && it.parameterCount == 0 }?.invoke(t.filter) as? Collection<*>
-		}.getOrNull().orEmpty()
-		cliPatterns.isEmpty() && t.filter.includePatterns.isEmpty()
+		commandLineTestIncludePatterns(t.filter).isEmpty() && t.filter.includePatterns.isEmpty()
 	}
 	if (unfilteredTests.isNotEmpty()) fail("Profile '${profile.name}' requires filtered tests (${profile.name}.choose=${profile.choose.map { it.raw }.csv()}); unfiltered test task(s) rejected: ${unfilteredTests.map { it.path }.csv()}.")
 }
 
 private fun attachBudgetHooks(budgetServiceProvider: Provider<ProfileBudgetService>, graphTasks: List<Task>) {
-	val service = budgetServiceProvider.get()
 	graphTasks.forEach { task ->
+		val taskPath = task.path
+		task.usesService(budgetServiceProvider)
 		task.doFirst {
-			service.checkBeforeTask(task.path)
-			if (task is Test) {
+			val service = budgetServiceProvider.get()
+			service.checkBeforeTask(taskPath)
+			if (this is Test) {
 				val remainingDuration = Duration.ofMillis(service.remainingMillis().coerceAtLeast(1000L))
-				val existing = task.timeout.orNull
-				if (existing == null || remainingDuration < existing) task.timeout.set(remainingDuration)
+				val existing = timeout.orNull
+				if (existing == null || remainingDuration < existing) timeout.set(remainingDuration)
 			}
-			service.recordTaskStart(task.path)
+			service.recordTaskStart(taskPath)
 		}
 		task.doLast {
-			service.recordTaskFinish(task.path)
-			service.checkAfterTask(task.path)
+			val service = budgetServiceProvider.get()
+			service.recordTaskFinish(taskPath)
+			service.checkAfterTask(taskPath)
 		}
 	}
 }

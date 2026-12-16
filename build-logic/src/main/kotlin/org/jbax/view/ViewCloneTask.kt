@@ -66,7 +66,7 @@ abstract class ViewCloneTask : ViewTask() {
 		val isSessionRequest = target.text != null || batches.text != null || count.text != null ||
 			session.text != null || repos.text != null || setupCmd.text != null ||
 			verifyCmd.text != null || preMergeCmd.text != null ||
-			(sourceView.text == null && caller != null && currentView(caller) == null)
+			(sourceView.text == null && caller != null && findEnclosingView(caller) == null)
 
 		if (isSessionRequest) {
 			val targetDir = target.text?.let { resolvePath(callerBaseDir(), it) } ?: caller ?: taskModulesRoot
@@ -95,7 +95,7 @@ abstract class ViewCloneTask : ViewTask() {
 	/// Existing `.view.json` reactor view-clone scaffolding (kept isolated from generic Git sessions).
 	private fun cloneReactorSharedView(root: File) {
 		val argsUsage = "--source-view=<name|path> --slug=<slug> [--branch=<name>] [--base=<rev>] [--profile=<name>] [--lock-profile] [--views-root=<dir>]"
-		val sourceValue = sourceView.text ?: currentView(explicitCallerDir() ?: taskProjectDir)?.path
+		val sourceValue = sourceView.text ?: callerOrProjectView()?.path
 			?: fail("${viewUsage("viewClone", argsUsage)}\n${availableLine("Shared views", availableViews(root, setOf(ReactorViewKind.SHARED)))}")
 		val slugValue = requireSlugOption(slug, "viewClone", argsUsage)
 		val explicitBranch = branch.text?.also(::validateBranchName)
@@ -114,26 +114,8 @@ abstract class ViewCloneTask : ViewTask() {
 		val stamp = LocalDateTime.now().format(VIEW_STAMP_FORMAT)
 		val targetBranch = explicitBranch ?: "view/$stamp-$slugValue"
 		val sourceParticipants = manifest.participants.associateBy { it.name }
-		val created = mutableListOf<Pair<File, File>>()
-		val createdBranches = mutableListOf<File>()
-		val cloneParticipants = mutableListOf<JsonDocument>()
+		val cloneParticipants = mutableListOf<ViewParticipant>()
 		var hasNestedBuild = false
-
-		fun addParticipantWorktree(name: String, kind: String, repo: File, worktree: File, label: String, module: String? = null) {
-			val git = GitRepo(repo)
-			git.requireGitRepo("$label is not a Git repository: $repo")
-			val participantBase = git.resolveBase(base.orNull)
-			if (explicitBranch != null && git.branchExists(targetBranch)) {
-				git.addWorktree(worktree, targetBranch)
-				created += repo to worktree
-			} else {
-				git.addWorktree(worktree, participantBase, newBranch = targetBranch)
-				created += repo to worktree
-				createdBranches += repo
-			}
-			if (kind == ViewParticipant.KIND_NESTED_BUILD) hasNestedBuild = true
-			cloneParticipants += participantJson(name, kind, repo, worktree, base = participantBase, branch = targetBranch, module = module)
-		}
 
 		val monorepoRoot = if (plan.modules.none { (sourceModules / it).gitDir.exists() }) GitRepo(sourceModules).showTopLevel() else null
 		val monorepoSubpath = monorepoRoot?.let { repoRoot ->
@@ -145,15 +127,37 @@ abstract class ViewCloneTask : ViewTask() {
 			else -> targetDir / "repo/$monorepoSubpath"
 		}
 
-		val buildDefSource = resolveBuildDefinitionSource(root, source)
-		try {
+		val buildDefSource = resolveBuildDefinitionSource(source, sourceViewProps)
+		WorktreeProvisioningTx().run(targetDir = targetDir) { tx ->
+			fun addParticipantWorktree(name: String, kind: String, repo: File, worktree: File, label: String, module: String? = null) {
+				val git = GitRepo(repo)
+				git.requireGitRepo("$label is not a Git repository: $repo")
+				val participantBase = git.resolveBase(base.orNull)
+				if (explicitBranch != null && git.branchExists(targetBranch)) {
+					tx.addWorktree(repo, worktree, targetBranch)
+				} else {
+					tx.addWorktree(repo, worktree, participantBase, newBranch = targetBranch)
+				}
+				if (kind == ViewParticipant.KIND_NESTED_BUILD) hasNestedBuild = true
+				cloneParticipants += ViewParticipant(
+					name = name,
+					kind = kind,
+					repo = repo,
+					worktree = worktree,
+					baseRef = participantBase,
+					branch = targetBranch,
+					module = module
+				)
+			}
+
 			if (buildDefSource != source) {
-				copyBuildDefinition(buildDefSource, targetDir)
+				copyBuildDefinition(buildDefSource, targetDir, dirs = listOf(ReactorConfig.DIR_GRADLE))
 				val heap = readPropertiesFile(source.gradlePropsFile).trimmed("org.gradle.jvmargs")
 					?: readPropertiesFile(buildDefSource.gradlePropsFile).trimmed("org.gradle.jvmargs").orEmpty()
-				writeViewBuildFilesWithRefreshHook(buildDefSource, root, targetDir, slugValue, heap)
+				ViewRefreshSync.writeViewBuildFiles(buildDefSource, targetDir, heap)
 			} else {
-				copyBuildDefinition(source, targetDir, BUILD_DEF_FILES)
+				val dirsToCopy = if (sourceViewProps.trimmed(ReactorConfig.KEY_VIEW_PARENT_DIR) != null) listOf(ReactorConfig.DIR_GRADLE) else listOf(ReactorConfig.DIR_GRADLE, ReactorConfig.DIR_BUILD_LOGIC)
+				copyBuildDefinition(source, targetDir, BUILD_DEF_FILES, dirs = dirsToCopy)
 			}
 			if (monorepoRoot != null) {
 				val worktreeDir = if (monorepoSubpath.isEmpty()) targetDir.modulesDir else targetDir / "repo"
@@ -170,37 +174,32 @@ abstract class ViewCloneTask : ViewTask() {
 			privateSources.forEach { (module, tests) ->
 				addParticipantWorktree(tests.name, ViewParticipant.KIND_PRIVATE_TESTS, tests, targetDir.testsDir / tests.name, "Private test participant", module)
 			}
-			writeProperties(sourceViewProps, targetDir, effectiveModulesDir, manifest, slugValue, stamp, targetBranch, privateSources.isNotEmpty(), profileSelection)
-			if (buildDefSource == source) rewriteRefreshHook(root, source, targetDir, slugValue)
-			if (hasNestedBuild) wireNestedBuildScaffold(targetDir, taskConfig.buildDir, copyFromTarget = true)
-			writeManifest(targetDir, JsonDocument.create()
-				.set(FIELD_SCHEMA, 1)
-				.set(FIELD_KIND, ReactorViewKind.WORKTREE.id)
-				.set(FIELD_VIEW, slugValue)
-				.set(FIELD_SOURCE_VIEW, manifest.view)
-				.set(FIELD_TARGETS, manifest.targets)
-				.set(FIELD_MODE, manifest.mode)
-				.set(FIELD_MODULES_DIR, effectiveModulesDir.path)
-				.set(FIELD_REACTOR_MODULES_DIR, sourceModules.path)
-				.set(FIELD_MODULES, plan.modules)
-				.set(FIELD_ORDER, plan.order)
-				.set(FIELD_CYCLES, plan.cycles)
-				.set(FIELD_PLAN_HASH, plan.planHash)
-				.set(FIELD_BRANCH, targetBranch)
-				.set(FIELD_TIMESTAMP, stamp)
-				.set(FIELD_CREATED_AT, OffsetDateTime.now().toString())
-				.set(FIELD_PARTICIPANTS, cloneParticipants)
-				.set(FIELD_RETIRED, emptyList<String>())
-				.set(FIELD_RETIRED_PARTICIPANTS, emptyList<Map<String, Any?>>()))
+			val parentDirForRefresh = if (buildDefSource != source) buildDefSource else sourceViewProps.trimmed(ReactorConfig.KEY_VIEW_PARENT_DIR)?.let { resolvePath(source, it).ifDir() }
+			writeProperties(sourceViewProps, targetDir, effectiveModulesDir, manifest, slugValue, stamp, targetBranch, privateSources.isNotEmpty(), parentDirForRefresh, profileSelection)
+			if (hasNestedBuild) wireNestedBuildScaffold(targetDir, taskConfig.buildDir, copyFromTarget = true, externalBuildLogic = parentDirForRefresh?.buildLogicDir?.ifDir())
+			ViewManifest(
+				view = slugValue,
+				rawKind = ReactorViewKind.WORKTREE.id,
+				sourceView = manifest.view,
+				mode = manifest.mode,
+				branch = targetBranch,
+				timestamp = stamp,
+				modulesDir = effectiveModulesDir,
+				reactorModulesDir = sourceModules,
+				targets = manifest.targets,
+				modules = plan.modules,
+				order = plan.order,
+				cycles = plan.cycles,
+				planHash = plan.planHash,
+				createdAt = OffsetDateTime.now().toString(),
+				participants = cloneParticipants
+			).save(targetDir)
 			logger.lifecycle("View clone ready: {}", targetDir.absolutePath)
 			logger.lifecycle("Branch: {}", targetBranch)
-		} catch (e: Exception) {
-			rollbackWorktrees(created, targetDir, root, slugValue, createdBranches, targetBranch)
-			throw e
 		}
 	}
 
-	private fun writeProperties(sourceViewProps: Map<String, String>, targetDir: File, effectiveModulesDir: File, manifest: ViewManifest, slugValue: String, stamp: String, branch: String, hasPrivateTests: Boolean, profileSelection: ViewProfileSelection) {
+	private fun writeProperties(sourceViewProps: Map<String, String>, targetDir: File, effectiveModulesDir: File, manifest: ViewManifest, slugValue: String, stamp: String, branch: String, hasPrivateTests: Boolean, parentDirForRefresh: File?, profileSelection: ViewProfileSelection) {
 		val props = linkedMapOf(
 			ReactorConfig.KEY_NAME to "$slugValue-view",
 			ReactorConfig.KEY_VIEW to manifest.targets.csv(","),
@@ -209,16 +208,17 @@ abstract class ViewCloneTask : ViewTask() {
 			ReactorConfig.KEY_VIEW_BRANCH to branch,
 			ReactorConfig.KEY_VERSION_QUALIFIER to "$stamp-$slugValue"
 		).apply {
+			if (parentDirForRefresh != null) put(ReactorConfig.KEY_VIEW_PARENT_DIR, parentDirForRefresh.absoluteFile.unixPath)
 			if (manifest.mode == ReactorViewPlanner.MODE_DEPENDENTS) put(ReactorConfig.KEY_VIEW_DEPENDENTS, "true")
 			if (hasPrivateTests) put(ReactorConfig.KEY_PRIVATE_TEST_ROOT, ReactorConfig.DIR_TESTS)
 			applySharedViewSettings(profileSelection, fallbackProps = sourceViewProps)
 		}
-		writeProperties(targetDir, props)
+		writePropertiesFile(targetDir.viewPropsFile, props)
 	}
 
-	private fun resolveBuildDefinitionSource(root: File, source: File): File {
-		val hookedParent = readRefreshHookParent(root.refreshHookFile(source.name))
-		if (hookedParent != null && hookedParent.settingsFile.isFile) return hookedParent
+	private fun resolveBuildDefinitionSource(source: File, sourceViewProps: Map<String, String>): File {
+		val configuredParent = sourceViewProps.trimmed(ReactorConfig.KEY_VIEW_PARENT_DIR)?.let { resolvePath(source, it).ifDir() }
+		if (configuredParent != null && configuredParent.settingsFile.isFile) return configuredParent
 		if (currentView(taskRootDir) == null && taskRootDir.settingsFile.isFile && (taskRootDir.buildLogicDir.isDirectory || taskRootDir.gradleDir.isDirectory)) {
 			return taskRootDir
 		}

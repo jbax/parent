@@ -2,6 +2,8 @@ package org.jbax
 
 import org.gradle.api.*
 import org.gradle.api.artifacts.*
+import org.gradle.api.file.*
+import org.gradle.api.provider.*
 import org.gradle.jvm.tasks.*
 import org.jbax.view.*
 import java.io.*
@@ -77,15 +79,15 @@ internal fun resolveMavenLocalDir(): File = System.getProperty("maven.repo.local
 /// Writes module-relative artifact metadata alongside the built JAR (`<artifactId>-<version>.reactor-artifact.properties`).
 internal fun writeReactorArtifactMetadata(libsDir: File, moduleName: String, group: String, artifactId: String, version: String, jarName: String?, testJarName: String?, moduleDeps: Map<String, String>) {
 	val formattedDeps = moduleDeps.takeIf { it.isNotEmpty() }?.entries?.sortedBy { it.key }?.joinToString(",") { "${it.key}:${it.value}" }
-	PropertiesFile.read(libsDir / "$artifactId-$version$ARTIFACT_METADATA_SUFFIX")
-		.set("module", moduleName)
-		.set("group", group)
-		.set("artifactId", artifactId)
-		.set("version", version)
-		.setIfNotBlank("jar", jarName)
-		.setIfNotBlank("testJar", testJarName)
-		.setIfNotBlank("deps", formattedDeps)
-		.save()
+	editPropertiesFile(libsDir / "$artifactId-$version$ARTIFACT_METADATA_SUFFIX") {
+		setProperty("module", moduleName)
+		setProperty("group", group)
+		setProperty("artifactId", artifactId)
+		setProperty("version", version)
+		if (!jarName.isNullOrBlank()) setProperty("jar", jarName)
+		if (!testJarName.isNullOrBlank()) setProperty("testJar", testJarName)
+		if (!formattedDeps.isNullOrBlank()) setProperty("deps", formattedDeps)
+	}
 }
 
 internal fun parseRecordedModuleDeps(raw: String?): Map<String, String?> {
@@ -136,6 +138,32 @@ internal fun findTestArtifactJar(searchLibsDirs: List<File>, mavenLocalDir: File
 	return searchLibsDirs.firstNotNullOfOrNull { (it / expectedName).ifFile() } ?: (mavenLocalArtifactDir(mavenLocalDir, group, artifactId) / "$version/$expectedName").ifFile()
 }
 
+private fun Jar.registerArtifactMetadata(
+	libsDirProvider: Provider<Directory>,
+	moduleName: String,
+	groupProp: Property<String>,
+	artifactIdProp: Property<String>,
+	versionProp: Property<String>,
+	moduleDepsProp: MapProperty<String, String>,
+	isTestJar: Boolean
+) {
+	val archiveName = archiveFileName
+	val metadataFile = libsDirProvider.zip(artifactIdProp.zip(versionProp) { id, ver -> "$id-$ver$ARTIFACT_METADATA_SUFFIX" }) { dir, fileName -> dir.file(fileName) }
+	localState.register(metadataFile)
+	doLast {
+		writeReactorArtifactMetadata(
+			libsDirProvider.file,
+			moduleName,
+			groupProp.get(),
+			artifactIdProp.get(),
+			versionProp.get(),
+			if (isTestJar) null else archiveName.orNull,
+			if (isTestJar) archiveName.orNull else null,
+			moduleDepsProp.get()
+		)
+	}
+}
+
 /// Wires artifact metadata generation and the `publishDepsToMavenLocal` helper task on each module.
 fun Project.configureModuleBinaryMetadata() {
 	val moduleName = project.name
@@ -152,17 +180,15 @@ fun Project.configureModuleBinaryMetadata() {
 		moduleDepsProp.set(directMainProjectDependencies().associate { it.name to it.version.toString() }); moduleDepsProp.finalizeValue()
 	}
 
-	fun Jar.registerArtifactMetadata(isTestJar: Boolean) {
-		val archiveName = archiveFileName
-		doLast {
-			writeReactorArtifactMetadata(libsDirProvider.file, moduleName, groupProp.get(), artifactIdProp.get(), versionProp.get(), if (isTestJar) null else archiveName.orNull, if (isTestJar) archiveName.orNull else null, moduleDepsProp.get())
-		}
-	}
-
 	afterEvaluate {
-		tasks.matching { it.name == "jar" || (it.name == "shadowJar" && configurations.findByName("shadeBundle")?.dependencies?.isNotEmpty() == true) }
-			.configureEach { if (this is Jar) registerArtifactMetadata(isTestJar = false) }
-		tasks.matching { it.name == "testJar" }.configureEach { if (this is Jar) registerArtifactMetadata(isTestJar = true) }
+		val hasShadeBundle = configurations.findByName("shadeBundle")?.dependencies?.isNotEmpty() == true
+		tasks.withType(Jar::class.java).configureEach {
+			when (name) {
+				"jar" -> registerArtifactMetadata(libsDirProvider, moduleName, groupProp, artifactIdProp, versionProp, moduleDepsProp, isTestJar = false)
+				"shadowJar" -> if (hasShadeBundle) registerArtifactMetadata(libsDirProvider, moduleName, groupProp, artifactIdProp, versionProp, moduleDepsProp, isTestJar = false)
+				"testJar" -> registerArtifactMetadata(libsDirProvider, moduleName, groupProp, artifactIdProp, versionProp, moduleDepsProp, isTestJar = true)
+			}
+		}
 	}
 
 	if (tasks.findByName("publishDepsToMavenLocal") == null) {
@@ -170,24 +196,26 @@ fun Project.configureModuleBinaryMetadata() {
 			group = "publishing"
 			description = "Publishes all transitive reactor project dependencies of this module to mavenLocal (and builds their testJar when enabled)."
 		}
-		gradle.projectsEvaluated {
-			val visited = LinkedHashSet<String>()
-			fun collectDeps(proj: Project) {
-				proj.configurations.forEach { cfg ->
-					cfg.dependencies.withType(ProjectDependency::class.java).forEach { dep ->
-						val target = rootProject.findProject(dep.path) ?: return@forEach
-						if (target.path != project.path && visited.add(target.path)) collectDeps(target)
+		publishDeps.configure {
+			dependsOn(provider {
+				val visited = LinkedHashSet<String>()
+				fun collectDeps(proj: Project) {
+					proj.configurations.forEach { cfg ->
+						cfg.dependencies.withType(ProjectDependency::class.java).forEach { dep ->
+							val target = rootProject.findProject(dep.path) ?: return@forEach
+							if (target.path != project.path && visited.add(target.path)) collectDeps(target)
+						}
 					}
 				}
-			}
-			collectDeps(project)
-			publishDeps.configure {
-				visited.forEach { depPath ->
-					val depProject = rootProject.findProject(depPath) ?: return@forEach
-					if (depProject.tasks.findByName("publishToMavenLocal") != null) dependsOn("$depPath:publishToMavenLocal")
-					if (depProject.tasks.findByName("testJar") != null) dependsOn("$depPath:testJar")
+				collectDeps(project)
+				visited.flatMap { depPath ->
+					val depProject = rootProject.findProject(depPath) ?: return@flatMap emptyList()
+					buildList {
+						if (depProject.tasks.findByName("publishToMavenLocal") != null) add("$depPath:publishToMavenLocal")
+						if (depProject.tasks.findByName("testJar") != null) add("$depPath:testJar")
+					}
 				}
-			}
+			})
 		}
 	}
 }

@@ -51,7 +51,7 @@ class ModuleCustomTaskGuardTest {
 			apply(from = "extra.gradle.kts")
 			"""
 		)
-		val found = findDeclaredCustomTasks(buildFile)
+		val found = BuildScriptInspector.findCustomTasks(buildFile)
 		assertEquals(
 			listOf(
 				"directReg",

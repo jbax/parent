@@ -121,7 +121,7 @@ Examples below use `reactor.release.tag.format={module}_jdk{jdk}.{version}` on J
 
 ### Step 1: Generate the release manifest
 
-Run [releaseManifest](../build-logic/src/main/kotlin/org/jbax/reactor-conventions.gradle.kts) from `parent/`:
+Run [releaseManifest](../build-logic/src/main/kotlin/org/jbax/ReactorRootTasks.kt) from `parent/`:
 
 ```bash
 ./gradlew releaseManifest \
@@ -198,7 +198,7 @@ Builds compile with the JDK in [gradle/libs.versions.toml](../gradle/libs.versio
 When `targetJdk` is below `reactor.baseline.jdk`:
 
 1. `compileJava` passes `--release 21` (keep syntax backports on a `backport/jdk21` branch if needed)
-2. [testing-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/testing-conventions.gradle.kts) runs `test` on a JDK 21 toolchain (pass `-Preactor.test.use-build-jdk=true` to run tests on the build JDK)
+2. [TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) runs `test` on a JDK 21 toolchain (pass `-Preactor.test.use-build-jdk=true` to run tests on the build JDK)
 3. `javadoc` stays on the latest build JDK for Java 23+ markdown javadoc (`///`)
 4. Published artifacts append `-jdk21` (`text-jdk21`, `text-jdk21-shaded.jar` when `ext["shade"] = true`), rewrite same-group internal pom dependencies to `*-jdk21`, and disable `.module` metadata (inspect with `./gradlew -PtargetJdk=21 :text:generatePomFileForMavenPublication`)
 
@@ -292,7 +292,7 @@ signing.password=pgp-passphrase
 
 ## Part 6: Keeping private tests separate, public exports, and CI
 
-Place private test suites in a sibling `<module>-tests` folder with `src/test/java` and `src/test/resources`. [testing-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/testing-conventions.gradle.kts) attaches them during test runs while excluding them from published jars. Customize locations with `reactor.test.private.root`, `reactor.test.private.suffix`, or `reactor.test.private.dir.<module>`.
+Place private test suites in a sibling `<module>-tests` folder with `src/test/java` and `src/test/resources`. [TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) attaches them during test runs while excluding them from published jars. Customize locations with `reactor.test.private.root`, `reactor.test.private.suffix`, or `reactor.test.private.dir.<module>`.
 
 ### Exporting a clean public folder
 

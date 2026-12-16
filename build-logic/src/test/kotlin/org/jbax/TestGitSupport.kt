@@ -3,7 +3,6 @@ package org.jbax
 import com.github.tomakehurst.wiremock.*
 import com.github.tomakehurst.wiremock.client.WireMock.*
 import com.github.tomakehurst.wiremock.core.*
-import groovy.json.*
 import org.gradle.api.*
 import org.gradle.testfixtures.*
 import org.gradle.testkit.runner.*
@@ -175,7 +174,7 @@ internal fun File.writeSharedViewManifest(
 		"createdAt" to "2026-01-01T00:00:00Z",
 		"participants" to participants.map { (pName, repo, kind) -> mapOf("name" to pName, "kind" to kind, "repo" to repo.path, "git" to true) }
 	)
-	File(this, ".view.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
+	File(this, ".view.json").writeUtf8(toJson(manifest))
 }
 
 internal fun File.writeSharedViewManifest(modulesDir: File, vararg moduleRepos: Pair<String, File>, targets: List<String> = listOf(moduleRepos.last().first)) {
@@ -187,6 +186,17 @@ internal fun File.gitInitAndCommit(message: String = "fixture", branch: String? 
 	if (branch != null) repo.run("init", "-q", "-b", branch) else repo.run("init", "-q")
 	repo.commitAll(message)
 	return repo
+}
+
+internal fun File.initInternalModule(name: String, extraBuild: String = ""): File =
+	dir("modules/$name").apply { writeFile("build.gradle.kts", "plugins { id(\"org.jbax.internal-conventions\") }\n$extraBuild") }
+
+internal fun captureStdout(block: () -> Unit): String {
+	val orig = System.out
+	val buf = ByteArrayOutputStream()
+	System.setOut(PrintStream(buf, true, Charsets.UTF_8))
+	try { block() } finally { System.setOut(orig) }
+	return buf.toString(Charsets.UTF_8)
 }
 
 internal fun File.initModuleRepo(name: String, parentDir: File = File(this, "reactor")): File {

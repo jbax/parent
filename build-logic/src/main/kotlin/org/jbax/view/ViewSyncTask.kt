@@ -1,6 +1,5 @@
 package org.jbax.view
 
-import org.gradle.api.*
 import org.gradle.api.provider.*
 import org.gradle.api.tasks.*
 import org.gradle.api.tasks.options.*
@@ -35,49 +34,59 @@ abstract class ViewSyncTask : TargetViewTask() {
 	@TaskAction
 	fun sync() {
 		val root = resolvedViewsRoot()
-		resolveSessionContext(root, "viewSync")?.let { ctx ->
-			withMergeLock(root) { WorktreeSessionEngine.syncSession(ctx.sessionDir, batch.text, merge.isTrue, fetch.isTrue, logger) }
-			return
-		}
-		withLockedWorktreeView("viewSync", "[--view=<name|path>] [--merge] [--fetch] [--prune-removed] [--attach-new]") { _, target, initialManifest ->
-			var manifest = initialManifest
-			val topology = inspectTopology(target, manifest, taskConfig.ignoredDirs())
-			if (topology.removedInReactor.isNotEmpty()) manifest = handleRemovedReactorRepos(target, manifest, topology.removedInReactor)
+		val usage = "[--view=<name|path>] [--merge] [--fetch] [--prune-removed] [--attach-new]"
+		when (val resolved = resolveViewOrSession(root, "viewSync", usage)) {
+			is ResolvedViewTarget.Session -> {
+				withMergeLock(root) { WorktreeSessionEngine.syncSession(resolved.context.sessionDir, batch.text, merge.isTrue, fetch.isTrue, logger) }
+			}
+			is ResolvedViewTarget.ReactorView -> {
+				withLockedWorktreeView(root, resolved.dir) { _, target, initialManifest ->
+					var manifest = initialManifest
+					val topology = inspectTopology(target, manifest, taskConfig.ignoredDirs())
+					if (topology.removedInReactor.isNotEmpty()) manifest = handleRemovedReactorRepos(target, manifest, topology.removedInReactor)
 
-			validateWorktreeTree(target, manifest, requireClean = true)
+					validateWorktreeTree(target, manifest, requireClean = true)
 
-			val operation = if (merge.isTrue) "merge" else "rebase"
-			manifest.orderedParticipants().filterNot { it.isCloneAdded() }.forEach { p ->
-				val worktree = p.worktree!!
-				val source = if (fetch.isTrue) { p.repoGit().run("fetch", "origin", p.base); "origin/${p.base}" } else p.base
-				val wtGit = GitRepo(worktree)
-				try {
-					if (operation == "merge") wtGit.run("merge", "--no-edit", source) else wtGit.run("rebase", source)
-				} catch (e: GradleException) {
-					val files = wtGit.conflictedFiles()
-					if (diffTool.isTrue) ExternalDiff.openConflicts(worktree, logger)
-					val detail = p.conflictDetail(manifest.branch, files, e.message.orEmpty(), sourceRef = source, cloneShaOverride = wtGit.headSha())
-					escalate(
-						manifest, target, "viewSync", listOf(detail),
-						recoverySteps = listOf(
-							"1. Resolve conflicts in ${worktree.path} (${files.ifEmpty { listOf("see git status") }.csv()})",
-							"2. Stage and continue: git -C ${worktree.path} add -A && git -C ${worktree.path} $operation --continue",
-							"   OR abort: git -C ${worktree.path} $operation --abort",
-							"3. Re-run: ./gradlew viewSync --view=${manifest.view}"
-						),
-						summary = "viewSync ($operation) conflict in ${p.name}: ${files.csv()}",
-						headline = "Conflict in ${p.name}; resolve or abort with: git -C $worktree $operation --abort",
-						includeRecoverySteps = false, trailingDetail = e.message
+					val syncTargets = manifest.orderedParticipants()
+						.filterNot { it.isCloneAdded() }
+						.map { p -> GitWorktreeOps.SyncTarget(p, p.repo, p.worktree!!, p.base) }
+
+					val operation = if (merge.isTrue) "merge" else "rebase"
+					GitWorktreeOps.syncWorktrees(
+						targets = syncTargets,
+						useMerge = merge.isTrue,
+						fetch = fetch.isTrue,
+						onConflict = { syncTarget, wtGit, files, e ->
+							val p = syncTarget.item
+							val worktree = syncTarget.worktree
+							val source = if (fetch.isTrue) "origin/${p.base}" else p.base
+							if (diffTool.isTrue) ExternalDiff.openConflicts(worktree, logger)
+							val detail = p.conflictDetail(manifest.branch, files, e.message.orEmpty(), sourceRef = source, cloneShaOverride = wtGit.headSha())
+							escalate(
+								manifest, target, "viewSync", listOf(detail),
+								recoverySteps = listOf(
+									"1. Resolve conflicts in ${worktree.path} (${files.ifEmpty { listOf("see git status") }.csv()})",
+									"2. Stage and continue: git -C ${worktree.path} add -A && git -C ${worktree.path} $operation --continue",
+									"   OR abort: git -C ${worktree.path} $operation --abort",
+									"3. Re-run: ./gradlew viewSync --view=${manifest.view}"
+								),
+								summary = "viewSync ($operation) conflict in ${p.name}: ${files.csv()}",
+								headline = "Conflict in ${p.name}; resolve or abort with: git -C $worktree $operation --abort",
+								includeRecoverySteps = false, trailingDetail = e.message
+							)
+						},
+						onSynced = { syncTarget, source, op ->
+							logger.lifecycle("synced {} from {} ({})", syncTarget.item.name, source, op)
+						}
 					)
-				}
-				logger.lifecycle("synced {} from {} ({})", p.name, source, operation)
-			}
 
-			if (attachNew.isTrue) {
-				val added = inspectTopology(target, manifest, taskConfig.ignoredDirs()).addedInReactor
-				if (added.isNotEmpty()) attachNewReactorModules(target, manifest, added)
+					if (attachNew.isTrue) {
+						val added = inspectTopology(target, manifest, taskConfig.ignoredDirs()).addedInReactor
+						if (added.isNotEmpty()) attachNewReactorModules(target, manifest, added)
+					}
+					ViewEscalationNotifier.clearConflictReport(target)
+				}
 			}
-			ViewEscalationNotifier.clearConflictReport(target)
 		}
 	}
 
@@ -103,17 +112,16 @@ abstract class ViewSyncTask : TargetViewTask() {
 		if (!pruneRemoved.isTrue) fail("Reactor repo(s) removed externally with 0 local commits in clone: ${cleanRemoved.namesCsv()}.\nRe-run with: ./gradlew viewSync --view=${manifest.view} --prune-removed")
 
 		cleanRemoved.forEach { p ->
-			p.worktree?.deleteRecursively()
+			p.worktree?.deleteTree()
 			logger.lifecycle("pruned removed reactor module '{}' from clone '{}'", p.name, manifest.view)
 		}
-		manifest.removeParticipants(target, cleanRemoved.names().toSet())
-		return ViewManifest.read(target)
+		return manifest.removeParticipants(target, cleanRemoved.names().toSet())
 	}
 
 	private fun attachNewReactorModules(target: File, manifest: ViewManifest, added: List<File>) {
 		val modulesDir = manifest.modulesDir ?: target.modulesDir
 		val branch = manifest.branch
-		val newEntries = mutableListOf<JsonDocument>()
+		val newParticipants = mutableListOf<ViewParticipant>()
 		val addedNames = mutableListOf<String>()
 		added.forEach { repo ->
 			val git = GitRepo(repo)
@@ -122,15 +130,22 @@ abstract class ViewSyncTask : TargetViewTask() {
 			val worktree = modulesDir / repo.name
 			if (worktree.exists()) return@forEach
 			git.addWorktree(worktree, base, newBranch = branch)
-			newEntries += participantJson(repo.name, if (repo.isNestedBuild()) ViewParticipant.KIND_NESTED_BUILD else ViewParticipant.KIND_MODULE, repo, worktree, base = base, branch = branch)
+			newParticipants += ViewParticipant(
+				name = repo.name,
+				kind = if (repo.isNestedBuild()) ViewParticipant.KIND_NESTED_BUILD else ViewParticipant.KIND_MODULE,
+				repo = repo,
+				worktree = worktree,
+				baseRef = base,
+				branch = branch
+			)
 			addedNames += repo.name
 			logger.lifecycle("attached new reactor module '{}' to clone '{}' on {}", repo.name, manifest.view, branch)
 		}
-		if (newEntries.isEmpty()) return
-		manifest.save(target) {
-			set(FIELD_MODULES, (manifest.modules + addedNames).distinct())
-			set(FIELD_ORDER, (manifest.order + addedNames).distinct())
-			set(FIELD_PARTICIPANTS, manifest.participants.map { it.raw } + newEntries)
-		}
+		if (newParticipants.isEmpty()) return
+		manifest.copy(
+			modules = (manifest.modules + addedNames).distinct(),
+			order = (manifest.order + addedNames).distinct(),
+			participants = manifest.participants + newParticipants
+		).save(target)
 	}
 }

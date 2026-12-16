@@ -4,6 +4,7 @@ import org.gradle.api.provider.*
 import org.gradle.api.tasks.*
 import org.gradle.api.tasks.options.*
 import org.jbax.*
+import org.jbax.plan.*
 import java.io.*
 import java.nio.file.*
 import java.time.*
@@ -32,22 +33,21 @@ abstract class ViewFromTagTask : ViewTask() {
 
 		val match = TAG_REGEX.find(tagValue)
 		val moduleName = match?.groupValues?.get(1) ?: module.requireText("Not a module release tag: $tagValue (pass --module=<name> for non-<module>_jdk<N>.<version> tags)\n${availableTagsLine(root, reactorRoot)}")
-		val manifestToml = TomlDocument.parse(readManifestFromTag(reactorRoot, moduleName, tagValue))
-		val jdk = match?.groupValues?.get(2)?.toInt() ?: manifestToml.requireInt("release", "jdk", "Release manifest in tag $tagValue has no valid integer [release] jdk")
-		val taggedVersion = if (match != null) manifestToml.get("release", "version") ?: match.groupValues[3] else manifestToml.require("release", "version", "Release manifest in tag $tagValue has no [release] version")
-		val explicitTagFormat = manifestToml.get("release", "tagFormat") ?: if (match != null) "{module}_jdk{jdk}.{version}" else taskConfig.configuredReleaseTagFormat()
-		val parent = manifestToml.require("release", "parent", "Release manifest has no parent")
+		val manifestToml = parseToml<ReleaseManifestFile>(readManifestFromTag(reactorRoot, moduleName, tagValue))
+		val release = manifestToml.release
+		val jdk = match?.groupValues?.get(2)?.toInt() ?: release.jdk ?: fail("Release manifest in tag $tagValue has no valid integer [release] jdk")
+		val taggedVersion = if (match != null) release.version.trimmedOrNull() ?: match.groupValues[3] else release.version.trimmedOrNull() ?: fail("Release manifest in tag $tagValue has no [release] version")
+		val explicitTagFormat = release.tagFormat.trimmedOrNull() ?: if (match != null) "{module}_jdk{jdk}.{version}" else taskConfig.configuredReleaseTagFormat()
+		val parent = release.parent.trimmedOrNull() ?: fail("Release manifest has no parent")
 		val parentWorktree = target / DIR_PARENT_SCAFFOLD
-		val created = mutableListOf<Pair<File, File>>()
 
 		withMergeLock(root) {
-			try {
+			WorktreeProvisioningTx().run(targetDir = target) { tx ->
 				target.ensureDir()
-				GitRepo(taskRootDir).addWorktree(parentWorktree, parent, detach = true)
-				created += taskRootDir to parentWorktree
+				tx.addWorktree(taskRootDir, parentWorktree, parent, detach = true)
 				copyBuildDefinition(parentWorktree, target, BUILD_DEF_FILES)
 				target.modulesDir.ensureDir()
-				val participants = mutableListOf<JsonDocument>()
+				val participants = mutableListOf<ViewParticipant>()
 				val checkedOut = LinkedHashMap<String, File>()
 				var hasNestedBuild = false
 
@@ -62,8 +62,7 @@ abstract class ViewFromTagTask : ViewTask() {
 						val localGit = GitRepo(local)
 						repo = local
 						resolvedRef = if (requestedRef != null) { localGit.resolveCommit(requestedRef); requestedRef } else if (localGit.tagExists(sameTag)) sameTag else localGit.requireHeadSha()
-						localGit.addWorktree(worktree, resolvedRef, detach = true)
-						created += repo to worktree
+						tx.addWorktree(repo, worktree, resolvedRef, detach = true)
 					} else {
 						resolvedRef = cloneRemoteParticipant(target, requireScmUrl(dep), dep, worktree, requestedRef, sameTag)
 						repo = worktree
@@ -71,12 +70,19 @@ abstract class ViewFromTagTask : ViewTask() {
 					checkedOut[dep] = worktree
 					val kind = if (worktree.isNestedBuild()) ViewParticipant.KIND_NESTED_BUILD else ViewParticipant.KIND_MODULE
 					if (kind == ViewParticipant.KIND_NESTED_BUILD) hasNestedBuild = true
-					participants += participantJson(dep, kind, repo, worktree, role = role, tag = resolvedRef)
+					participants += ViewParticipant(
+						name = dep,
+						kind = kind,
+						repo = repo,
+						worktree = worktree,
+						role = role,
+						tag = resolvedRef
+					)
 				}
 
-				manifestToml.entries("dependencies").forEach { (dep, depTag) -> checkoutParticipant(dep, depTag, "dependency") }
+				manifestToml.dependencies.forEach { (dep, depTag) -> checkoutParticipant(dep, depTag, "dependency") }
 				checkoutParticipant(moduleName, tagValue, "owner")
-				manifestToml.entries("test-dependencies").forEach { (dep, depRef) -> checkoutParticipant(dep, depRef, "test-dependency") }
+				manifestToml.testDependencies.orEmpty().forEach { (dep, depRef) -> checkoutParticipant(dep, depRef, "test-dependency") }
 
 				val pending = ArrayDeque(checkedOut.keys.toList())
 				while (pending.isNotEmpty()) {
@@ -87,33 +93,34 @@ abstract class ViewFromTagTask : ViewTask() {
 				}
 
 				if (hasNestedBuild) wireNestedBuildScaffold(target, taskConfig.buildDir, copyFromTarget = false)
-				PropertiesFile.create()
-					.set(ReactorConfig.KEY_NAME, "release-$slugValue")
-					.set(ReactorConfig.KEY_VIEW, moduleName)
-					.set(ReactorConfig.KEY_VIEW_KIND, ReactorViewKind.RELEASE_TAG.id)
-					.set(ReactorConfig.KEY_TARGET_JDK, jdk.toString())
-					.set(ReactorConfig.KEY_VERSION_TAG_BASED, "true")
-					.setIfNotBlank(ReactorConfig.KEY_RELEASE_TAG_FORMAT, explicitTagFormat)
-					.set(ReactorConfig.KEY_MODULES_DIR, target.modulesDir.unixPath)
-					.save(target.viewPropsFile)
-				writeManifest(target, JsonDocument.create()
-					.set(FIELD_SCHEMA, 1)
-					.set(FIELD_KIND, ReactorViewKind.RELEASE_TAG.id)
-					.set(FIELD_VIEW, slugValue)
-					.set(FIELD_TARGETS, listOf(moduleName))
-					.set(FIELD_MODULES, checkedOut.keys.toList())
-					.set(FIELD_MODE, "release")
-					.set(FIELD_TAG, tagValue)
-					.set(FIELD_PARENT, parent)
-					.set(FIELD_CREATED_AT, OffsetDateTime.now().toString())
-					.set(FIELD_PARENT_REPO, taskRootDir.path)
-					.set(FIELD_PARENT_WORKTREE, parentWorktree.path)
-					.set(FIELD_MODULES_DIR, target.modulesDir.path)
-					.set(FIELD_PARTICIPANTS, participants))
+				writePropertiesFile(
+					target.viewPropsFile,
+					linkedMapOf(
+						ReactorConfig.KEY_NAME to "release-$slugValue",
+						ReactorConfig.KEY_VIEW to moduleName,
+						ReactorConfig.KEY_VIEW_KIND to ReactorViewKind.RELEASE_TAG.id,
+						ReactorConfig.KEY_TARGET_JDK to jdk.toString(),
+						ReactorConfig.KEY_VERSION_TAG_BASED to "true",
+						ReactorConfig.KEY_MODULES_DIR to target.modulesDir.unixPath
+					).apply {
+						if (!explicitTagFormat.isNullOrBlank()) put(ReactorConfig.KEY_RELEASE_TAG_FORMAT, explicitTagFormat)
+					}
+				)
+				ViewManifest(
+					view = slugValue,
+					rawKind = ReactorViewKind.RELEASE_TAG.id,
+					mode = "release",
+					tag = tagValue,
+					parent = parent,
+					modulesDir = target.modulesDir,
+					targets = listOf(moduleName),
+					modules = checkedOut.keys.toList(),
+					createdAt = OffsetDateTime.now().toString(),
+					parentRepo = taskRootDir,
+					parentWorktree = parentWorktree,
+					participants = participants
+				).save(target)
 				logger.lifecycle("Release-tag view ready: {}", target.absolutePath)
-			} catch (e: Exception) {
-				rollbackWorktrees(created, target)
-				throw e
 			}
 		}
 	}
@@ -127,14 +134,14 @@ abstract class ViewFromTagTask : ViewTask() {
 				(tempDir / module).also { GitRepo(tempDir).run("clone", "--quiet", "--branch", tagValue, "${requireScmUrl(module)}/$module.git", it.path) }
 			}
 			runCatching { GitRepo(repo).run("show", "$tagValue:${ReactorConfig.FILE_RELEASE_MANIFEST}") }.getOrElse { fail("Tag $tagValue has no ${ReactorConfig.FILE_RELEASE_MANIFEST}") }
-		} finally { tempDir?.deleteRecursively() }
+		} finally { tempDir?.deleteTree() }
 	}
 
 	private fun cloneRemoteParticipant(target: File, scm: String, dep: String, worktree: File, requestedRef: String?, sameTag: String): String {
 		val targetGit = GitRepo(target)
 		val refToTry = requestedRef ?: sameTag
 		if (runCatching { targetGit.run("clone", "--quiet", "--branch", refToTry, "$scm/$dep.git", worktree.path) }.isSuccess) return refToTry
-		worktree.deleteRecursively()
+		worktree.deleteTree()
 		targetGit.run("clone", "--quiet", "$scm/$dep.git", worktree.path)
 		val wtGit = GitRepo(worktree)
 		return if (requestedRef != null) { wtGit.run("checkout", "--quiet", "--detach", requestedRef); requestedRef } else wtGit.requireHeadSha()

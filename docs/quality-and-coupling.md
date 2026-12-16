@@ -43,7 +43,7 @@ Inspect external dependency trees or trace version resolution on any module:
 
 ## Part 2: Static analysis and coverage (SpotBugs, CPD, JaCoCo)
 
-[static-analysis-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/static-analysis-conventions.gradle.kts) and [testing-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/testing-conventions.gradle.kts) keep SpotBugs, CPD, and JaCoCo opt-in. JaCoCo instrumentation runs only when you request a `jacoco*` task alongside `test`.
+[StaticAnalysisConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/StaticAnalysisConventionsPlugin.kt) and [TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) keep SpotBugs, CPD, and JaCoCo opt-in. JaCoCo instrumentation runs only when you request a `jacoco*` task alongside `test`.
 
 ### Running SpotBugs
 
@@ -63,7 +63,7 @@ Detect duplicated java blocks in `src/main` (default `reactor.cpd.min-tokens=15`
 
 ### Running JaCoCo code coverage (per-module and aggregated)
 
-Single module (`../text/build/reports/jacoco/test/html/index.html`) or aggregated across the reactor via `jacoco-report-aggregation` in [reactor-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/reactor-conventions.gradle.kts) (`parent/build/reports/jacoco/jacocoRootReport/html/index.html`):
+Single module (`../text/build/reports/jacoco/test/html/index.html`) or aggregated across the reactor via `jacoco-report-aggregation` in [ReactorConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/ReactorConventionsPlugin.kt) (`parent/build/reports/jacoco/jacocoRootReport/html/index.html`):
 
 ```bash
 ./gradlew :text:test :text:jacocoTestReport

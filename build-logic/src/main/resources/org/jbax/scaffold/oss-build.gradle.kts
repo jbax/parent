@@ -1,5 +1,4 @@
-plugins { id("org.jbax.internal-conventions") }
-ext["isOss"] = true
+plugins { id("org.jbax.publishing-conventions") }
 
 dependencies {
 	// Add reactor dependencies explicitly, for example:

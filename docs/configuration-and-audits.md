@@ -46,7 +46,7 @@ Each module applies one of three plugins:
 - `org.jbax.bom-conventions`: `java-platform` BOM module that auto-populates `api` constraints for every published OSS sibling module (respecting multi-repo versions and sliced views)
 - `org.jbax.internal-conventions`: private or helper module (`isOss = false` unless set to `ext["isOss"] = true`); remote `PublishToMavenRepository` tasks stay disabled, and `reactor.publish.internal-local=false` also skips `publishToMavenLocal`
 
-Automatic conventions wired by [java-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/java-conventions.gradle.kts):
+Automatic conventions wired by [JavaConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/JavaConventionsPlugin.kt):
 
 - `src/testFixtures`: applies `java-test-fixtures`, wires `reactor.test.framework` and `reactor.dependencies.*` onto `testFixturesImplementation`, and omits `testFixturesApiElements`/`testFixturesRuntimeElements` from published maven poms unless `reactor.publish.test-fixtures=true`
 - `src/jmh`: registers a `jmh` source set extending `main`, wires `jmh-core` and `jmh-generator-annprocess` (catalog `jmh` version or `1.37` fallback), and adds a lazy `jmh` `JavaExec` task accepting `-PjmhIncludes=<regex>` and `-PjmhArgs=<args>`
@@ -152,7 +152,7 @@ See [Running all tests (allTests), opt-in suites (testSuite*), and group runs (-
 
 ## Part 5: Checking workspace health and saving a commit snapshot
 
-Run workspace audits registered in [reactor-conventions.gradle.kts](../build-logic/src/main/kotlin/org/jbax/reactor-conventions.gradle.kts) after adding modules, moving folders, or upgrading gradle:
+Run workspace audits registered in [ReactorConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/ReactorConventionsPlugin.kt) after adding modules, moving folders, or upgrading gradle:
 
 ```bash
 ./gradlew checkReactorHealth

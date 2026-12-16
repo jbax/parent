@@ -112,19 +112,13 @@ class JUnitReactorInfrastructureTest {
 		failRun.assertFailed(":demo:test")
 
 		val viewDir = viewsDir.dir("junit-view")
-		writeManifest(
-			viewDir,
-			linkedMapOf(
-				"schema" to 1,
-				"kind" to ReactorViewKind.SHARED.id,
-				"view" to "junit-view",
-				"targets" to listOf("demo"),
-				"createdAt" to "2026-01-01T00:00:00Z",
-				"participants" to listOf(
-					mapOf("name" to "demo", "kind" to ViewParticipant.KIND_MODULE, "repo" to demoDir.absolutePath, "git" to true)
-				)
-			)
-		)
+		ViewManifest(
+			view = "junit-view",
+			rawKind = ReactorViewKind.SHARED.id,
+			targets = listOf("demo"),
+			createdAt = "2026-01-01T00:00:00Z",
+			participants = listOf(ViewParticipant(name = "demo", kind = ViewParticipant.KIND_MODULE, repo = demoDir.absoluteFile, git = true))
+		).save(viewDir)
 
 		val listRes = runGradle(root, "viewList").build()
 		assertTrue(listRes.output.contains("junit-view\tshared\tfailing-tests(2)"), listRes.output)

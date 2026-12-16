@@ -85,6 +85,7 @@ case "$SUBCMD" in
 esac
 
 # Normalize `--option value` pairs into `--option=value` while preserving arbitrary spaces.
+# Known boolean flags pass through untouched; any other `--<name>` without `=` consumes the next argument.
 REMAINING=$#
 PASSTHROUGH=0
 while [ "$REMAINING" -gt 0 ]; do
@@ -99,7 +100,17 @@ while [ "$REMAINING" -gt 0 ]; do
 		--)
 			PASSTHROUGH=1
 			;;
-		--target|--views-root|--session|--batch|--batches|--count|--repos|--slug|--base|--branch|--setup-cmd|--verify-cmd|--pre-merge-cmd|--view|--source-view|--profile|--caller-dir)
+		-h|--help)
+			usage
+			exit 0
+			;;
+		--all|--dependents|--lock-profile|--json|--push|--keep|--merge-dry-run|--verify|--dump-over|--diff|--auto-sync|--allow-retire|--purge-retired|--merge|--fetch|--prune-removed|--attach-new|--force|--keep-branches|--offline|--rerun-tasks|--no-build-cache|--rerun|--refresh-dependencies|--stacktrace|--full-stacktrace|--info|--debug|--quiet|--warn|--dry-run|--scan|--no-scan|--daemon|--no-daemon|--continue|--configuration-cache|--no-configuration-cache|--help|--version|--parallel|--no-parallel|--build-cache|--no-rebuild|--configure-on-demand|--no-configure-on-demand|--profile)
+			set -- "$@" "$ARG"
+			;;
+		--*=*)
+			set -- "$@" "$ARG"
+			;;
+		--*)
 			if [ "$REMAINING" -lt 1 ]; then
 				echo "Missing value for option: $ARG" >&2
 				exit 1
