@@ -21,7 +21,7 @@ reactor.common.properties
 | File | Required? | Purpose |
 |---|---|---|
 | @@LINK(gradle/reactor.properties) | Yes | Identity (`reactor.name`, `reactor.group`, `reactor.base.package`), `reactor.target.jdk`, `reactor.test.framework`, vendor/developer/SCM metadata, OSGi, shared dependencies, and publishing rules; starter profiles live in `templates/reactor.properties.*` |
-| @@LINK(gradle/libs.versions.toml) | Optional if `<modulesDir>/gradle/libs.versions.toml` exists | Shared dependency, bundle, plugin, and JDK (`java`) version catalog; falls back to `<modulesDir>/gradle/libs.versions.toml` (or `reactor.catalog.file`) via @@LINK(Helpers.kt, ReactorViewSettingsPlugin) |
+| @@LINK(gradle/libs.versions.toml) | Optional if `<modulesDir>/gradle/libs.versions.toml` exists | Shared dependency, bundle, plugin, and JDK (`java`) version catalog; `<modulesDir>/gradle/libs.versions.toml` takes precedence over `parent/gradle/libs.versions.toml` automatically when `parent` owns `build-logic/` or in zero-copy views via @@LINK(Helpers.kt, SharedCatalogsSettingsPlugin) (or set `reactor.catalog.file`) |
 | `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides (`reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, `reactor.profile`); `reactor.local.properties` and `profiles.local.properties` in each `reactor.extensions.dir` folder layer on top (conflicting values across folders fail fast) |
 | @@LINK(gradle/profiles.properties) | Optional | Named build profiles (`quickcheck`, `deployall`) with task guardrails and wall-clock timeouts |
 | @@LINK(gradle/release.versions.toml) | Optional | Default `revision` and `internal-release` version settings |
@@ -44,7 +44,7 @@ Each module applies one of three plugins:
 
 - `org.jbax.publishing-conventions`: public open-source library (`isOss = true`) with sources jar, javadoc jar, reproducible archives, optional OSGi manifest via `bnd`, bundled root `LICENSE*`/`COPYRIGHT*`/`NOTICE*`, maven pom metadata, and publishing tasks
 - `org.jbax.bom-conventions`: `java-platform` BOM module that auto-populates `api` constraints for every published OSS sibling module (respecting multi-repo versions and sliced views)
-- `org.jbax.internal-conventions`: private or helper module (`isOss = false` unless set to `ext["isOss"] = true`); remote `PublishToMavenRepository` tasks stay disabled, and `reactor.publish.internal-local=false` also skips `publishToMavenLocal`
+- `org.jbax.internal-conventions`: private or helper module (`isOss = false` unless configured with `reactorModule { isOss.set(true) }`); remote `PublishToMavenRepository` tasks stay disabled, and `reactor.publish.internal-local=false` also skips `publishToMavenLocal`
 
 Automatic conventions wired by @@LINK(JavaConventionsPlugin.kt):
 
@@ -57,7 +57,7 @@ Automatic conventions wired by @@LINK(JavaConventionsPlugin.kt):
 
 ### Open-source vs. private modules
 
-Open-source modules (`org.jbax.publishing-conventions` or `ext["isOss"] = true`) get numbered versions (`1.0.14` or git tag versions like `1.2.0`), join `releaseManifest` and `publicExport`, and populate BOMs. Private modules (`org.jbax.internal-conventions`) get date-based versions like `2026.11.25` when `internal-release = "AUTO"` in @@LINK(gradle/release.versions.toml). See @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing).
+Open-source modules (`org.jbax.publishing-conventions` or `reactorModule { isOss.set(true) }`) get numbered versions (`1.0.14` or git tag versions like `1.2.0`), join `releaseManifest` and `publicExport`, and populate BOMs. Private modules (`org.jbax.internal-conventions`) get date-based versions like `2026.11.25` when `internal-release = "AUTO"` in @@LINK(gradle/release.versions.toml). See @@SECTION_LINK(releases-and-backports.md, Versioning, releases, backports, and publishing).
 
 ## Part 3: Declarative open-source and build properties
 
@@ -145,10 +145,30 @@ See @@SECTION_LINK(fast-builds-and-profiles.md, Running all tests (allTests), op
 | `jmhImplementation(libs.a, ...)` | `dependencies {}` | Adds dependencies to `jmhImplementation` (no-op when JMH is disabled) |
 | `bomPlatform(libs.micronaut.platform)` | `dependencies {}` | Applies `platform(...)` across `implementation`, `compileOnly`, `testImplementation`, `annotationProcessor`, `testAnnotationProcessor`, and `testFixturesImplementation` |
 | `testArtifacts(":core")` | `dependencies {}` | Resolves the `testArtifacts` configuration of another reactor module |
+| `reactorModule { ... }` | top-level | Configures typed module settings on @@LINK(ReactorModuleExtension.kt) |
 | `testMaxHeap("2g")` | top-level | Configures `maxHeapSize` on all `Test` tasks in the module |
 | `automaticModuleName("com.acme.core")` | top-level | Overrides `Automatic-Module-Name` on a non-JPMS module |
 | `bomExcludes("skip", ...)` | top-level | Excludes exact or short-name sibling modules from auto-populated BOM constraints |
 | `exclusiveTestResource("port-8080")` | top-level | Serializes `Test` tasks sharing the same resource name under parallel execution |
+
+### Typed module settings (`reactorModule { ... }`)
+
+Configure per-module open-source status, versioning, JPMS, test jars, and shading in `build.gradle.kts` with `reactorModule { ... }` (backed by @@LINK(ReactorModuleExtension.kt) and @@LINK(ReactorDsl.kt)):
+
+```kotlin
+reactorModule {
+	isOss.set(true)
+	revision.set("2.0")
+	versionFormat.set("{revision}.{date:yyyyMMdd}")
+	automaticModuleName.set("com.acme.core")
+	forceModulePath.set(false)
+	buildTestJar.set(true)
+}
+```
+
+Shading and bundled-license settings live on the same block: `shade`, `shadedJarName`, `mainClass`, `agentClass`, `canRetransform`, `canRedefine`, `relocationPrefix`, `bundledLicenseName`, `bundledLicenseUrl`, and `bundledLicenseComments` (see @@SECTION_LINK(shading-and-jpms.md, Shading and non-modular dependencies)).
+
+> NOTE: legacy `ext["..."]` assignments (such as `ext["isOss"] = true` or `ext["shade"] = true`) remain supported as lazy fallbacks behind `reactorModule { ... }`.
 
 ## Part 5: Checking workspace health and saving a commit snapshot
 

@@ -150,7 +150,7 @@ Setting `reactor.deps.binary` via @@LINK(BinaryDependencySupport.kt) swaps upstr
 
 ### Preparing and running binary dependencies
 
-Run `publishDepsToMavenLocal` once to install all transitive project dependencies into `mavenLocal()` (and build their `testJar` when `ext["buildTestJar"] = true`):
+Run `publishDepsToMavenLocal` once to install all transitive project dependencies into `mavenLocal()` (and build their `testJar` when `reactorModule { buildTestJar.set(true) }` is set):
 
 ```bash
 ./gradlew :text:publishDepsToMavenLocal
@@ -192,7 +192,7 @@ For each substituted module, @@LINK(BinaryDependencySupport.kt) checks:
 
 1. `mavenLocal()` (`~/.m2/repository` or `-Dmaven.repo.local`), requiring both `<artifactId>-<version>.jar` and `<artifactId>-<version>.pom`
 2. Sibling `build/libs/` directories (plus the backing main workspace's `<module>/build/libs/` inside views or clones), reading `<artifactId>-<version>.reactor-artifact.properties` emitted alongside `jar`, `shadowJar`, and `testJar` to resolve transitive jars
-3. For `testArtifacts` (`ext["buildTestJar"] = true`), `<artifactId>-<version>-tests.jar` from `build/libs/` or `mavenLocal()`
+3. For `testArtifacts` (`reactorModule { buildTestJar.set(true) }`), `<artifactId>-<version>-tests.jar` from `build/libs/` or `mavenLocal()`
 
 Missing jars fail fast with the exact `./gradlew :<dep>:jar` or `./gradlew :<dep>:publishToMavenLocal` command.
 

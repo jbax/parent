@@ -21,7 +21,7 @@ reactor.common.properties
 | File | Required? | Purpose |
 |---|---|---|
 | [gradle/reactor.properties](../gradle/reactor.properties) | Yes | Identity (`reactor.name`, `reactor.group`, `reactor.base.package`), `reactor.target.jdk`, `reactor.test.framework`, vendor/developer/SCM metadata, OSGi, shared dependencies, and publishing rules; starter profiles live in `templates/reactor.properties.*` |
-| [gradle/libs.versions.toml](../gradle/libs.versions.toml) | Optional if `<modulesDir>/gradle/libs.versions.toml` exists | Shared dependency, bundle, plugin, and JDK (`java`) version catalog; falls back to `<modulesDir>/gradle/libs.versions.toml` (or `reactor.catalog.file`) via [ReactorViewSettingsPlugin](../build-logic/src/main/kotlin/org/jbax/Helpers.kt) |
+| [gradle/libs.versions.toml](../gradle/libs.versions.toml) | Optional if `<modulesDir>/gradle/libs.versions.toml` exists | Shared dependency, bundle, plugin, and JDK (`java`) version catalog; `<modulesDir>/gradle/libs.versions.toml` takes precedence over `parent/gradle/libs.versions.toml` automatically when `parent` owns `build-logic/` or in zero-copy views via [SharedCatalogsSettingsPlugin](../build-logic/src/main/kotlin/org/jbax/Helpers.kt) (or set `reactor.catalog.file`) |
 | `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides (`reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, `reactor.profile`); `reactor.local.properties` and `profiles.local.properties` in each `reactor.extensions.dir` folder layer on top (conflicting values across folders fail fast) |
 | [gradle/profiles.properties](../gradle/profiles.properties) | Optional | Named build profiles (`quickcheck`, `deployall`) with task guardrails and wall-clock timeouts |
 | [gradle/release.versions.toml](../gradle/release.versions.toml) | Optional | Default `revision` and `internal-release` version settings |
@@ -44,7 +44,7 @@ Each module applies one of three plugins:
 
 - `org.jbax.publishing-conventions`: public open-source library (`isOss = true`) with sources jar, javadoc jar, reproducible archives, optional OSGi manifest via `bnd`, bundled root `LICENSE*`/`COPYRIGHT*`/`NOTICE*`, maven pom metadata, and publishing tasks
 - `org.jbax.bom-conventions`: `java-platform` BOM module that auto-populates `api` constraints for every published OSS sibling module (respecting multi-repo versions and sliced views)
-- `org.jbax.internal-conventions`: private or helper module (`isOss = false` unless set to `ext["isOss"] = true`); remote `PublishToMavenRepository` tasks stay disabled, and `reactor.publish.internal-local=false` also skips `publishToMavenLocal`
+- `org.jbax.internal-conventions`: private or helper module (`isOss = false` unless configured with `reactorModule { isOss.set(true) }`); remote `PublishToMavenRepository` tasks stay disabled, and `reactor.publish.internal-local=false` also skips `publishToMavenLocal`
 
 Automatic conventions wired by [JavaConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/JavaConventionsPlugin.kt):
 
@@ -57,7 +57,7 @@ Automatic conventions wired by [JavaConventionsPlugin.kt](../build-logic/src/mai
 
 ### Open-source vs. private modules
 
-Open-source modules (`org.jbax.publishing-conventions` or `ext["isOss"] = true`) get numbered versions (`1.0.14` or git tag versions like `1.2.0`), join `releaseManifest` and `publicExport`, and populate BOMs. Private modules (`org.jbax.internal-conventions`) get date-based versions like `2026.11.25` when `internal-release = "AUTO"` in [gradle/release.versions.toml](../gradle/release.versions.toml). See [Versioning, releases, backports, and publishing](releases-and-backports.md#versioning-releases-backports-and-publishing).
+Open-source modules (`org.jbax.publishing-conventions` or `reactorModule { isOss.set(true) }`) get numbered versions (`1.0.14` or git tag versions like `1.2.0`), join `releaseManifest` and `publicExport`, and populate BOMs. Private modules (`org.jbax.internal-conventions`) get date-based versions like `2026.11.25` when `internal-release = "AUTO"` in [gradle/release.versions.toml](../gradle/release.versions.toml). See [Versioning, releases, backports, and publishing](releases-and-backports.md#versioning-releases-backports-and-publishing).
 
 ## Part 3: Declarative open-source and build properties
 
@@ -145,10 +145,30 @@ See [Running all tests (allTests), opt-in suites (testSuite*), and group runs (-
 | `jmhImplementation(libs.a, ...)` | `dependencies {}` | Adds dependencies to `jmhImplementation` (no-op when JMH is disabled) |
 | `bomPlatform(libs.micronaut.platform)` | `dependencies {}` | Applies `platform(...)` across `implementation`, `compileOnly`, `testImplementation`, `annotationProcessor`, `testAnnotationProcessor`, and `testFixturesImplementation` |
 | `testArtifacts(":core")` | `dependencies {}` | Resolves the `testArtifacts` configuration of another reactor module |
+| `reactorModule { ... }` | top-level | Configures typed module settings on [ReactorModuleExtension.kt](../build-logic/src/main/kotlin/org/jbax/ReactorModuleExtension.kt) |
 | `testMaxHeap("2g")` | top-level | Configures `maxHeapSize` on all `Test` tasks in the module |
 | `automaticModuleName("com.acme.core")` | top-level | Overrides `Automatic-Module-Name` on a non-JPMS module |
 | `bomExcludes("skip", ...)` | top-level | Excludes exact or short-name sibling modules from auto-populated BOM constraints |
 | `exclusiveTestResource("port-8080")` | top-level | Serializes `Test` tasks sharing the same resource name under parallel execution |
+
+### Typed module settings (`reactorModule { ... }`)
+
+Configure per-module open-source status, versioning, JPMS, test jars, and shading in `build.gradle.kts` with `reactorModule { ... }` (backed by [ReactorModuleExtension.kt](../build-logic/src/main/kotlin/org/jbax/ReactorModuleExtension.kt) and [ReactorDsl.kt](../build-logic/src/main/kotlin/org/gradle/kotlin/dsl/ReactorDsl.kt)):
+
+```kotlin
+reactorModule {
+	isOss.set(true)
+	revision.set("2.0")
+	versionFormat.set("{revision}.{date:yyyyMMdd}")
+	automaticModuleName.set("com.acme.core")
+	forceModulePath.set(false)
+	buildTestJar.set(true)
+}
+```
+
+Shading and bundled-license settings live on the same block: `shade`, `shadedJarName`, `mainClass`, `agentClass`, `canRetransform`, `canRedefine`, `relocationPrefix`, `bundledLicenseName`, `bundledLicenseUrl`, and `bundledLicenseComments` (see [Shading and non-modular dependencies](shading-and-jpms.md#shading-and-non-modular-dependencies)).
+
+> NOTE: legacy `ext["..."]` assignments (such as `ext["isOss"] = true` or `ext["shade"] = true`) remain supported as lazy fallbacks behind `reactorModule { ... }`.
 
 ## Part 5: Checking workspace health and saving a commit snapshot
 

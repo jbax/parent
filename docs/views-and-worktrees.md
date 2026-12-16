@@ -43,9 +43,8 @@ Default output folder is `parent/build/views`; override with `reactor.views.root
 
 ```text
 <views-root>/text/
-  settings.gradle.kts          # copied from parent with auto-refresh hook
+  settings.gradle.kts          # copied from parent; includeBuild(...) points at <parent>/build-logic
   build.gradle.kts             # copied from parent
-  build-logic/                 # copied from parent
   gradle/                      # catalogs, wrapper, reactor.properties
   gradlew / gradlew.bat
   gradle.properties            # parent settings + view heap settings
@@ -73,7 +72,7 @@ cd build/views/text
 ### How shared views behave
 
 - Edits write directly to your main workspace via `reactor.modules.dir`
-- Each gradle run checks `parent/` for updates. Property and catalog changes sync inline, while `settings.gradle.kts` or `build-logic/` updates sync and require a re-run; `gradle.view.properties` stays intact
+- Shared and worktree views do not copy `build-logic/`; their `settings.gradle.kts` points `includeBuild(...)` directly at `<parent>/build-logic` via [ViewRefreshSync.kt](../build-logic/src/main/kotlin/org/jbax/view/ViewRefreshSync.kt), so `build-logic` edits compile and take effect on the first run without a re-run. Property and catalog changes sync inline, only `settings.gradle.kts` changes require a re-run, and `gradle.view.properties` stays intact. Only `release-tag` ([viewFromTag](../build-logic/src/main/kotlin/org/jbax/view/ViewFromTagTask.kt)) views copy an isolated `build-logic/` snapshot
 - Reverse-dependency and heap options:
   ```bash
   ./gradlew createView --module=base --view-name=base-dependents --dependents --jvm-args="-Xmx8g -XX:MaxMetaspaceSize=1g"

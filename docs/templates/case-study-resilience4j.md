@@ -75,12 +75,16 @@ To run the upstream Groovy baseline for comparison, check out `master` in `case-
 
 ### Configuration speed and test execution
 
+Measured with configuration cache enabled (`org.gradle.configuration-cache=true`):
+
 | Metric | Upstream (`resilience4j` Groovy) | Migrated (`parent`) | Delta |
 |---|---:|---:|---|
 | Warm full-reactor config (`test --dry-run`) | 2.91s wall (`2s` gradle, JDK 24) | 0.79s wall (`727ms` gradle, JDK 27) | 3.7x faster |
-| Warm 2-target config (`circuitbreaker`, `retry` `--dry-run`) | 0.96s wall (`530ms` gradle, 29 modules) | 0.45s wall (`388ms` auto-view) / 0.47s wall (`387ms` `cb-retry` view, 4 modules) | 2.1x faster |
+| Warm 2-target config (`circuitbreaker`, `retry` `--dry-run`) | 0.96s wall (`530ms` gradle, 29 modules) | `314ms` auto-view / `326ms` `cb-retry` view (zero-copy `build-logic`, 4 modules, CC reuse) | 1.6x-1.7x faster gradle |
 | Warm 2-target clean test (`circuitbreaker` + `retry`, 386 tests) | 18s (JDK 24, sequential) | 9.95s wall / `9s` gradle (`cb-retry` view, 4/29 modules) | 1.8x faster |
-| Full reactor clean test | 4m 46s (JDK 24, 28/29 pass; `resilience4j-micronaut` fails `compileTestGroovy`) | 48s (warm cache) / 1m 13s (full tests + JMH + coupling + publish, 29/29 pass) | 3.9x-5.9x faster |
+| `publishToMavenLocal` (28 artifacts) | n/a | `1s` (CC reuse) | Cached config |
+| `analyzeCoupling` (28 source modules) | n/a | `1s` (JavaParser + root-only auto-view) | Zero subproject link |
+| Full reactor clean test | 4m 46s (JDK 24, 28/29 pass; `resilience4j-micronaut` fails `compileTestGroovy`) | 48s (warm cache) / `1m 4s` (`--no-build-cache` from scratch, `2,611 / 0 / 21`) / 1m 13s (full tests + JMH + coupling + publish, 29/29 pass) | 3.9x-5.9x faster |
 | Total tests executed / failed / skipped | 2,537 / 0 / 21 (28/29 modules) | 2,611 / 0 / 21 (29/29 modules; `resilience4j-micronaut` fixed: `+74` tests) | +74 passing |
 
 All 27 `publishing-conventions` modules, 1 `bom-conventions` module (`resilience4j-bom`), and 1 `internal-conventions` module (`resilience4j-test`) pass with identical per-module test and skip counts to upstream, plus 74 restored tests in `resilience4j-micronaut` (total 2,611 executed, 0 failed, 21 skipped).
@@ -206,10 +210,10 @@ dependencies {
 
 ## Capabilities verified on Resilience4j
 
-- Publishing (`publishToMavenLocal`): 27 library artifacts emit unsuffixed `<artifactId>`, reproducible `.jar`, `-sources.jar`, `-javadoc.jar`, `.pom`, bundled `LICENSE.txt` and `COPYRIGHT.txt`, `Automatic-Module-Name`, 6 `<developer>` entries, and OSGi `Export-Package` excluding `.internal` packages. `resilience4j-core` pom contains only `org.slf4j:slf4j-api:1.7.30` with no test-fixture jars or dependencies. `resilience4j-bom` emits 27 constraints; `resilience4j-test` is excluded via `reactor.publish.internal-local=false`.
+- Publishing (`publishToMavenLocal`, `1s` with configuration cache reuse): 27 library artifacts emit unsuffixed `<artifactId>`, reproducible `.jar`, `-sources.jar`, `-javadoc.jar`, `.pom`, bundled `LICENSE.txt` and `COPYRIGHT.txt`, `Automatic-Module-Name`, 6 `<developer>` entries, and OSGi `Export-Package` excluding `.internal` packages. `resilience4j-core` pom contains only `org.slf4j:slf4j-api:1.7.30` with no test-fixture jars or dependencies. `resilience4j-bom` emits 27 constraints; `resilience4j-test` is excluded via `reactor.publish.internal-local=false`.
 - Built-in `src/jmh` (`compileJmhJava`): 29 benchmark entries generated in `build/classes/java/jmh/META-INF/BenchmarkList` across 5 modules (`bulkhead`: 3 using `jmhModules("test")`, `circuitbreaker`: 4, `circularbuffer`: 2, `core`: 18, `ratelimiter`: 2).
-- Static coupling audit (`analyzeCoupling`): parses `api`, `implementation`, `optionalApi`, `optionalImplementation`, `compileOnly`, `compileOnlyApi`, and all `*Modules(...)` helpers across 28 source modules, including non-JPMS same-package references and static wildcard imports.
-- Partial view and monorepo worktree (`createView` + `viewClone`): provisions one monorepo git worktree at `cb-clone/modules` (`"kind": "monorepo"`), configuring 4 of 29 modules (`circuitbreaker`, `core`, `retry`, `test`); `viewDestroy` removes the worktree and branch. See @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones).
+- Static coupling audit (`analyzeCoupling`, `1s` via JavaParser + root-only auto-view): parses `api`, `implementation`, `optionalApi`, `optionalImplementation`, `compileOnly`, `compileOnlyApi`, and all `*Modules(...)` helpers across 28 source modules, including non-JPMS same-package references and static wildcard imports.
+- Partial view and monorepo worktree (`createView` + `viewClone`): uses zero-copy `build-logic` (`326ms` `cb-retry` config with configuration cache reuse) and provisions one monorepo git worktree at `cb-clone/modules` (`"kind": "monorepo"`), configuring 4 of 29 modules (`circuitbreaker`, `core`, `retry`, `test`); `viewDestroy` removes the worktree and branch. See @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones).
 
 Next up: @@SECTION_LINK(migration.md, Migrating existing gradle, maven, and monorepo projects).
 

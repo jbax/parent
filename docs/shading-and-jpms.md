@@ -10,7 +10,10 @@ Embed a non-modular jar internally inside `:regex` with relocated packages:
 
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
-ext["isOss"] = true
+
+reactorModule {
+	isOss.set(true)
+}
 
 dependencies {
 	shadeEmbed(libs.re2j)
@@ -20,7 +23,7 @@ dependencies {
 Running `./gradlew :regex:build` handles six steps automatically:
 
 1. Embeds only explicitly declared jars (non-transitive)
-2. Inspects `.class` entries for shortest owned package roots (`relocationRoots` in [Helpers.kt](../build-logic/src/main/kotlin/org/jbax/Helpers.kt)), avoiding over-folding into JDK packages such as `org.w3c` and refusing classes already under `reactor.base.package`
+2. Inspects `.class` entries for shortest owned package roots (`relocationRoots` in [ShadingSupport.kt](../build-logic/src/main/kotlin/org/jbax/ShadingSupport.kt)), avoiding over-folding into JDK packages such as `org.w3c` and refusing classes already under `reactor.base.package`
 3. Relocates classes into `<reactor.base.package>.<module>.shaded.<lib>` (for example `com.google.re2j.*` -> `com.acme.regex.shaded.re2j.*`)
 4. Passes `--patch-module com.acme.regex=<relocated-classes-dir>` to `compileJava` and `javadoc` so sources import `com.acme.regex.shaded.re2j.*` directly
 5. Runs `writeShadeEmbedLicenses` to copy `LICENSE*`, `NOTICE*`, and `RELOCATION.txt` into `META-INF/licenses/<lib>/`
@@ -32,12 +35,14 @@ Bundle split-package or `ServiceLoader`-dependent third-party jars into one JPMS
 
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
-ext["isOss"] = true
 
-ext["automaticModuleName"] = "com.acme.batik.shaded" // default: <reactor.base.package>.<module>
-ext["bundledLicenseName"] = "Apache-2.0"
-ext["bundledLicenseUrl"] = "https://www.apache.org/licenses/LICENSE-2.0"
-ext["bundledLicenseComments"] = "Bundles Apache Batik XML/SVG modules under original packages."
+reactorModule {
+	isOss.set(true)
+	automaticModuleName.set("com.acme.batik.shaded") // default: <reactor.base.package>.<module>
+	bundledLicenseName.set("Apache-2.0")
+	bundledLicenseUrl.set("https://www.apache.org/licenses/LICENSE-2.0")
+	bundledLicenseComments.set("Bundles Apache Batik XML/SVG modules under original packages.")
+}
 
 dependencies {
 	shadeBundle(libs.batik.transcoder)
@@ -53,16 +58,18 @@ When you build the module:
 4. Writes `Automatic-Module-Name` to the jar manifest for downstream `requires`
 5. Appends `bundledLicense*` metadata into the pom `<licenses>` block
 
-## Strategy 3: Executable CLI and Java agent fat jars (`ext["shade"] = true`)
+## Strategy 3: Executable CLI and Java agent fat jars (`reactorModule { shade.set(true) }`)
 
 ### Example A: Runnable CLI tool
 
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
 
-ext["shade"] = true
-ext["mainClass"] = "com.acme.cli.Main"
-ext["shadedJarName"] = "acme-cli.jar" // default: <module>-shaded.jar
+reactorModule {
+	shade.set(true)
+	mainClass.set("com.acme.cli.Main")
+	shadedJarName.set("acme-cli.jar") // default: <module>-shaded.jar
+}
 
 dependencies {
 	implementation(project(":core"))
@@ -75,11 +82,13 @@ dependencies {
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
 
-ext["shade"] = true
-ext["agentClass"] = "com.acme.agent.ProfilerAgent"
-ext["canRetransform"] = true
-ext["canRedefine"] = true
-ext["relocationPrefix"] = "profiler" // default: module name with '-' -> '.'
+reactorModule {
+	shade.set(true)
+	agentClass.set("com.acme.agent.ProfilerAgent")
+	canRetransform.set(true)
+	canRedefine.set(true)
+	relocationPrefix.set("profiler") // default: module name with '-' -> '.'
+}
 
 dependencies {
 	implementation(project(":core"))
@@ -97,20 +106,20 @@ dependencies {
 
 ## Additional module-path and test-artifact knobs
 
-### Forcing all dependencies onto the module path (`ext["forceModulePath"] = true`)
+### Forcing all dependencies onto the module path (`forceModulePath`)
 
-Add `ext["forceModulePath"] = true` in `build.gradle.kts`. [JavaConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/JavaConventionsPlugin.kt) moves every jar on `compileJava` and `javadoc` from `classpath` onto `--module-path` and clears `classpath`.
+Configure `reactorModule { forceModulePath.set(true) }` in `build.gradle.kts`. [JavaConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/JavaConventionsPlugin.kt) moves every jar on `compileJava` and `javadoc` from `classpath` onto `--module-path` and clears `classpath`.
 
-### Sharing test helpers across modules (`ext["buildTestJar"] = true`)
+### Sharing test helpers across modules (`buildTestJar`)
 
-In `../core/build.gradle.kts`, add `ext["buildTestJar"] = true` to register `testJar` producing `core-<version>-tests.jar` on the `testArtifacts` configuration (excluded from maven publications).
+In `../core/build.gradle.kts`, configure `reactorModule { buildTestJar.set(true) }` to register `testJar` producing `core-<version>-tests.jar` on the `testArtifacts` configuration (excluded from maven publications).
 
 Consume it in `../text/build.gradle.kts` (guarded for standalone builds):
 
 ```kotlin
 dependencies {
 	findProject(":core")?.let {
-		testImplementation(project(path = ":core", configuration = "testArtifacts"))
+		testImplementation(testArtifacts(":core"))
 	}
 }
 ```

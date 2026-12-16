@@ -89,7 +89,7 @@ Generated layout inside `../core/`:
 ```
 
 - `settings.gradle.kts` sets `rootProject.name = "core"`
-- `OSS` modules set `ext["isOss"] = true` (or apply `org.jbax.publishing-conventions`); `INTERNAL` modules stay private
+- `OSS` modules apply `org.jbax.publishing-conventions` (or set `reactorModule { isOss.set(true) }`); `INTERNAL` modules stay private
 - Generates `src/test/resources/testng.xml` automatically when `reactor.test.framework=testng`
 - Run `git -C ../core init` for per-module git history, or pass `--target=/path/to/folder` to scaffold elsewhere
 
@@ -134,7 +134,7 @@ Verify from `parent/` (or open `parent/` in intellij, VS Code, or eclipse):
 ## Part 2: Migrating an existing multi-module gradle repository
 
 1. Place `parent/` beside your repo (or at repo root) and set `reactor.modules.dir` in [gradle/reactor.properties](../gradle/reactor.properties) (for example `reactor.modules.dir=../my-repo`); list non-module folders in `reactor.ignored.dirs`
-2. Keep `gradle/libs.versions.toml` in your repo. When `parent/gradle/libs.versions.toml` is absent (or `reactor.catalog.file` is set), [ReactorViewSettingsPlugin](../build-logic/src/main/kotlin/org/jbax/Helpers.kt) loads `<modulesDir>/gradle/libs.versions.toml` into `libs`; `build-logic` keeps its isolated catalog in `build-logic/gradle/libs.versions.toml`
+2. Keep `gradle/libs.versions.toml` in your repo. Whenever `parent` owns `build-logic/` (or inside a zero-copy view with `reactor.view.parent.dir`), [SharedCatalogsSettingsPlugin](../build-logic/src/main/kotlin/org/jbax/Helpers.kt) gives `<modulesDir>/gradle/libs.versions.toml` precedence over `parent/gradle/libs.versions.toml` automatically, so you don't have to delete `parent/gradle/libs.versions.toml` (set `reactor.catalog.file` to override explicitly); `build-logic` keeps its isolated catalog in `build-logic/gradle/libs.versions.toml`
 3. Move root imperative blocks (`allprojects`, `subprojects`, `configure(...)`, `afterEvaluate`, `publishing.gradle`) into `gradle/reactor.properties`: `reactor.target.jdk`, `reactor.test.framework`, `reactor.java.automatic-module-name=auto`, `reactor.osgi.enabled=true`, `reactor.dependencies.*`, `reactor.developers`, `reactor.javadoc.strict`, `reactor.scm.monorepo=auto`, and `reactor.bom.auto-include=true`
 4. Convert modules wave by wave (core pure-Java modules first, then framework adapters and BOM) to `org.jbax.publishing-conventions`, `org.jbax.bom-conventions`, or `org.jbax.internal-conventions` with `apiModules(...)`, `optionalModules(...)`, `optionalImplementation(...)`, `testFixturesModules(...)`, and `bomPlatform(...)` from [ReactorDsl.kt](../build-logic/src/main/kotlin/org/gradle/kotlin/dsl/ReactorDsl.kt)
 5. Remove legacy root `settings.gradle`, `build.gradle`, and helper `.gradle` scripts, then verify with `./gradlew test`, `./gradlew compileJmhJava`, `./gradlew analyzeCoupling`, and `./gradlew publishToMavenLocal`
