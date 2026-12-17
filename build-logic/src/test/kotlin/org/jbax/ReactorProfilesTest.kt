@@ -3,7 +3,6 @@ package org.jbax
 import org.gradle.*
 import org.gradle.api.*
 import org.gradle.api.invocation.*
-import org.gradle.testkit.runner.*
 import org.jbax.view.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -935,5 +934,27 @@ class ReactorProfilesTest {
 
 		// Locked default profile blocks CLI tampering with default.app.reject.
 		runGradle(root, ":app:javadoc", "-Pdefault.app.reject=").buildAndFail().assertOutputContains(PROFILE_LOCKED_PREFIX)
+	}
+
+	@Test
+	fun `rejecting --exclude-task blocks both -x and --exclude-task while explicit profiles without it still allow -x`() {
+		val root = createSampleReactor("exclude-task-reject")
+		root.writeLines(
+			"gradle/profiles.local.properties",
+			"""
+			default.reject=clean, --exclude-task
+			default.lock=true
+			"""
+		)
+
+		runGradle(root, ":app:test", "-x", ":app:compileJava").buildAndFail().apply {
+			assertOutputContains("Profile 'default' rejects '--exclude-task'")
+			assertOutputContains("Do not bypass task dependencies or verification gates")
+		}
+		runGradle(root, ":app:test", "--exclude-task", ":app:compileJava").buildAndFail()
+			.assertOutputContains("Profile 'default' rejects '--exclude-task'")
+
+		runGradle(root, ":app:compileJava").build().assertSucceeded(":app:compileJava")
+		runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "-x", ":app:processResources").build().assertSucceeded(":app:quickcheck")
 	}
 }
