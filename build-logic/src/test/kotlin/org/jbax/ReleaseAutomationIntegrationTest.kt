@@ -80,7 +80,7 @@ class ReleaseAutomationIntegrationTest {
 			""".trimIndent()
 		)
 		parent.writeReactorBuildScript()
-		File(parent, "gradle.properties").writeText("org.gradle.jvmargs=-Xmx1g\n")
+		File(parent, "gradle.properties").writeText("# fixture\n")
 
 		val base = root.dir("base")
 		base.writeStandardGitIgnore()

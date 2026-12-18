@@ -69,7 +69,7 @@ class ConfigurationCacheTest {
 		GradleRunner.create()
 			.withProjectDir(root)
 			.withPluginClasspath()
-			.withArguments(*args, "--configuration-cache", "--offline", "--stacktrace")
+			.withArguments(*args, "--configuration-cache", "--stacktrace")
 			.build()
 
 	private fun assertStoreThenReuse(root: File, vararg args: String): Pair<BuildResult, BuildResult> {

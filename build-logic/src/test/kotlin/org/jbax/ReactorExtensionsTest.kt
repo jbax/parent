@@ -103,7 +103,7 @@ class ReactorExtensionsTest {
 		val (parent, modA) = setupWorkspace("reactor.extensions.dir=../custom-ext")
 		parent.writeFakeWrapper()
 		File(parent, "gradlew.bat").writeText("@echo off\n")
-		File(parent, "gradle.properties").writeText("org.gradle.jvmargs=-Xmx2g\n")
+		File(parent, "gradle.properties").writeText("# fixture\n")
 		File(parent, "build-logic").mkdirs()
 		modA.gitInitAndCommit("init mod-a")
 

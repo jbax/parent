@@ -129,7 +129,7 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 	private val errors = mutableListOf<String>()
 	private var curTemplate: File = request.projDir
 	private var curLine: Int = 0
-	private val resolver = DocsFileResolver(request.projDir, discoverSearchRoots(), ::err)
+	private val resolver by lazy { DocsFileResolver(request.projDir, discoverSearchRoots(), ::err) }
 	private var allTemplates: List<File> = emptyList()
 
 	private inline fun <T> at(template: File, lineNo: Int, block: () -> T): T {

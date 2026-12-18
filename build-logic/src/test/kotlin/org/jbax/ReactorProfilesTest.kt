@@ -60,7 +60,7 @@ class ReactorProfilesTest {
 		}
 	}
 
-	private fun createSampleReactor(name: String, includeSlowTest: Boolean = false): File {
+	private fun createSampleReactor(name: String): File {
 		val root = tempDir.dir(name).writeTestReactor(
 			reactorName = "profile-lab",
 			extraProps = """
@@ -105,18 +105,6 @@ class ReactorProfilesTest {
 				import static org.junit.jupiter.api.Assertions.*;
 				class $cls {
 					@Test void $method() { assertEquals("hi $arg", Greeter.hello("$arg")); }
-				}
-				"""
-			)
-		}
-		if (includeSlowTest) {
-			testSrc.writeLines(
-				"SlowTest.java",
-				"""
-				package org.example.app;
-				import org.junit.jupiter.api.*;
-				class SlowTest {
-					@Test void sleeps() throws Exception { Thread.sleep(6000); }
 				}
 				"""
 			)
@@ -172,7 +160,7 @@ class ReactorProfilesTest {
 
 	@Test
 	fun `profile guard rejects forbidden tasks and rerun-tasks before execution and enforces timeout`() {
-		val root = createSampleReactor("profile-guard", includeSlowTest = true)
+		val root = createSampleReactor("profile-guard")
 
 		val rejectedTask = runGradle(root, "-Preactor.profile=quickcheck", ":app:javadoc").buildAndFail()
 		assertTrue(rejectedTask.output.contains("rejects task ':app:javadoc'"), rejectedTask.output)
@@ -181,7 +169,7 @@ class ReactorProfilesTest {
 		val rejectedRerun = runGradle(root, "-Preactor.profile=quickcheck", ":app:test", "--tests", "AlphaTest", "--rerun-tasks").buildAndFail()
 		assertTrue(rejectedRerun.output.contains("rejects '--rerun-tasks'"), rejectedRerun.output)
 
-		val timedOut = runGradle(root, ":app:quickcheck", "--tests", "SlowTest", "-Pquickcheck.timeout=2s").buildAndFail()
+		val timedOut = runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "-Pquickcheck.timeout=1ms").buildAndFail()
 		assertTrue(
 			timedOut.output.contains("PROFILE_TIMEOUT_EXCEEDED") || timedOut.output.contains("timed out"),
 			timedOut.output
