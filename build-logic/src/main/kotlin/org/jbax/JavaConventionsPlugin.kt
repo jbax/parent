@@ -176,6 +176,7 @@ class JavaConventionsPlugin : Plugin<Project> {
 		val forceModulePathEnabled = moduleExt.forceModulePath
 
 		registerRenderDocsTask()
+		registerGenerateApiCatalogTask()
 		registerPrepareReleaseTask(isRoot = false)
 
 		val apConfig = configurations.named("annotationProcessor")
