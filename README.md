@@ -54,6 +54,11 @@ cd parent
 ./gradlew initializeModule --mode=INTERNAL --module=app
 ```
 
+What `--mode` changes:
+
+- `--mode=OSS`: marks the module as a public open-source library (`org.jbax.publishing-conventions`); versions come from git tags or commit counts (for example `1.0.0` on a tag or `1.0.4` after 4 commits), and the module gets sources/javadoc jars and joins BOMs, release manifests, and remote maven central publishing.
+- `--mode=INTERNAL`: marks the module as private/internal (`org.jbax.internal-conventions`); uses a date-based version (`yyyy.MM.dd`, or a fixed `internal-release` value in [gradle/release.versions.toml](gradle/release.versions.toml)), skips remote publishing and signing, and stays out of public open-source releases and BOMs.
+
 This creates two ready-to-build folders beside `parent/`:
 
 ```text
