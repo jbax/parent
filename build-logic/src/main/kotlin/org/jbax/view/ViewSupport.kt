@@ -8,7 +8,6 @@ import java.io.*
 import java.nio.file.*
 import java.time.*
 import java.time.format.*
-import java.util.concurrent.*
 
 internal val VIEW_STAMP_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyMMddHHmm")
 
@@ -188,7 +187,6 @@ internal data class ViewManifest(
 	}
 }
 
-private val viewJvmLocks = ConcurrentHashMap<String, Any>()
 private val SLUG_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 private val RELEASE_TAG_REGEX = Regex("^[A-Za-z0-9_.-]+_jdk[0-9]+\\.[0-9].*$")
 internal val COPY_EXCLUDED_DIRS = ReactorConfig.GENERATED_DIRS + "logs"
@@ -292,7 +290,7 @@ internal fun validateWorktreeTree(viewDir: File, manifest: ViewManifest, require
 			}
 	}
 
-	if (violations.isNotEmpty()) fail("Worktree branch-uniformity invariant violated in view '${manifest.view}' (required branch: $expectedBranch):\n" + violations.joinToString("\n") { " - $it" })
+	if (violations.isNotEmpty()) fail("Worktree branch-uniformity invariant violated in view '${manifest.view}' (required branch: $expectedBranch):\n" + violations.bulletLines())
 }
 
 private fun copyTreeWithExecutableWrapper(fromDir: File, toDir: File) {
@@ -389,7 +387,7 @@ internal fun requireSafeToRemoveWorktrees(manifest: ViewManifest, entries: List<
 internal fun withLock(root: File, name: String = ".reactor-view.lock", action: () -> Unit) {
 	root.ensureDir()
 	val lockFile = root / name
-	synchronized(viewJvmLocks.computeIfAbsent(lockFile.absolutePath) { Any() }) {
+	synchronized(jvmFileLock(lockFile)) {
 		RandomAccessFile(lockFile, "rw").use { file ->
 			val lock = try { file.channel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
 			if (lock == null) fail("Another reactor view operation holds $root/$name")

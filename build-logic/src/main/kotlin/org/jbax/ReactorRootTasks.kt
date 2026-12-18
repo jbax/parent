@@ -17,17 +17,30 @@ private val MANIFEST_TIMESTAMP_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd-HH
 
 /// Registers root reactor inspection, health, manifest, planning, and nested-build tasks.
 internal fun Project.registerReactorRootTasks() {
-	registerCheckReactorHealthTask()
-	registerAuditBuildSystemTask()
-	registerGenerateManifestTask()
+	registerRootTask("checkReactorHealth", CheckReactorHealthTask::class.java, "verification", "Checks if submodules are correctly structured for the reactor.") {
+		reactorModules.from(provider { getReactorModules() })
+	}
+	registerRootTask("auditBuildSystem", AuditBuildSystemTask::class.java, "verification", "Audit task to verify the health of reactor with all modules.") {
+		gradleVersion.set(gradle.gradleVersion)
+		libsLibraryCount.set(
+			project.extensions.findByType(VersionCatalogsExtension::class.java)
+				?.find(ReactorConfig.CATALOG_LIBS)
+				?.map { it.libraryAliases.size }
+				?.orElse(0) ?: 0
+		)
+		reactorModules.from(provider { getReactorModules() })
+	}
+	registerRootTask("generateManifest", GenerateManifestTask::class.java, "versioning", "Captures the precise Git state of all submodules.") {
+		rootProjectName.set(rootProject.name)
+		manifestDir.set(file(getReactorConfig().manifestDir))
+		trackedModules.from(provider { trackedGitModules().sortedBy { it.name } })
+	}
 
 	if (path != ":") return
 
 	val hasBuildLogic = rootDir.buildLogicDir.isDirectory
 	if (hasBuildLogic && reactorViewKind() == ReactorViewKind.REACTOR) {
-		tasks.register("createView", CreateViewTask::class.java) {
-			group = "build"
-			description = "Creates a focused or full-reactor view from reactor modules."
+		registerRootTask("createView", CreateViewTask::class.java, "build", "Creates a focused or full-reactor view from reactor modules.") {
 			bindViewBaseConventions(this)
 			module.convention(providers.gradleProperty("viewModule"))
 			all.convention(gradleBoolProperty("viewAll"))
@@ -38,7 +51,12 @@ internal fun Project.registerReactorRootTasks() {
 			lockProfile.convention(gradleBoolProperty("viewLockProfile"))
 		}
 	}
-	if (hasBuildLogic) registerBuildNestedBuildsTask()
+	if (hasBuildLogic) {
+		registerRootTask("buildNestedBuilds", BuildNestedBuildsTask::class.java, "build", "Builds every nested multi-project build managed by the reactor.") {
+			nestedModules.from(provider { getNestedBuildModules() })
+			rootWrapperFile.set(wrapperFile(rootDir))
+		}
+	}
 	installWorktreeValidationGuard()
 
 	val ossModules = objects.setProperty(String::class.java)
@@ -47,10 +65,41 @@ internal fun Project.registerReactorRootTasks() {
 		ossModules.finalizeValue()
 	}
 
-	registerReactorViewTask()
+	val subDirs = subprojects.associate { it.name to it.projectDir.absolutePath }
+	registerRootTask("reactorView", ReactorViewSummaryTask::class.java, "verification", "Prints the modules included in this build and checks their project dependencies are present.") {
+		subprojectDirs.set(subDirs)
+	}
 	registerViewManagementTasks()
-	registerReleaseManifestTask(ossModules)
-	registerReactorViewPlanTask()
+	registerRootTask("releaseManifest", ReleaseManifestTask::class.java, "publishing", "Writes a release-dependencies.toml and plan into build/release.") {
+		val config = getReactorConfig()
+		val resolvedTargetJdk = runCatching { targetJdk() }
+		module.convention(config["reactor.release.module"] ?: config["reactor.plan.view"])
+		releaseVersion.convention(config["reactor.release.version"])
+		parentCommit.convention(config["reactor.release.parent"])
+		tagsFile.convention(config["reactor.release.tags.file"])
+		tagFormat.convention(configuredReleaseTagFormat())
+		requireOss.convention(config.boolean(ReactorConfig.KEY_RELEASE_REQUIRE_OSS, true))
+		resolvedTargetJdk.onSuccess { targetJdk.convention(it) }.onFailure { targetJdkError.convention(it.message ?: it.toString()) }
+		this.ossModules.set(ossModules)
+		rootDir.set(project.rootDir)
+		reactorModules.from(provider { getReactorModules() })
+	}
+	registerRootTask("reactorViewPlan", ReactorViewPlanTask::class.java, "verification", "Computes the deterministic reactor view plan as JSON.") {
+		val config = getReactorConfig()
+		view.convention(config["reactor.plan.view"] ?: config.view)
+		mode.convention(config.trimmed("reactor.plan.mode", ReactorViewPlanner.MODE_DEPENDENCIES))
+		outputPath.convention(config.value("reactor.plan.output", "build/reactor-view-plan.json"))
+		rootDir.set(project.rootDir)
+		reactorModules.from(provider { getReactorModules() })
+	}
+}
+
+private fun <T : Task> Project.registerRootTask(name: String, type: Class<T>, group: String, description: String, configure: T.() -> Unit) {
+	tasks.register(name, type) {
+		this.group = group
+		this.description = description
+		configure()
+	}
 }
 
 private fun Project.gradleBoolProperty(name: String): Provider<Boolean> =
@@ -105,14 +154,6 @@ abstract class CheckReactorHealthTask : DefaultTask() {
 	}
 }
 
-private fun Project.registerCheckReactorHealthTask() {
-	tasks.register("checkReactorHealth", CheckReactorHealthTask::class.java) {
-		group = "verification"
-		description = "Checks if submodules are correctly structured for the reactor."
-		reactorModules.from(provider { getReactorModules() })
-	}
-}
-
 /// Typed task building every nested multi-project build managed by the reactor.
 abstract class BuildNestedBuildsTask @javax.inject.Inject constructor(private val execOperations: ExecOperations) : DefaultTask() {
 	@get:Internal abstract val nestedModules: ConfigurableFileCollection
@@ -132,15 +173,6 @@ abstract class BuildNestedBuildsTask @javax.inject.Inject constructor(private va
 			}
 			println(stdout.toString(Charsets.UTF_8).trim())
 		}
-	}
-}
-
-private fun Project.registerBuildNestedBuildsTask() {
-	tasks.register("buildNestedBuilds", BuildNestedBuildsTask::class.java) {
-		group = "build"
-		description = "Builds every nested multi-project build managed by the reactor."
-		nestedModules.from(provider { getNestedBuildModules() })
-		rootWrapperFile.set(wrapperFile(rootDir))
 	}
 }
 
@@ -173,20 +205,9 @@ abstract class ReactorViewSummaryTask : DefaultTask() {
 	}
 }
 
-private fun Project.registerReactorViewTask() {
-	val subDirs = subprojects.associate { it.name to it.projectDir.absolutePath }
-	tasks.register("reactorView", ReactorViewSummaryTask::class.java) {
-		group = "verification"
-		description = "Prints the modules included in this build and checks their project dependencies are present."
-		subprojectDirs.set(subDirs)
-	}
-}
-
 private fun Project.registerViewManagementTasks() {
 	fun <T : ViewTask> reg(name: String, type: Class<T>, desc: String, configure: T.() -> Unit = {}) {
-		tasks.register(name, type) {
-			group = "verification"
-			description = desc
+		registerRootTask(name, type, "verification", desc) {
 			bindViewBaseConventions(this)
 			configure()
 		}
@@ -325,25 +346,6 @@ abstract class ReleaseManifestTask : DefaultTask() {
 	}
 }
 
-private fun Project.registerReleaseManifestTask(ossModules: SetProperty<String>) {
-	tasks.register("releaseManifest", ReleaseManifestTask::class.java) {
-		group = "publishing"
-		description = "Writes a release-dependencies.toml and plan into build/release."
-		val config = getReactorConfig()
-		val resolvedTargetJdk = runCatching { targetJdk() }
-		module.convention(config["reactor.release.module"] ?: config["reactor.plan.view"])
-		releaseVersion.convention(config["reactor.release.version"])
-		parentCommit.convention(config["reactor.release.parent"])
-		tagsFile.convention(config["reactor.release.tags.file"])
-		tagFormat.convention(configuredReleaseTagFormat())
-		requireOss.convention(config.boolean(ReactorConfig.KEY_RELEASE_REQUIRE_OSS, true))
-		resolvedTargetJdk.onSuccess { targetJdk.convention(it) }.onFailure { targetJdkError.convention(it.message ?: it.toString()) }
-		this.ossModules.set(ossModules)
-		rootDir.set(project.rootDir)
-		reactorModules.from(provider { getReactorModules() })
-	}
-}
-
 /// Typed task computing the deterministic reactor view plan as JSON.
 abstract class ReactorViewPlanTask : DefaultTask() {
 	@get:Input @get:Optional abstract val view: Property<String>
@@ -373,19 +375,6 @@ abstract class ReactorViewPlanTask : DefaultTask() {
 	}
 }
 
-private fun Project.registerReactorViewPlanTask() {
-	tasks.register("reactorViewPlan", ReactorViewPlanTask::class.java) {
-		group = "verification"
-		description = "Computes the deterministic reactor view plan as JSON."
-		val config = getReactorConfig()
-		view.convention(config["reactor.plan.view"] ?: config.view)
-		mode.convention(config.trimmed("reactor.plan.mode", ReactorViewPlanner.MODE_DEPENDENCIES))
-		outputPath.convention(config.value("reactor.plan.output", "build/reactor-view-plan.json"))
-		rootDir.set(project.rootDir)
-		reactorModules.from(provider { getReactorModules() })
-	}
-}
-
 /// Typed audit task verifying Gradle version, `libs` version catalog resolution, and submodule settings health.
 abstract class AuditBuildSystemTask : DefaultTask() {
 	@get:Input abstract val gradleVersion: Property<String>
@@ -404,21 +393,6 @@ abstract class AuditBuildSystemTask : DefaultTask() {
 		if (audit.broken.isNotEmpty()) { println("\n[ERROR] Broken Infrastructure (Action Required):"); audit.broken.forEach { println("   - $it") } }
 		if (audit.warnings.isEmpty() && audit.broken.isEmpty()) println("\n[OK] All modules have healthy infrastructure links!")
 		println("-----------------------------------\n")
-	}
-}
-
-private fun Project.registerAuditBuildSystemTask() {
-	tasks.register("auditBuildSystem", AuditBuildSystemTask::class.java) {
-		group = "verification"
-		description = "Audit task to verify the health of reactor with all modules."
-		gradleVersion.set(gradle.gradleVersion)
-		libsLibraryCount.set(
-			project.extensions.findByType(VersionCatalogsExtension::class.java)
-				?.find(ReactorConfig.CATALOG_LIBS)
-				?.map { it.libraryAliases.size }
-				?.orElse(0) ?: 0
-		)
-		reactorModules.from(provider { getReactorModules() })
 	}
 }
 
@@ -441,16 +415,6 @@ abstract class GenerateManifestTask : DefaultTask() {
 		}
 		manifestFile.writeUtf8("# ${rootProjectName.get()} Manifest\n# Created: ${LocalDateTime.now()}\n\n${toToml(entries)}")
 		println("[OK] Manifest created: ${manifestFile.path}")
-	}
-}
-
-private fun Project.registerGenerateManifestTask() {
-	tasks.register("generateManifest", GenerateManifestTask::class.java) {
-		group = "versioning"
-		description = "Captures the precise Git state of all submodules."
-		rootProjectName.set(rootProject.name)
-		manifestDir.set(file(getReactorConfig().manifestDir))
-		trackedModules.from(provider { trackedGitModules().sortedBy { it.name } })
 	}
 }
 

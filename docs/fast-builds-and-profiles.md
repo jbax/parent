@@ -1,6 +1,6 @@
 # Fast builds, named profiles, and binary dependencies
 
-Opt-in analysis, CLI property overrides, named build profiles with guardrails and timeouts, and binary jar dependency substitution.
+Opt-in analysis, CLI property overrides, named build profiles with guardrails and timeouts, binary jar dependency substitution, and opt-in test timing and attempt-log gates.
 
 Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
@@ -108,7 +108,7 @@ For non-test choices declared in `<name>.choose`, pass `--choose=<entry>`.
 | `<name>.reject` | `javadoc, spotbugs*, --rerun-tasks, --no-daemon, --rerun` | Comma-separated task globs (`*` / `?`) or CLI flags that fail the build when present |
 | `<name>.require` | `--offline, --no-build-cache, compileJava` | Comma-separated CLI flags or task globs that fail the build when absent |
 | `<name>.timeout` | `15s` or `30m` | Whole-command wall-clock budget (`ms`, `s`, `m`, `h`); clamps `Test` task timeouts to remaining budget and fails with `PROFILE_TIMEOUT_EXCEEDED` and `TOP_TASKS` |
-| `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` overrides (profile keys, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout*`, `reactor.module.forbid-custom-tasks`, `reactor.module.allow-custom-tasks.*`, `<name>.reactor.*`), bare `./gradlew`, and direct `:test` bypasses (`PROFILE_LOCKED`) |
+| `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` overrides (profile keys, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout*`, `reactor.test.timing.*`, `reactor.attempt-log.*`, `reactor.module.forbid-custom-tasks`, `reactor.module.allow-custom-tasks.*`, `<name>.reactor.*`), bare `./gradlew`, and direct `:test` bypasses (`PROFILE_LOCKED`) |
 | `<name>.reactor.<key>` | `quickcheck.reactor.test.reports=false` | Profile default for any `reactor.*` key (CLI `-P`/`-D` wins unless locked) |
 | `<name>.<module>.<field>` | `default.heavy.reject=+cleanTest, javadoc, --no-build-cache` | Per-module override for `run`, `choose`, `reject`, `require`, `timeout`, `lock`, or `reactor.<key>` (see [Per-module profile overrides](#per-module-profile-overrides)) |
 
@@ -213,5 +213,50 @@ Missing jars fail fast with the exact `./gradlew :<dep>:jar` or `./gradlew :<dep
 
 - `reactor.deps.binary.allow-worktree-versions=false` (default) skips worktree-qualified versions (`1.0.210-2611271430`) for unpinned resolution; set `true` or pin `base:1.0.210-2611271430` to use a clone-built jar
 - Remote `publish` and `prepareRelease` refuse to run while `reactor.deps.binary` is non-empty
+
+## Part 5: Opt-in test timing and attempt-log gates
+
+[TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) wires two opt-in test guardrails that stay off (`enabled=false`) by default. Both write one file per module so parallel module runs don't collide, and both share the same directory convention: leaving `.dir` blank writes under `<module>/build/<domain>/`, while setting a non-blank path resolves relative to the real `parent` root so zero-copy views share one workspace directory of per-module files. Locked profiles reject CLI `-P`/`-D` overrides to any `reactor.test.timing.*` or `reactor.attempt-log.*` key with `PROFILE_LOCKED`.
+
+### Test timing regression gate (`reactor.test.timing.*`)
+
+When `reactor.test.timing.enabled=true`, [TestTimingGate.kt](../build-logic/src/main/kotlin/org/jbax/TestTimingGate.kt) tracks wall-clock execution time for unfiltered passing `:<module>:allTests` runs in `<dir>/<module>.properties`:
+
+- Compares each run against `max(ceil(baseline * (1 + maxIncreasePercent / 100)), baseline + minGrace)` and fails with `ALL_TESTS_TIMING_REGRESSION` if the suite runs slower than that limit
+- Updates the baseline on the first run, when a run finishes faster than the recorded baseline, or on a clean git working tree (dirty working trees keep the existing baseline so uncommitted slowdowns don't move the threshold)
+- Skips filtered runs (`--tests` other than `*`), up-to-date runs, and failing or skipped suites
+
+| Property | Default | What it controls |
+|---|---|---|
+| `reactor.test.timing.enabled` | `false` | Enables the `:allTests` wall-clock regression gate |
+| `reactor.test.timing.dir` | blank (`<module>/build/test-timing`) | Folder storing per-module `<module>.properties` baselines (non-blank resolves relative to the real `parent` root) |
+| `reactor.test.timing.max-increase-percent` | `50` | Maximum allowed slowdown percentage over the recorded baseline (`>= 0`) |
+| `reactor.test.timing.min-grace` | `5s` | Minimum grace window added for fast suites (`none` disables grace; for example `5s`, `500ms`) |
+
+### Attempt-log and ping-pong circuit breaker (`reactor.attempt-log.*`)
+
+[AttemptLogGate.kt](../build-logic/src/main/kotlin/org/jbax/AttemptLogGate.kt) registers `logAttempt` and `resetAttempts` on every module (`Test` tasks automatically run after them). When `reactor.attempt-log.enabled=true`, dirty git working trees must log a diff-bound hypothesis before running tests:
+
+```bash
+./gradlew :text:logAttempt --hypothesis="Null guard missing when header row is empty" --change="Check header length before indexing column map" --risk="Empty CSV files now return 0 rows"
+./gradlew :text:test
+```
+
+Option flags (`--hypothesis`, `--change`, `--risk`, `--reason`) also accept `-Phypothesis=...`, `-Pchange=...`, `-Prisk=...`, and `-Preason=...`.
+
+- `logAttempt` requires `--hypothesis` and `--change` (each at least `20` characters, plus optional `--risk`), hashes the live git diff with SHA-256 (tracked edits plus untracked files, excluding `build/`, `.gradle/`, `.cleanup/`, and `.git/`), and rejects clean trees, repeated consecutive text, or a diff hash that already failed (`DUPLICATE_ATTEMPT_DIFF`)
+- `Test` tasks let clean working trees pass through, fail dirty trees without a matching log entry (`ATTEMPT_NOT_LOGGED`) or with a previously failed diff (`DUPLICATE_ATTEMPT_DIFF`), and append each test outcome to `<dir>/<module>.jsonl` (a passing run clears the active failure window)
+- Trips `ABORT_AND_ASK_USER` (printing the active attempt table and blocking further `logAttempt` and `Test` runs) when consecutive failures reach `reactor.attempt-log.max-failures` or when two consecutive failures touch overlapping files or failing tests with less than a `5%` drop in failed test count
+- `resetAttempts` clears a tripped breaker by appending a reset marker without deleting JSONL history:
+
+```bash
+./gradlew :text:resetAttempts --reason="Switched strategy after reviewing failing test output"
+```
+
+| Property | Default | What it controls |
+|---|---|---|
+| `reactor.attempt-log.enabled` | `false` | Enforces diff-bound `logAttempt` entries on dirty git trees and the failure circuit breaker |
+| `reactor.attempt-log.dir` | blank (`<module>/build/attempt-log`) | Folder storing append-only per-module `<module>.jsonl` ledgers (non-blank resolves relative to the real `parent` root) |
+| `reactor.attempt-log.max-failures` | `3` | Consecutive failures allowed before tripping `ABORT_AND_ASK_USER` (minimum `2`) |
 
 Next up: [Focused mini-reactor views and isolated git worktree clones](views-and-worktrees.md#focused-mini-reactor-views-and-isolated-git-worktree-clones).

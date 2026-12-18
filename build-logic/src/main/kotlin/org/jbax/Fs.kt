@@ -8,8 +8,14 @@ import java.io.*
 import java.nio.file.*
 import java.nio.file.attribute.*
 import java.time.*
+import java.util.*
+import java.util.concurrent.*
 
-private val WHITESPACE_REGEX = Regex("\\s+")
+internal val WHITESPACE_REGEX = Regex("\\s+")
+private val JVM_FILE_LOCKS = ConcurrentHashMap<String, Any>()
+
+/// Returns a stable JVM-wide monitor object keyed by `file`'s canonical path (avoids `String.intern()`).
+internal fun jvmFileLock(file: File): Any = JVM_FILE_LOCKS.computeIfAbsent(file.canonicalPath) { Any() }
 private val REACTOR_DURATION_REGEX = Regex("""^(\d+)\s*(ms|s|m|h)$""", RegexOption.IGNORE_CASE)
 
 /// Parses a positive duration such as `500ms`, `15s`, `5m`, or `2h`.
@@ -36,7 +42,7 @@ fun formatReactorDuration(duration: Duration): String {
 	val ms = duration.toMillis()
 	return when {
 		ms < 1000L -> "${ms}ms"
-		ms < 60_000L -> String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
+		ms < 60_000L -> String.format(Locale.ROOT, "%.1fs", ms / 1000.0)
 		else -> {
 			val secs = ms / 1000L
 			"${secs / 60}m${secs % 60}s"
@@ -77,6 +83,7 @@ internal fun Project.prop(name: String): String? = findProperty(name)?.toString(
 internal fun fail(message: String): Nothing = throw GradleException(message)
 internal fun failMissingSetting(key: String, context: String, example: String, cliHint: String = "-P$key=..."): Nothing = fail("Missing required setting '$key' for $context. Configure it in gradle/reactor.properties (e.g. $example) or pass $cliHint.")
 internal fun Iterable<String>.csv(sep: String = ", "): String = joinToString(sep)
+internal fun Iterable<String>.bulletLines(prefix: String = " - "): String = joinToString("\n") { "$prefix$it" }
 internal fun Iterable<File>.names(): List<String> = map { it.name }
 internal fun Iterable<File>.namesCsv(): String = names().csv()
 internal fun String.utf8Bytes(): ByteArray = toByteArray(Charsets.UTF_8)

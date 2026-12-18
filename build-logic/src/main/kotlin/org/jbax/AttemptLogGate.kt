@@ -37,7 +37,6 @@ internal data class LiveGitDiff(val diffSha256: String, val filesChanged: List<S
 internal data class BreakerVerdict(val tripped: Boolean, val reason: String)
 
 private val ATTEMPT_EXCLUDED_PREFIXES = listOf("build/", ".gradle/", ".cleanup/", ".git/")
-private val ATTEMPT_WHITESPACE_REGEX = Regex("""\s+""")
 
 /// Diff-bound attempt logging and ping-pong abort circuit-breaker for `Test` tasks.
 /// Stores one `<module>.jsonl` ledger per module inside `reactor.attempt-log.dir`
@@ -119,7 +118,17 @@ internal object AttemptLogGate {
 		file.appendText(toJson(record, pretty = false) + "\n", Charsets.UTF_8)
 	}
 
-	fun normalizeText(text: String): String = text.trim().lowercase().replace(ATTEMPT_WHITESPACE_REGEX, " ")
+	fun normalizeText(text: String): String = text.trim().lowercase().replace(WHITESPACE_REGEX, " ")
+
+	fun loadActiveWindowOrAbort(file: File, modName: String, maxFailures: Int): List<AttemptLedgerRecord> {
+		val active = activeWindow(readHistory(file))
+		val breaker = evaluateBreaker(active, maxFailures)
+		if (breaker.tripped) fail(formatAbortBanner(modName, breaker, active))
+		return active
+	}
+
+	fun findFailedAttempt(active: List<AttemptLedgerRecord>, diffSha256: String): AttemptLedgerRecord? =
+		active.firstOrNull { it.kind == "outcome" && it.passed != true && it.diffSha256 == diffSha256 }
 
 	fun evaluateBreaker(active: List<AttemptLedgerRecord>, maxConsecutiveFailures: Int): BreakerVerdict {
 		val failures = active.filter { it.kind == "outcome" && it.passed != true }
@@ -160,6 +169,7 @@ internal object AttemptLogGate {
 		val logsByDiff = linkedMapOf<String, AttemptLedgerRecord>()
 		active.forEach { r -> if (r.kind == "log" && r.diffSha256 != null) logsByDiff[r.diffSha256] = r }
 		val outcomes = active.filter { it.kind == "outcome" }
+		fun cell(text: String, limit: Int = Int.MAX_VALUE): String = text.take(limit).replace("|", "\\|")
 		return buildString {
 			append("\n=== ABORT_AND_ASK_USER ===\n")
 			append("Module: :").append(moduleName).append('\n')
@@ -170,13 +180,12 @@ internal object AttemptLogGate {
 				val diff = out.diffSha256.orEmpty()
 				val log = logsByDiff[diff]
 				val num = out.attempt?.takeIf { it > 0 } ?: (idx + 1)
-				val files = out.filesChanged.orEmpty().csv().take(60).replace("|", "\\|")
-				val hyp = (log?.hypothesis ?: "(unlogged)").take(80).replace("|", "\\|")
-				val chg = (log?.change ?: "(unlogged)").take(80).replace("|", "\\|")
+				val files = cell(out.filesChanged.orEmpty().csv(), 60)
+				val hyp = cell(log?.hypothesis ?: "(unlogged)", 80)
+				val chg = cell(log?.change ?: "(unlogged)", 80)
 				val res = if (out.passed == true) "PASS (${out.total ?: 0L})" else "FAIL (${out.failed ?: 0L}/${out.total ?: 0L})"
 				val failedTests = out.failedTests.orEmpty()
-				val tests = failedTests.take(4).csv().replace("|", "\\|") +
-					if (failedTests.size > 4) " (+${failedTests.size - 4} more)" else ""
+				val tests = cell(failedTests.take(4).csv()) + if (failedTests.size > 4) " (+${failedTests.size - 4} more)" else ""
 				append("| #").append(num)
 					.append(" | `").append(diff.take(12)).append('`')
 					.append(" | ").append(files)
@@ -218,16 +227,13 @@ abstract class LogAttemptTask : DefaultTask() {
 		if (hyp.length < 20) fail("logAttempt: hypothesis (--hypothesis or -Phypothesis) is required and must be at least 20 characters (got ${hyp.length}).")
 		if (chg.length < 20) fail("logAttempt: change (--change or -Pchange) is required and must be at least 20 characters (got ${chg.length}).")
 
-		val live = AttemptLogGate.computeDiff(moduleDir.get().asFile)
+		val live = AttemptLogGate.computeDiff(moduleDir.file)
 		if (live.isClean) fail("logAttempt: working tree in :$modName has no uncommitted changes to log.")
 
-		val file = ledgerFile.get().asFile
-		val active = AttemptLogGate.activeWindow(AttemptLogGate.readHistory(file))
-		val breaker = AttemptLogGate.evaluateBreaker(active, maxFailures.get())
-		if (breaker.tripped) fail(AttemptLogGate.formatAbortBanner(modName, breaker, active))
+		val file = ledgerFile.file
+		val active = AttemptLogGate.loadActiveWindowOrAbort(file, modName, maxFailures.get())
 
-		val alreadyFailed = active.firstOrNull { it.kind == "outcome" && it.passed != true && it.diffSha256 == live.diffSha256 }
-		if (alreadyFailed != null) {
+		AttemptLogGate.findFailedAttempt(active, live.diffSha256)?.let { alreadyFailed ->
 			fail("DUPLICATE_ATTEMPT_DIFF: current diff (${live.diffSha256.take(12)}) already failed in attempt #${alreadyFailed.attempt ?: 0}. Make a genuinely different change before logging a new attempt.")
 		}
 
@@ -270,7 +276,7 @@ abstract class ResetAttemptsTask : DefaultTask() {
 	@TaskAction
 	fun reset() {
 		val modName = moduleName.get()
-		val file = ledgerFile.get().asFile
+		val file = ledgerFile.file
 		val reasonText = reason.text ?: "manual reset"
 		AttemptLogGate.appendRecord(
 			file,
@@ -300,15 +306,12 @@ internal class AttemptLogTestListener(
 		startNanos = 0L
 		synchronized(failedTestNames) { failedTestNames.clear() }
 
-		val active = AttemptLogGate.activeWindow(AttemptLogGate.readHistory(ledgerFile))
-		val breaker = AttemptLogGate.evaluateBreaker(active, maxFailures)
-		if (breaker.tripped) fail(AttemptLogGate.formatAbortBanner(modName, breaker, active))
+		val active = AttemptLogGate.loadActiveWindowOrAbort(ledgerFile, modName, maxFailures)
 
 		val live = AttemptLogGate.computeDiff(projDir)
 		if (live.isClean) return
 
-		val alreadyFailed = active.firstOrNull { it.kind == "outcome" && it.passed != true && it.diffSha256 == live.diffSha256 }
-		if (alreadyFailed != null) {
+		AttemptLogGate.findFailedAttempt(active, live.diffSha256)?.let { alreadyFailed ->
 			fail(
 				"DUPLICATE_ATTEMPT_DIFF: current diff (${live.diffSha256.take(12)}) in :$modName already failed in attempt #${alreadyFailed.attempt ?: 0}.\n" +
 					"Make a genuinely different change, then run:\n" +
@@ -381,8 +384,7 @@ internal fun Project.configureAttemptLogGate() {
 	val enforced = config.boolean(ReactorConfig.KEY_ATTEMPT_LOG_ENABLED, false)
 	val maxFailures = config.optionalBoundedInt(ReactorConfig.KEY_ATTEMPT_LOG_MAX_FAILURES, min = 2)
 		?: ReactorConfig.DEFAULT_ATTEMPT_LOG_MAX_FAILURES
-	val defaultDir = layout.buildDirectory.dir(ReactorConfig.DIR_ATTEMPT_LOG).get().asFile
-	val ledgerFile = resolveReactorDir(rootDir, config, ReactorConfig.KEY_ATTEMPT_LOG_DIR, defaultDir) / "$modName.jsonl"
+	val ledgerFile = resolveReactorDir(config, ReactorConfig.KEY_ATTEMPT_LOG_DIR, ReactorConfig.DIR_ATTEMPT_LOG) / "$modName.jsonl"
 
 	val logAttemptTask = tasks.register("logAttempt", LogAttemptTask::class.java) {
 		group = "verification"
@@ -391,9 +393,9 @@ internal fun Project.configureAttemptLogGate() {
 		moduleDir.set(projDir)
 		this.ledgerFile.set(ledgerFile)
 		this.maxFailures.set(maxFailures)
-		prop("hypothesis")?.let { hypothesis.convention(it) }
-		prop("change")?.let { change.convention(it) }
-		prop("risk")?.let { risk.convention(it) }
+		hypothesis.convention(providers.gradleProperty("hypothesis"))
+		change.convention(providers.gradleProperty("change"))
+		risk.convention(providers.gradleProperty("risk"))
 	}
 
 	val resetAttemptsTask = tasks.register("resetAttempts", ResetAttemptsTask::class.java) {
@@ -401,7 +403,7 @@ internal fun Project.configureAttemptLogGate() {
 		description = "Appends a reset marker to the attempt ledger to unlock a tripped circuit-breaker."
 		moduleName.set(modName)
 		this.ledgerFile.set(ledgerFile)
-		prop("reason")?.let { reason.convention(it) }
+		reason.convention(providers.gradleProperty("reason"))
 	}
 
 	tasks.withType(Test::class.java).configureEach {

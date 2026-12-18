@@ -56,7 +56,7 @@ class GitRepo(
 	/// Fails with `headline`, bulleted dirty file paths, and optional `footer` when this working tree has uncommitted changes.
 	fun requireClean(headline: String, footer: String = "") {
 		if (isClean()) return
-		val files = dirtyFiles().joinToString("\n") { " - $it" }
+		val files = dirtyFiles().bulletLines()
 		val tail = if (footer.isEmpty()) "" else "\n$footer"
 		fail("$headline:\n$files$tail")
 	}

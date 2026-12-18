@@ -320,12 +320,13 @@ internal fun Project.configureReactorPublishing(componentName: String = "java") 
 	}
 
 	val credentialPrefixes = linkedMapOf<String, String>()
-	tasks.matching(::isRemotePublishTask).configureEach {
+	val remotePublishTasks = tasks.matching(::isRemotePublishTask)
+	remotePublishTasks.configureEach {
 		configureRemotePublishAction(this, gateSnapshot, allowQualifiedVersionProp, currentVersionProp, afterPublishGates, credentialPrefixes)
 	}
 
 	afterEvaluate {
-		forEachExistingGateTask(publishGateTasks) { gateName -> tasks.matching(::isRemotePublishTask).configureEach { dependsOn(gateName) } }
+		forEachExistingGateTask(publishGateTasks) { gateName -> remotePublishTasks.configureEach { dependsOn(gateName) } }
 		if (componentName == "java") {
 			configureBundledLicenseAndTestJar()
 			if (osgiEnabled && isModuleOss()) configureOsgiBundle(config)

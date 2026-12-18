@@ -79,44 +79,34 @@ internal object BuildScriptInspector {
 
 	private fun canonicalDirOf(moduleDir: File): File = runCatching { moduleDir.canonicalFile }.getOrDefault(moduleDir)
 
-	private fun <T : Any> cachedByFiles(cache: ConcurrentHashMap<String, CachedEntry<T>>, key: String, compute: () -> Pair<List<File>, T>): T {
+	private fun <T : Any> cachedByFiles(cache: ConcurrentHashMap<String, CachedEntry<T>>, moduleDir: File, compute: (File) -> Pair<List<File>, T>): T {
+		val canonicalDir = canonicalDirOf(moduleDir)
+		val key = canonicalDir.path
 		cache[key]?.let { entry ->
 			if (fileStatFingerprint(entry.watchedFiles) == entry.fingerprint) return entry.value
 		}
-		val (watched, value) = compute()
+		val (watched, value) = compute(canonicalDir)
 		cache[key] = CachedEntry(fileStatFingerprint(watched), watched, value)
 		return value
 	}
 
+	private fun <T : Any> cachedSingleFile(cache: ConcurrentHashMap<String, CachedEntry<T>>, moduleDir: File, fileOf: (File) -> File, parse: (File) -> T): T =
+		cachedByFiles(cache, moduleDir) { dir -> val file = fileOf(dir); listOf(file) to parse(file) }
+
 	/// Reads and watches only `settings.gradle.kts` for `moduleDir`.
-	fun inspectSettings(moduleDir: File): SettingsDescriptor {
-		val canonicalDir = canonicalDirOf(moduleDir)
-		return cachedByFiles(settingsCache, canonicalDir.path) {
-			val settingsFile = canonicalDir.settingsFile
-			listOf(settingsFile) to parseSettingsFile(settingsFile)
-		}
-	}
+	fun inspectSettings(moduleDir: File): SettingsDescriptor = cachedSingleFile(settingsCache, moduleDir, File::settingsFile, ::parseSettingsFile)
 
 	/// Reads and watches only `src/main/java/module-info.java` for `moduleDir`.
-	fun inspectModuleInfo(moduleDir: File): ModuleInfoDescriptor {
-		val canonicalDir = canonicalDirOf(moduleDir)
-		return cachedByFiles(moduleInfoCache, canonicalDir.path) {
-			val infoFile = canonicalDir.moduleInfoFile
-			listOf(infoFile) to parseModuleInfoFile(infoFile)
-		}
-	}
+	fun inspectModuleInfo(moduleDir: File): ModuleInfoDescriptor = cachedSingleFile(moduleInfoCache, moduleDir, File::moduleInfoFile, ::parseModuleInfoFile)
 
 	/// Reads and watches only `build.gradle(.kts)` and local `apply(from = ...)` scripts for `moduleDir`.
-	fun inspectBuild(moduleDir: File): BuildFileDescriptor {
-		val canonicalDir = canonicalDirOf(moduleDir)
-		return cachedByFiles(buildCache, canonicalDir.path) {
-			val watched = LinkedHashSet<File>().apply {
-				add(canonicalDir.buildFile)
-				add(canonicalDir / "build.gradle")
-			}
-			val descriptor = parseBuildFiles(canonicalDir, watched)
-			watched.toList() to descriptor
+	fun inspectBuild(moduleDir: File): BuildFileDescriptor = cachedByFiles(buildCache, moduleDir) { dir ->
+		val watched = LinkedHashSet<File>().apply {
+			add(dir.buildFile)
+			add(dir / "build.gradle")
 		}
+		val descriptor = parseBuildFiles(dir, watched)
+		watched.toList() to descriptor
 	}
 
 	/// True when `moduleDir` declares an OSS library (excluding BOM modules and nested builds).
