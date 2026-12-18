@@ -1,21 +1,30 @@
-# Quality, static analysis, dependencies, and coupling audits
+# Dependencies, static analysis, and coupling audits
 
-Inspecting module and library dependencies, running SpotBugs, PMD CPD, and JaCoCo coverage, auditing JPMS coupling in the browser, and testing `parent/build-logic`.
+Inspect module and third-party dependency graphs, run opt-in SpotBugs, copy-paste detection, and JaCoCo coverage, audit unnecessary coupling between modules in a browser viewer, and test `parent` itself.
 
 Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
-## Part 1: Inspecting module and library dependencies
+## Inspecting module and library dependencies
 
-### Reactor-level module dependencies
+Problem: you want to see which modules depend on each other, verify no links are missing, or trace why a third-party jar version was chosen.
 
-List linked modules, verify project edges, or write a dependency-ordered JSON plan for `:app`:
+Tasks:
+- `./gradlew projects` and `./gradlew reactorView`
+- `./gradlew reactorViewPlan -Preactor.plan.view=<mod> -Preactor.plan.output=<path>`
+- `./gradlew :<mod>:dependencies` and `./gradlew :<mod>:dependencyInsight`
+
+Examples:
 
 ```bash
 cd parent
 ./gradlew projects
 ./gradlew reactorView
 ./gradlew reactorViewPlan -Preactor.plan.view=app -Preactor.plan.output=build/app-plan.json
+./gradlew :app:dependencies --configuration runtimeClasspath
+./gradlew :app:dependencyInsight --dependency slf4j-api --configuration runtimeClasspath
 ```
+
+What happens: `reactorViewPlan` writes a dependency-ordered JSON plan showing targets, edges, build order, cycles, unversioned folders, and a SHA-256 `planHash`:
 
 ```json
 {
@@ -32,72 +41,56 @@ cd parent
 }
 ```
 
-### External library dependencies
+## Running SpotBugs, copy-paste checks, and coverage
 
-Inspect external dependency trees or trace version resolution on any module:
+Problem: you want bug scanning, duplicate-code detection, and code coverage available on demand without slowing down everyday `:test` runs.
 
-```bash
-./gradlew :app:dependencies --configuration runtimeClasspath
-./gradlew :app:dependencyInsight --dependency slf4j-api --configuration runtimeClasspath
-```
+Tasks and property:
+- `spotbugsMain`: scans compiled classes for common bug patterns
+- `cpdCheck`: finds duplicated java blocks in `src/main` (default `reactor.cpd.min-tokens=15` in [gradle/reactor.properties](../gradle/reactor.properties))
+- `jacocoTestReport` / `jacocoRootReport`: activates JaCoCo coverage only when requested alongside `test`
 
-## Part 2: Static analysis and coverage (SpotBugs, CPD, JaCoCo)
-
-[StaticAnalysisConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/StaticAnalysisConventionsPlugin.kt) and [TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) keep SpotBugs, CPD, and JaCoCo opt-in. JaCoCo instrumentation runs only when you request a `jacoco*` task alongside `test`.
-
-### Running SpotBugs
+Examples:
 
 ```bash
-./gradlew :text:spotbugsMain   # single module -> ../text/build/reports/spotbugs/main.html (.xml)
-./gradlew spotbugsMain         # entire reactor
-```
+./gradlew :text:spotbugsMain
+./gradlew spotbugsMain
 
-### Running copy/paste detection (PMD CPD)
-
-Detect duplicated java blocks in `src/main` (default `reactor.cpd.min-tokens=15`; output in `../text/build/reports/cpd/cpdCheck.txt` and `.xml`):
-
-```bash
 ./gradlew :text:cpdCheck
 ./gradlew :text:cpdCheck -Preactor.cpd.min-tokens=25
-```
 
-### Running JaCoCo code coverage (per-module and aggregated)
-
-Single module (`../text/build/reports/jacoco/test/html/index.html`) or aggregated across the reactor via `jacoco-report-aggregation` in [ReactorConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/ReactorConventionsPlugin.kt) (`parent/build/reports/jacoco/jacocoRootReport/html/index.html`):
-
-```bash
 ./gradlew :text:test :text:jacocoTestReport
 ./gradlew test jacocoRootReport
 ```
 
-## Part 3: Structural JPMS coupling audit and interactive browser viewer
+What happens:
+- SpotBugs writes HTML and XML reports to `../<mod>/build/reports/spotbugs/main.html` (`.xml`).
+- CPD writes reports to `../<mod>/build/reports/cpd/cpdCheck.txt` (`.xml`).
+- JaCoCo writes per-module HTML reports to `../<mod>/build/reports/jacoco/test/html/index.html` and workspace-wide aggregated coverage to `parent/build/reports/jacoco/jacocoRootReport/html/index.html`.
 
-[CouplingReportTask.kt](../build-logic/src/main/kotlin/org/jbax/CouplingReportTask.kt) scans every module under `reactor.modules.dir` for weak direct dependencies, redundant transitive `requires`, unused declared dependencies, and single-consumer types in foundational modules.
+## Auditing module coupling and viewing the graph
 
-### Step 1: Generate the coupling report
+Problem: as a multi-module codebase grows, modules accumulate unused dependencies, redundant `requires` statements, weak edges used for only 1-2 classes, and helper classes parked in `base` that only one module actually uses.
+
+Tasks and property:
+- `analyzeCoupling`: scans all modules under `reactor.modules.dir` and writes reports under `parent/build/reports/coupling/` (override with `--output=<dir>`)
+- `couplingUi`: serves an interactive browser viewer on `reactor.coupling.ui.port` (default `8080`, `0` picks a free port; override with `--port`)
+
+### 1. Run the coupling audit
 
 ```bash
 ./gradlew analyzeCoupling --max-weak-types=3 --max-consumers=1
 ```
 
 Optional flags:
+- `--max-weak-types=3`: flag direct dependencies using at most this many distinct types
+- `--max-consumers=1`: flag types in foundational modules used by at most this many modules
+- `--base-keywords=base,common,core,util`: module name keywords treated as foundational for `ACTION 4`
+- `--output=/path/to/dir`: custom report folder
 
-- `--max-weak-types=3`: flag direct dependencies referencing at most this many distinct types
-- `--max-consumers=1`: flag types in base/core/common/util modules consumed by at most this many modules
-- `--base-keywords=base,common,core,util`: comma-separated foundational module keywords for `ACTION 4`
-- `--output=/path/to/dir`: output folder (default `parent/build/reports/coupling/`)
+What happens: writes `coupling_summary.txt`, five Graphviz `.dot` graphs (`action1_weak_dependencies.dot` through `action4_module_exclusivity.dot` and `module_hierarchy.dot`), plus `coupling_data.js` and `coupling_viewer.html`.
 
-Generated files under `parent/build/reports/coupling/`:
-
-- `coupling_summary.txt`: human-readable audit grouped into actions 1 through 4
-- `action1_weak_dependencies.dot`: Graphviz DOT of weak direct dependencies
-- `action2_redundant_transitives.dot`: Graphviz DOT of redundant `requires`
-- `action3_unused_dependencies.dot`: Graphviz DOT of unused declared dependencies
-- `action4_module_exclusivity.dot`: Graphviz DOT of single-consumer types in base modules
-- `module_hierarchy.dot`: Graphviz DOT of the full tiered dependency architecture
-- `coupling_data.js` and `coupling_viewer.html`: interactive web UI
-
-### Step 2: Reading `coupling_summary.txt`
+Sample `coupling_summary.txt`:
 
 ```text
 Total Discovered Modules:    6
@@ -121,33 +114,32 @@ Base Module: com.example.base -> Consumer(s): com.example.csv
     - Migrate out: com.example.base.CsvEscaper
 ```
 
-### Step 3: Launch the interactive browser viewer (`couplingUi`)
-
-Start the JDK `HttpServer` with [CouplingUiTask](../build-logic/src/main/kotlin/org/jbax/CouplingReportTask.kt). It listens on `reactor.coupling.ui.port=8080` from [gradle/reactor.properties](../gradle/reactor.properties) (`0` picks a free port; override with `--port` or `-Preactor.coupling.ui.port`):
+### 2. Explore the graph in your browser (`couplingUi`)
 
 ```bash
 ./gradlew couplingUi --port=8080
 ```
 
-Open `http://127.0.0.1:8080/coupling_viewer.html`. Select `1. WEAK`, `2. TRANS`, `3. UNUSED`, or `4. EXCL` to inspect edges and source files. Adjust `WEAK <=`, `CONS <=`, or `BASE KEYS` and click `Run` to re-run live, or click `Mark as Resolved` to save an intentional edge in `ignored_entries.txt`:
+Open `http://127.0.0.1:8080/coupling_viewer.html`. Pick `1. WEAK`, `2. TRANS`, `3. UNUSED`, or `4. EXCL` to inspect edges and source files, change thresholds and click `Run` to re-scan live, or click `Mark as Resolved` to record an intentional edge in `ignored_entries.txt`:
 
 ![Coupling Viewer showing Action 1 Weak Dependencies with app -> base selected](assets/coupling-viewer-weak.png)
 
-Select `5. TREE` (`module_hierarchy.dot`) and click any module to highlight its direct dependencies and transitive subtree:
+Pick `5. TREE` and click any module to highlight its direct dependencies and full transitive subtree:
 
 ![Coupling Viewer showing the Module Hierarchy Graph with app selected](assets/coupling-viewer-hierarchy.png)
 
-## Part 4: Testing `parent` itself (`build-logic`)
+## Testing parent itself
 
-An offline JUnit 5, gradle TestKit, and WireMock suite verifies `parent/build-logic`:
+Problem: you modified `parent/build-logic` and want to verify every convention, view workflow, release guard, and documentation check offline before applying changes.
+
+Run from `parent/`:
 
 ```bash
-cd parent
 ./gradlew :build-logic:test
 ```
 
-The suite covers java, testing, versioning, publishing, and shading conventions, `initializeModule`, `publicExport`, views and git worktrees (`createView`, `viewClone`, `viewSync`, `viewMerge`, `viewFromTag`), release manifests and backports, `analyzeCoupling`, `render-docs`, and ASCII and `reactor.common.properties` hygiene.
+What happens: runs the offline JUnit 5, gradle TestKit, and WireMock test suite covering conventions, `initializeModule`, `publicExport`, views and worktrees, release manifests and backports, `analyzeCoupling`, `render-docs`, and property hygiene.
 
-When editing `parent/build-logic` with an IDE open, test changes in an isolated copy or worktree with `./gradlew :build-logic:test` before syncing back so transient Kotlin compile errors don't break IDE gradle sync.
+> NOTE: if an IDE is open on your workspace while editing `parent/build-logic`, test changes in a separate copy or worktree first so temporary Kotlin compile errors don't break IDE gradle sync.
 
-Next up: [Writing live documentation with render-docs](writing-documentation.md#writing-live-documentation-with-render-docs).
+Next up: [Live documentation and API catalogs](writing-documentation.md#live-documentation-and-api-catalogs).

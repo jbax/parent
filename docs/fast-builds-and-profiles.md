@@ -1,61 +1,34 @@
-# Fast builds, named profiles, and binary dependencies
+# Fast builds, profiles, and test gates
 
-Opt-in analysis, CLI property overrides, named build profiles with guardrails and timeouts, binary jar dependency substitution, and opt-in test timing and attempt-log gates.
+Keep day-to-day compile and test runs fast, enforce command guardrails with named profiles, swap stable upstream modules for pre-built jars, and catch test slowdowns or thrashing edits early.
 
 Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
-## Part 1: Opt-in static analysis and coverage
+## Running tests, suites, and groups
 
-[TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) and [StaticAnalysisConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/StaticAnalysisConventionsPlugin.kt) keep `:test` runs lightweight:
+Problem: you want `:test` to stay fast by default while still supporting slow groups, extra TestNG/JUnit suites, strict failure checks, and parallel forks when needed.
 
-- JaCoCo bytecode instrumentation activates only when you request a `jacoco*` task (for example `./gradlew :text:test :text:jacocoTestReport` or `./gradlew test jacocoRootReport`)
-- SpotBugs (`spotbugsMain`) and PMD copy/paste detection (`cpdCheck`) run only when requested
+Static analysis (`spotbugsMain`, `cpdCheck`) and JaCoCo coverage stay off during `:test` and activate only when requested (see [Running SpotBugs, copy-paste checks, and coverage](quality-and-coupling.md#running-spotbugs-copy-paste-checks-and-coverage)).
 
-See [Quality, static analysis, dependencies, and coupling audits](quality-and-coupling.md#quality-static-analysis-dependencies-and-coupling-audits) for full commands.
-
-## Part 2: Explicit configuration and CLI overrides
-
-Every build option lives in [gradle/reactor.properties](../gradle/reactor.properties), [gradle/profiles.properties](../gradle/profiles.properties), or [gradle.properties](../gradle.properties). Override any property for one command with `-P<exact.property.name>=<value>` or `-D<exact.property.name>=<value>`:
-
-```bash
-./gradlew :text:test -Preactor.test.timeout=30s -Preactor.test.reports=false
-./gradlew :text:quickcheck --tests ParserTest -Pquickcheck.timeout=45s
-./gradlew :text:cpdCheck -Preactor.cpd.min-tokens=25
-./gradlew couplingUi -Preactor.coupling.ui.port=9090
-```
-
-Put machine-local overrides in gitignored `gradle/reactor.local.properties`, `gradle/profiles.local.properties`, or `reactor.extensions.dir` (see [Part 1: Configuration files and layering](configuration-and-audits.md#part-1-configuration-files-and-layering)).
-
-### Key inner-loop and runtime properties
-
-All `reactor.*` keys below follow the scoping and merge rules (`=`, `+`, `none`/blank) in [Module and task scoping](configuration-and-audits.md#module-and-task-scoping):
+Key test properties in [gradle/reactor.properties](../gradle/reactor.properties) (all accept `-P<key>=<value>` overrides and module/task scoping from [Scoping properties to a module or test task](configuration-and-audits.md#scoping-properties-to-a-module-or-test-task)):
 
 | Property | Default | What it controls |
 |---|---|---|
-| `reactor.test.timeout` | `5m` | Per-module `test` duration limit (`ms`, `s`, `m`, `h`) |
-| `reactor.test.jvm-args` | blank | `Test` JVM flags (`-Xms`/`-Xmx` override `reactor.test.max-heap`) |
-| `reactor.test.max-parallel-forks` | blank (`1`) | `Test` worker JVM count (positive integer) |
-| `reactor.test.suite-pattern` | `*.xml` | Comma-separated globs relative to `reactor.test.suite`'s folder registering `testSuite<Name>` tasks for matching TestNG `<suite>` xml files |
+| `reactor.test.timeout` | `5m` | Max duration for one module test task (`ms`, `s`, `m`, `h`) |
+| `reactor.test.jvm-args` | blank | Extra JVM flags (`-Xms`/`-Xmx` override `reactor.test.max-heap`) |
+| `reactor.test.max-parallel-forks` | blank (`1`) | Number of parallel test worker JVMs |
+| `reactor.test.suite-pattern` | `*.xml` | Globs next to `reactor.test.suite` auto-registered as `testSuite<Name>` tasks for TestNG xml files |
 | `reactor.test.suites.<name>` | unset | Declares a `testSuite<Name>` task from TestNG groups, JUnit 5 tags, or a TestNG xml path (per-module: `reactor.test.suites.<module>.<name>`) |
-| `reactor.test.exclude-groups` | blank | Comma-separated TestNG groups or JUnit 5 `@Tag` values excluded from `:test`, merged with `<exclude>` rules in `testng.xml` |
-| `reactor.test.groups` | blank | Comma-separated TestNG groups or JUnit 5 tags included on `:test` (CLI shorthand: `-PtestGroups=<g1,g2>`; runs matching TestNG groups directly, or filters `-PsuiteFile` when set) |
-| `reactor.test.reports` | `true` | Generates HTML test reports and TestNG HTML listeners (`false` keeps JUnit xml only) |
-| `reactor.test.strict` | `true` | Fails test tasks when any test is disabled, ignored, or skipped at runtime (`TestNG` and `JUnit`) |
-| `reactor.test.require-executed` | `true` | Fails executed test tasks that run 0 test cases (`NO-SOURCE` and `UP-TO-DATE` tasks are exempt) |
-| `reactor.cpd.min-tokens` | `15` | Minimum duplicate token count for `cpdCheck` |
-| `reactor.coupling.ui.port` | `8080` | Loopback HTTP port for `couplingUi` (`0` picks a free port; also `--port`) |
-| `reactor.notify.timeout` | `3s` | HTTP connect and read timeout for webhook conflict alerts (`ms`/`s`/`m`/`h`; blank uses JVM default) |
-| `reactor.profiles.file` | `gradle/profiles.properties` | Path to named build profiles (overlays a sibling `.local.properties` if present) |
-| `reactor.profile` | blank | Active profile enforced in guard mode (override via `-Preactor.profile=<name>`) |
-| `reactor.profile.lock` | `false` | Locks `reactor.profile` against CLI overrides, bare `./gradlew`, and direct `:test` bypasses (requires `reactor.profile`) |
-| `reactor.deps.binary` | blank | Upstream module dependencies resolved from pre-built jars instead of source |
-| `reactor.deps.binary.allow-worktree-versions` | `false` | Permits worktree-qualified versions like `1.0.210-2611271430` when resolving unpinned latest binary jars |
+| `reactor.test.exclude-groups` | blank | TestNG groups or JUnit 5 `@Tag` values skipped by `:test` (merged with `<exclude>` in `testng.xml`) |
+| `reactor.test.groups` | blank | TestNG groups or JUnit 5 tags run by `:test` (CLI shorthand: `-PtestGroups=g1,g2`) |
+| `reactor.test.reports` | `true` | Generates HTML test reports (`false` writes JUnit xml only) |
+| `reactor.test.strict` | `true` | Fails test tasks if any test is disabled, ignored, or skipped |
+| `reactor.test.require-executed` | `true` | Fails executed test tasks that run 0 tests (`NO-SOURCE` and `UP-TO-DATE` tasks are exempt) |
 
-### Running all tests (`allTests`), opt-in suites (`testSuite*`), and group runs (`-PtestGroups`)
-
-Every TestNG or JUnit 5 module also exposes `allTests` to run every group and tag (inheriting `parallel` and `thread-count` from `reactor.test.suite` on TestNG). Both `allTests` and `testSuite*` tasks write to `build/test-results/<task>`, enforce `reactor.test.strict` and `reactor.test.require-executed`, and are listed in `quickcheck.reject`:
+Examples:
 
 ```bash
+./gradlew :app:test -Preactor.test.timeout=30s -Preactor.test.reports=false
 ./gradlew :app:allTests
 ./gradlew :app:allTests --tests SlowIntegrationTest
 ./gradlew :app:testSuiteIntegration
@@ -63,13 +36,24 @@ Every TestNG or JUnit 5 module also exposes `allTests` to run every group and ta
 ./gradlew :app:allTests -Preactor.test.max-parallel-forks=4
 ```
 
-`reactor.test.max-parallel-forks` distributes test classes across separate worker JVMs for JUnit 5 tasks and TestNG class-discovery tasks (`allTests`, `-PtestGroups`, and group-based `testSuite*`). TestNG xml-suite tasks (`:test` with `testng.xml` and xml-based `testSuite*`) run in one worker JVM and use `<suite parallel="..." thread-count="...">`.
+What happens:
+- `:test` runs default tests excluding any groups in `reactor.test.exclude-groups`, failing on any skipped test or zero-test run.
+- `:allTests` runs every group and tag in the module (inheriting `parallel` and `thread-count` from `testng.xml` on TestNG).
+- `testSuite<Name>` runs a specific xml suite or group/tag set and writes results to `build/test-results/<task>`.
+- `reactor.test.max-parallel-forks` splits test classes across worker JVMs for JUnit 5 tasks and TestNG class-discovery tasks (`allTests`, `-PtestGroups`, group-based `testSuite*`). TestNG xml-suite tasks run in one JVM using `<suite parallel="..." thread-count="...">`.
 
 > NOTE: each fork launches its own JVM with the configured heap and TestNG thread count.
 
-## Part 3: Named build profiles
+## Named build profiles
 
-[ReactorProfiles.kt](../build-logic/src/main/kotlin/org/jbax/ReactorProfiles.kt) loads named profiles from [gradle/profiles.properties](../gradle/profiles.properties), with optional local overlays in `gradle/profiles.local.properties` or `reactor.extensions.dir`:
+Problem: you want repeatable shortcuts like `quickcheck` (fast compile + filtered test under a tight timeout) and `deployall` (full clean build), plus optional guardrails that block slow tasks during tight edit loops.
+
+Properties and config file:
+- `reactor.profiles.file=gradle/profiles.properties` (automatically overlays gitignored `gradle/profiles.local.properties` and any `profiles.local.properties` inside `reactor.extensions.dir`)
+- `reactor.profile=<name>` enforces a profile on every command
+- `reactor.profile.lock=true` blocks CLI overrides and unprofiled commands
+
+Default [gradle/profiles.properties](../gradle/profiles.properties):
 
 ```properties
 # Named build profiles (overlaid by profiles.local.properties and extension folders).
@@ -86,38 +70,37 @@ deployall.run=clean compile test render-docs javadoc build
 deployall.timeout=30m
 ```
 
-### Running shorthand profile tasks
-
-Every profile `<name>` registers a gradle task on root and every module:
-
-```bash
-./gradlew :text:quickcheck --tests ParserTest,ScannerTest
-./gradlew :text:quickcheck --tests Parser*
-./gradlew :text:quickcheck --tests *
-./gradlew deployall
-```
-
-For non-test choices declared in `<name>.choose`, pass `--choose=<entry>`.
-
 ### Profile fields
 
 | Field | Example | What it does |
 |---|---|---|
-| `<name>.run` | `compile` or `clean compile test javadoc` | Ordered tasks run by the shorthand task (`compile` expands to `compileJava` + `compileTestJava`; `clean` runs first) |
-| `<name>.choose` | `test --tests *, test` | Comma-separated required choices (`test --tests *` allows filtered `--tests`, `test` allows all tests, other entries select via `--choose=<entry>`) |
-| `<name>.reject` | `javadoc, spotbugs*, --rerun-tasks, --no-daemon, --rerun` | Comma-separated task globs (`*` / `?`) or CLI flags that fail the build when present |
-| `<name>.require` | `--offline, --no-build-cache, compileJava` | Comma-separated CLI flags or task globs that fail the build when absent |
-| `<name>.timeout` | `15s` or `30m` | Whole-command wall-clock budget (`ms`, `s`, `m`, `h`); clamps `Test` task timeouts to remaining budget and fails with `PROFILE_TIMEOUT_EXCEEDED` and `TOP_TASKS` |
-| `<name>.lock` | `true` or `false` | Locks the profile against `-P`/`-D` overrides (profile keys, `reactor.profile*`, `reactor.profiles.file`, `reactor.extensions.*`, `reactor.test.timeout*`, `reactor.test.timing.*`, `reactor.attempt-log.*`, `reactor.module.forbid-custom-tasks`, `reactor.module.allow-custom-tasks.*`, `<name>.reactor.*`), bare `./gradlew`, and direct `:test` bypasses (`PROFILE_LOCKED`) |
-| `<name>.reactor.<key>` | `quickcheck.reactor.test.reports=false` | Profile default for any `reactor.*` key (CLI `-P`/`-D` wins unless locked) |
-| `<name>.<module>.<field>` | `default.heavy.reject=+cleanTest, javadoc, --no-build-cache` | Per-module override for `run`, `choose`, `reject`, `require`, `timeout`, `lock`, or `reactor.<key>` (see [Per-module profile overrides](#per-module-profile-overrides)) |
+| `<name>.run` | `compile` or `clean compile test javadoc` | Tasks run by the shorthand task (`compile` expands to `compileJava` + `compileTestJava`; `clean` runs first) |
+| `<name>.choose` | `test --tests *, test` | Required choice (`test --tests *` allows filtered `--tests`, `test` allows all tests, other entries use `--choose=<entry>`) |
+| `<name>.reject` | `javadoc, spotbugs*, --rerun-tasks, --no-daemon, --rerun` | Task globs or CLI flags that fail the build when present |
+| `<name>.require` | `--offline, --no-build-cache, compileJava` | CLI flags or task globs that fail the build when missing |
+| `<name>.timeout` | `15s` or `30m` | Whole-command wall-clock limit; clamps test timeouts to remaining time and fails with `PROFILE_TIMEOUT_EXCEEDED` and `TOP_TASKS` |
+| `<name>.lock` | `true` or `false` | Blocks `-P`/`-D` overrides to profile keys, timeouts, gates, custom-task rules, and bare `./gradlew` (`PROFILE_LOCKED`) |
+| `<name>.reactor.<key>` | `quickcheck.reactor.test.reports=false` | Profile default for any `reactor.*` key (CLI wins unless locked) |
+| `<name>.<module>.<field>` | `default.heavy.reject=+cleanTest, javadoc` | Per-module override for any field above (`=` replaces, `+` appends, `none` clears) |
 
-#### Per-module profile overrides
+Examples:
 
-Scope any profile field to one module with `<name>.<module>.{run|choose|reject|require|timeout|lock}` or `<name>.<module>.reactor.<key>[.<task>]`:
+```bash
+# Run a profile shorthand task
+./gradlew :text:quickcheck --tests ParserTest,ScannerTest
+./gradlew :text:quickcheck --tests Parser*
+./gradlew deployall
 
-- `run`, `choose`, `reject`, `require`, and `timeout` follow the same `=` replace, `+` append, and `none`/blank clear rules as [Module and task scoping](configuration-and-audits.md#module-and-task-scoping)
-- Module-scoped task rejects apply only to that module's tasks; flag rejects, flag requires, and timeout overrides apply only when that module is targeted, leaving sibling modules unaffected
+# Enforce a profile in guard mode on normal tasks
+./gradlew -Preactor.profile=quickcheck :text:test --tests ParserTest
+./gradlew -Preactor.profile=quickcheck :text:javadoc   # fails: blocked by quickcheck.reject
+
+# Lock a profile onto a view or worktree clone
+./gradlew createView --module=text --profile=quickcheck --lock-profile
+./gradlew viewClone --source-view=text --slug=fix-parser --profile=quickcheck --lock-profile
+```
+
+Per-module profile overrides in `gradle/profiles.properties`:
 
 ```properties
 default.heavy.reject=+cleanTest, javadoc, --no-build-cache
@@ -126,44 +109,28 @@ quickcheck.heavy.timeout=none
 quickcheck.heavy.reactor.test.max-parallel-forks=2
 ```
 
-### Enforcing a profile in guard mode
+What happens:
+- Shorthand tasks (`:text:quickcheck`, `deployall`) expand `<name>.run`, enforce `reject`/`require`/`timeout`, and stop early if the time budget runs out.
+- Declaring a `default` profile guards unprofiled commands while letting explicit profile tasks take precedence.
+- `viewClone` inherits `reactor.profile` and `reactor.profile.lock` from its source view unless overridden with `--profile=<name>` or `--no-lock-profile`. Locked views still allow intellij gradle sync (`-Didea.sync.active=true` with no build/test tasks).
 
-Pass `-Preactor.profile=<name>` on any gradle command to enforce `reject`, `choose`, `require`, `timeout`, and `reactor.*` rules:
+## Substituting pre-built jars for upstream modules
 
-```bash
-./gradlew -Preactor.profile=quickcheck :text:test --tests ParserTest
-./gradlew -Preactor.profile=quickcheck :text:javadoc   # blocked by quickcheck.reject
-```
+Problem: you are editing one leaf module (`:text`) and don't want gradle to recompile stable upstream modules (`:base`, `:util`) on every run.
 
-Pin `reactor.profile=quickcheck` in `gradle/reactor.local.properties` for a machine-local default, or clear it per run with `-Preactor.profile=`. To guard unprofiled commands while letting explicit profile tasks take precedence, declare a `default` profile in `gradle/profiles.properties` or `profiles.local.properties` (for example `default.reject=clean, build, check, assemble, --rerun-tasks, --no-daemon` and `default.lock=true`).
-
-### Per-view default profiles and locking
-
-Pin a default profile (and optional lock) in `gradle.view.properties` when creating views or clones:
-
-```bash
-./gradlew createView --module=text --profile=quickcheck --lock-profile
-./gradlew viewClone --source-view=text --slug=fix-parser --profile=quickcheck --lock-profile
-```
-
-`viewClone` inherits `reactor.profile` and `reactor.profile.lock` from the source view unless overridden with `--profile=<name>` or `--no-lock-profile`. Locked views exempt intellij gradle sync (`-Didea.sync.active=true` with no build or test tasks) so IDE import still works.
-
-## Part 4: Binary jar dependency substitution (`reactor.deps.binary`)
-
-Setting `reactor.deps.binary` via [BinaryDependencySupport.kt](../build-logic/src/main/kotlin/org/jbax/BinaryDependencySupport.kt) swaps upstream `project(":dep")` dependencies for pre-built jars while compiling your target module from source.
-
-### Specifying which upstream modules use binary jars
+Properties and tasks:
+- `reactor.deps.binary`: which upstream modules to load from pre-built jars instead of source
+- `reactor.deps.binary.allow-worktree-versions` (default `false`): set `true` to allow timestamped worktree jar versions in unpinned lookups
+- `./gradlew :<module>:publishDepsToMavenLocal`: builds and installs all upstream project dependencies into `mavenLocal()` (including test jars when `buildTestJar` is enabled)
 
 | Value | What gets substituted |
 |---|---|
 | `-Preactor.deps.binary=base,util` | Latest pre-built jars for `:base` and `:util` |
 | `-Preactor.deps.binary=base:1.0.210` | `:base` pinned to version `1.0.210` |
-| `-Preactor.deps.binary=*` | Every upstream dependency; CLI or `reactor.view` target modules stay compiled from source |
-| `-Preactor.deps.binary=*,!base` | Every upstream dependency except `:base` |
+| `-Preactor.deps.binary=*` | Every upstream module; your target module stays compiled from source |
+| `-Preactor.deps.binary=*,!base` | Every upstream module except `:base` |
 
-### Preparing and running binary dependencies
-
-Run `publishDepsToMavenLocal` once to install all transitive project dependencies into `mavenLocal()` (and build their `testJar` when `reactorModule { buildTestJar.set(true) }` is set):
+Example:
 
 ```bash
 ./gradlew :text:publishDepsToMavenLocal
@@ -171,92 +138,89 @@ Run `publishDepsToMavenLocal` once to install all transitive project dependencie
 ./gradlew :text:test -Preactor.deps.binary=*,!base
 ```
 
-Gradle logs each substituted module at startup:
+What happens:
+- Gradle checks `mavenLocal()` first (requiring both `.jar` and `.pom`), then sibling `build/libs/` folders (and the main workspace's `build/libs/` when inside a view or clone). Missing jars fail fast with the exact command to build them.
+- Startup logs show every substituted module:
+  ```text
+  [binary-dep] :base -> base:1.0.210 (mavenLocal)
+  [binary-dep] :util -> util:1.0.45 (mavenLocal)
+  ```
+- Confirm source vs. jar resolution at any time with `dependencyInsight`:
+  ```bash
+  ./gradlew :text:dependencyInsight --configuration testRuntimeClasspath --dependency mid -Preactor.deps.binary=*
+  ```
+  ```text
+  com.example:mid:1.0.210 (selected by rule)
+  project ':mid' -> com.example:mid:1.0.210
+  \--- testRuntimeClasspath
+  ```
+- Safety guard: remote `publish` and `prepareRelease` refuse to run while `reactor.deps.binary` is set.
 
-```text
-[binary-dep] :base -> base:1.0.210 (mavenLocal)
-[binary-dep] :util -> util:1.0.45 (mavenLocal)
-```
+> NOTE: when a jar comes from a local `build/libs/` fallback instead of `mavenLocal()`, `dependencyInsight` won't list maven coordinates; check the `[binary-dep]` startup line instead.
 
-### Verifying source vs. binary resolution (`dependencyInsight`)
+## Guarding against slow test regressions
 
-Run `dependencyInsight` against `testRuntimeClasspath` to confirm whether an upstream module resolves from source (`project ':mid'`) or a jar (`selected by rule`):
+Problem: you want `:allTests` to catch accidental slowdowns before they pile up, without breaking fast suites over tiny jitter.
 
-```bash
-./gradlew :text:dependencyInsight --configuration testRuntimeClasspath --dependency mid -Preactor.deps.binary=*
-```
-
-```text
-[binary-dep] :base -> base:1.0.210 (mavenLocal)
-[binary-dep] :mid -> mid:1.0.210 (mavenLocal)
-
-com.example:mid:1.0.210 (selected by rule)
-project ':mid' -> com.example:mid:1.0.210
-\--- testRuntimeClasspath
-```
-
-Transitive dependencies pulled through a published pom appear as plain module edges without `(selected by rule)`. Excluding `:mid` (`-Preactor.deps.binary=*,!mid`) restores `project ':mid'` and shifts `(selected by rule)` onto `:base`.
-
-> NOTE: when a module falls back to a local `build/libs/` jar instead of `mavenLocal()`, gradle attaches it as a `FileCollection` (`files(...)`); `dependencyInsight` reports no matching coordinates and the `[binary-dep] :base -> base:1.0.210 (/path/to/modules/base/build/libs)` log line confirms the active jar.
-
-### How two-tier jar resolution works
-
-For each substituted module, [BinaryDependencySupport.kt](../build-logic/src/main/kotlin/org/jbax/BinaryDependencySupport.kt) checks:
-
-1. `mavenLocal()` (`~/.m2/repository` or `-Dmaven.repo.local`), requiring both `<artifactId>-<version>.jar` and `<artifactId>-<version>.pom`
-2. Sibling `build/libs/` directories (plus the backing main workspace's `<module>/build/libs/` inside views or clones), reading `<artifactId>-<version>.reactor-artifact.properties` emitted alongside `jar`, `shadowJar`, and `testJar` to resolve transitive jars
-3. For `testArtifacts` (`reactorModule { buildTestJar.set(true) }`), `<artifactId>-<version>-tests.jar` from `build/libs/` or `mavenLocal()`
-
-Missing jars fail fast with the exact `./gradlew :<dep>:jar` or `./gradlew :<dep>:publishToMavenLocal` command.
-
-### Worktree versions and release safety
-
-- `reactor.deps.binary.allow-worktree-versions=false` (default) skips worktree-qualified versions (`1.0.210-2611271430`) for unpinned resolution; set `true` or pin `base:1.0.210-2611271430` to use a clone-built jar
-- Remote `publish` and `prepareRelease` refuse to run while `reactor.deps.binary` is non-empty
-
-## Part 5: Opt-in test timing and attempt-log gates
-
-[TestingConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/TestingConventionsPlugin.kt) wires two opt-in test guardrails that stay off (`enabled=false`) by default. Both write one file per module so parallel module runs don't collide, and both share the same directory convention: leaving `.dir` blank writes under `<module>/build/<domain>/`, while setting a non-blank path resolves relative to the real `parent` root so zero-copy views share one workspace directory of per-module files. Locked profiles reject CLI `-P`/`-D` overrides to any `reactor.test.timing.*` or `reactor.attempt-log.*` key with `PROFILE_LOCKED`.
-
-### Test timing regression gate (`reactor.test.timing.*`)
-
-When `reactor.test.timing.enabled=true`, [TestTimingGate.kt](../build-logic/src/main/kotlin/org/jbax/TestTimingGate.kt) tracks wall-clock execution time for unfiltered passing `:<module>:allTests` runs in `<dir>/<module>.properties`:
-
-- Compares each run against `max(ceil(baseline * (1 + maxIncreasePercent / 100)), baseline + minGrace)` and fails with `ALL_TESTS_TIMING_REGRESSION` if the suite runs slower than that limit
-- Updates the baseline on the first run, when a run finishes faster than the recorded baseline, or on a clean git working tree (dirty working trees keep the existing baseline so uncommitted slowdowns don't move the threshold)
-- Skips filtered runs (`--tests` other than `*`), up-to-date runs, and failing or skipped suites
+Properties in [gradle/reactor.properties](../gradle/reactor.properties) (disabled by default; locked profiles block CLI overrides with `PROFILE_LOCKED`):
 
 | Property | Default | What it controls |
 |---|---|---|
-| `reactor.test.timing.enabled` | `false` | Enables the `:allTests` wall-clock regression gate |
-| `reactor.test.timing.dir` | blank (`<module>/build/test-timing`) | Folder storing per-module `<module>.properties` baselines (non-blank resolves relative to the real `parent` root) |
-| `reactor.test.timing.max-increase-percent` | `50` | Maximum allowed slowdown percentage over the recorded baseline (`>= 0`) |
-| `reactor.test.timing.min-grace` | `5s` | Minimum grace window added for fast suites (`none` disables grace; for example `5s`, `500ms`) |
+| `reactor.test.timing.enabled` | `false` | Turns on the `:allTests` wall-clock regression check |
+| `reactor.test.timing.dir` | blank (`<module>/build/test-timing`) | Folder for per-module `<module>.properties` baselines (a non-blank path resolves relative to `parent`, so views share one folder) |
+| `reactor.test.timing.max-increase-percent` | `50` | Max allowed slowdown percentage over baseline (`>= 0`) |
+| `reactor.test.timing.min-grace` | `5s` | Minimum extra window for fast suites (`none` disables grace; for example `5s`, `500ms`) |
 
-### Attempt-log and ping-pong circuit breaker (`reactor.attempt-log.*`)
+Example:
 
-[AttemptLogGate.kt](../build-logic/src/main/kotlin/org/jbax/AttemptLogGate.kt) registers `logAttempt` and `resetAttempts` on every module (`Test` tasks automatically run after them). When `reactor.attempt-log.enabled=true`, dirty git working trees must log a diff-bound hypothesis before running tests:
+```properties
+reactor.test.timing.enabled=true
+reactor.test.timing.max-increase-percent=50
+reactor.test.timing.min-grace=5s
+```
 
 ```bash
-./gradlew :text:logAttempt --hypothesis="Null guard missing when header row is empty" --change="Check header length before indexing column map" --risk="Empty CSV files now return 0 rows"
+./gradlew :text:allTests
+```
+
+What happens:
+- On an unfiltered passing `:allTests` run, gradle compares wall-clock duration against `max(ceil(baseline * (1 + maxIncreasePercent / 100)), baseline + minGrace)`.
+- If the run exceeds that limit, the task fails with `ALL_TESTS_TIMING_REGRESSION`.
+- Baselines update automatically on the first run, whenever a run is faster than the stored baseline, or on a clean git tree (dirty trees keep the existing baseline so uncommitted slowdowns never move the threshold).
+- Filtered runs (`--tests` other than `*`), up-to-date runs, and failing suites are ignored.
+
+## Requiring a hypothesis before dirty-tree tests
+
+Problem: when debugging hard test failures, blind edit-and-rerun loops waste time and repeat broken patches. You want builds to require a short written hypothesis before testing uncommitted changes and stop automatically after repeated failures.
+
+Properties in [gradle/reactor.properties](../gradle/reactor.properties) (disabled by default; locked profiles block CLI overrides with `PROFILE_LOCKED`):
+
+| Property | Default | What it controls |
+|---|---|---|
+| `reactor.attempt-log.enabled` | `false` | Requires `logAttempt` before running tests on dirty git trees and turns on the failure breaker |
+| `reactor.attempt-log.dir` | blank (`<module>/build/attempt-log`) | Folder for append-only `<module>.jsonl` logs (a non-blank path resolves relative to `parent`, so views share one folder) |
+| `reactor.attempt-log.max-failures` | `3` | Consecutive failures allowed before stopping (minimum `2`) |
+
+Example:
+
+```bash
+./gradlew :text:logAttempt \
+  --hypothesis="Null guard missing when header row is empty" \
+  --change="Check header length before indexing column map" \
+  --risk="Empty CSV files now return 0 rows"
 ./gradlew :text:test
 ```
 
 Option flags (`--hypothesis`, `--change`, `--risk`, `--reason`) also accept `-Phypothesis=...`, `-Pchange=...`, `-Prisk=...`, and `-Preason=...`.
 
-- `logAttempt` requires `--hypothesis` and `--change` (each at least `20` characters, plus optional `--risk`), hashes the live git diff with SHA-256 (tracked edits plus untracked files, excluding `build/`, `.gradle/`, `.cleanup/`, and `.git/`), and rejects clean trees, repeated consecutive text, or a diff hash that already failed (`DUPLICATE_ATTEMPT_DIFF`)
-- `Test` tasks let clean working trees pass through, fail dirty trees without a matching log entry (`ATTEMPT_NOT_LOGGED`) or with a previously failed diff (`DUPLICATE_ATTEMPT_DIFF`), and append each test outcome to `<dir>/<module>.jsonl` (a passing run clears the active failure window)
-- Trips `ABORT_AND_ASK_USER` (printing the active attempt table and blocking further `logAttempt` and `Test` runs) when consecutive failures reach `reactor.attempt-log.max-failures` or when two consecutive failures touch overlapping files or failing tests with less than a `5%` drop in failed test count
-- `resetAttempts` clears a tripped breaker by appending a reset marker without deleting JSONL history:
+What happens:
+- Clean git trees run tests normally with no `logAttempt` required.
+- On dirty trees, `logAttempt` checks that `--hypothesis` and `--change` are each at least `20` characters, hashes the live git diff (tracked edits plus untracked files, excluding `build/`, `.gradle/`, `.cleanup/`, and `.git/`), and rejects repeated text or an already-failed diff (`DUPLICATE_ATTEMPT_DIFF`).
+- Running tests on a dirty tree without a matching log fails with `ATTEMPT_NOT_LOGGED`. Each test outcome is appended to `<dir>/<module>.jsonl`, and a passing run resets the active failure streak.
+- When consecutive failures reach `reactor.attempt-log.max-failures` (or two failures in a row touch overlapping files/tests without reducing failures by at least `5%`), gradle stops with `ABORT_AND_ASK_USER` and prints the attempt table.
+- Clear a tripped breaker without deleting history using `resetAttempts`:
+  ```bash
+  ./gradlew :text:resetAttempts --reason="Switched strategy after reviewing failing test output"
+  ```
 
-```bash
-./gradlew :text:resetAttempts --reason="Switched strategy after reviewing failing test output"
-```
-
-| Property | Default | What it controls |
-|---|---|---|
-| `reactor.attempt-log.enabled` | `false` | Enforces diff-bound `logAttempt` entries on dirty git trees and the failure circuit breaker |
-| `reactor.attempt-log.dir` | blank (`<module>/build/attempt-log`) | Folder storing append-only per-module `<module>.jsonl` ledgers (non-blank resolves relative to the real `parent` root) |
-| `reactor.attempt-log.max-failures` | `3` | Consecutive failures allowed before tripping `ABORT_AND_ASK_USER` (minimum `2`) |
-
-Next up: [Focused mini-reactor views and isolated git worktree clones](views-and-worktrees.md#focused-mini-reactor-views-and-isolated-git-worktree-clones).
+Next up: [Partial views and isolated git worktrees](views-and-worktrees.md#partial-views-and-isolated-git-worktrees).

@@ -1,6 +1,6 @@
-# Case study: migrating resilience4j onto parent
+# Case study: migrating Resilience4j onto parent
 
-Migrates the 29-module open-source gradle build [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) onto `parent` using declarative `reactor.properties`, matching upstream maven, OSGi, and JMH publishing.
+This case study migrates the 29-module open-source gradle project [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) onto `parent`. All shared settings move into `gradle/reactor.properties` while keeping the same maven artifacts, OSGi manifests, and JMH benchmarks as upstream.
 
 Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 
@@ -9,11 +9,11 @@ Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 | Upstream baseline | [resilience4j/resilience4j](https://github.com/resilience4j/resilience4j) at [87b88b1b](https://github.com/resilience4j/resilience4j/commit/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d) (`master` on [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j/tree/master)) |
 | Migrated fork | [jbax/case-study-resilience4j](https://github.com/jbax/case-study-resilience4j/tree/case-study-resilience4j) at [92f49437](https://github.com/jbax/case-study-resilience4j/commit/92f494378fd6b322c1755bcd2a30f6fc3a02e8ad) ([compare diff](https://github.com/jbax/case-study-resilience4j/compare/87b88b1bcc26f3b89b9804fdf838c0eb42c2158d...92f494378fd6b322c1755bcd2a30f6fc3a02e8ad)) |
 | Parent reactor | [jbax/parent](https://github.com/jbax/parent/tree/case-study-resilience4j) (`main` plus `gradle/reactor.properties` pointing to `../case-study-resilience4j`) |
-| Host toolchains | JDK 27 (`JAVA_HOME`), JDK 25, JDK 24 local; JDK 21 auto-provisioned via Foojay for tests and Groovy/Kotlin |
+| Host toolchains | JDK 27 (`JAVA_HOME`), JDK 25, JDK 24 local; JDK 21 auto-downloaded via Foojay for tests and Groovy/Kotlin |
 
 ## Reproduce this case study
 
-Clone both repositories as siblings on the `case-study-resilience4j` branch:
+Clone both repositories side by side on the `case-study-resilience4j` branch:
 
 ```bash
 mkdir resilience4j-case-study && cd resilience4j-case-study
@@ -25,7 +25,7 @@ git clone https://github.com/jbax/case-study-resilience4j.git case-study-resilie
 git -C case-study-resilience4j checkout case-study-resilience4j
 ```
 
-Run verification commands from `parent/`:
+Run the checks from `parent/`:
 
 ```bash
 cd parent
@@ -43,9 +43,9 @@ cd parent
 ./gradlew viewDestroy --view=cb-clone
 ```
 
-To run the upstream Groovy baseline for comparison, check out `master` in `case-study-resilience4j/` and run `./gradlew` on JDK 21 or JDK 24.
+To compare against the upstream Groovy build, check out `master` in `case-study-resilience4j/` and run `./gradlew` on JDK 21 or JDK 24.
 
-## Scorecard: upstream vs. `parent`
+## Scorecard: upstream vs. parent
 
 ### Build-script size and structure
 
@@ -62,36 +62,36 @@ To run the upstream Groovy baseline for comparison, check out `master` in `case-
 | `resilience4j-micronaut` | 75 LOC | 39 LOC (auto `groovy` + `bomPlatform`) | -36 (-48.0%) |
 | `resilience4j-spring6` | 38 LOC | 15 LOC (`apiModules`, `optionalModules`, `optionalImplementation`) | -23 (-60.5%) |
 | `resilience4j-spring-boot3` / `spring-boot4` | 48 / 63 LOC | 26 / 39 LOC | -22 / -24 |
-| Imperative constructs (`allprojects`, `subprojects`, `configure(`, `afterEvaluate`, `withXml`, `ext.*`) | 37 | 0 | -37 (-100%) |
+| Shared script hooks (`allprojects`, `subprojects`, `configure(`, `afterEvaluate`, `withXml`, `ext.*`) | 37 | 0 | -37 (-100%) |
 
-### Capabilities, toolchains, and publishing parity
+### Features, toolchains, and publishing parity
 
 | Metric | Upstream (`resilience4j` Groovy) | Migrated (`parent`) | Result |
 |---|---|---|---|
-| Version catalog | `gradle/libs.versions.toml` (7 plugins) | Preserved in `case-study-resilience4j/gradle/libs.versions.toml` (1 plugin: `kotlin-jvm`) | Preserved in place |
+| Version catalog | `gradle/libs.versions.toml` (7 plugins) | Kept in `case-study-resilience4j/gradle/libs.versions.toml` (1 plugin: `kotlin-jvm`) | Kept in place |
 | JMH benchmarks (`src/jmh`) | Third-party `me.champeau.jmh` plugin | Built-in `src/jmh` + JMH 1.37 (`5/5` modules, `29` benchmarks via `compileJmhJava`) | Full parity |
 | Published maven artifacts | 28 (27 jars + sources + javadoc + OSGi + 1 BOM; `resilience4j-test` skipped) | 28 unsuffixed artifacts (27 reproducible OSGi jars + sources + javadoc + `LICENSE.txt`/`COPYRIGHT.txt` + 6 pom `<developer>` entries + 27-module BOM; `resilience4j-test` skipped) | Full parity |
 | Default host JDK 27 | Fails (gradle 9.4.1 crashes with major version 71) | Passes (gradle 9.9.3 on JDK 27, `--release 21`, Foojay JDK 21 test/Groovy/Kotlin toolchains) | Fixed |
 
 ### Configuration speed and test execution
 
-Measured with configuration cache enabled (`org.gradle.configuration-cache=true`):
+Measured with gradle configuration cache enabled (`org.gradle.configuration-cache=true`):
 
 | Metric | Upstream (`resilience4j` Groovy) | Migrated (`parent`) | Delta |
 |---|---:|---:|---|
 | Warm full-reactor config (`test --dry-run`) | 2.91s wall (`2s` gradle, JDK 24) | 0.79s wall (`727ms` gradle, JDK 27) | 3.7x faster |
-| Warm 2-target config (`circuitbreaker`, `retry` `--dry-run`) | 0.96s wall (`530ms` gradle, 29 modules) | `314ms` auto-view / `326ms` `cb-retry` view (zero-copy `build-logic`, 4 modules, CC reuse) | 1.6x-1.7x faster gradle |
+| Warm 2-target config (`circuitbreaker`, `retry` `--dry-run`) | 0.96s wall (`530ms` gradle, 29 modules) | `314ms` auto-view / `326ms` `cb-retry` view (4 modules, configuration cache reuse) | 1.6x-1.7x faster gradle |
 | Warm 2-target clean test (`circuitbreaker` + `retry`, 386 tests) | 18s (JDK 24, sequential) | 9.95s wall / `9s` gradle (`cb-retry` view, 4/29 modules) | 1.8x faster |
-| `publishToMavenLocal` (28 artifacts) | n/a | `1s` (CC reuse) | Cached config |
-| `analyzeCoupling` (28 source modules) | n/a | `1s` (JavaParser + root-only auto-view) | Zero subproject link |
+| `publishToMavenLocal` (28 artifacts) | n/a | `1s` (configuration cache reuse) | Cached config |
+| `analyzeCoupling` (28 source modules) | n/a | `1s` (source scan without loading subprojects) | Fast scan |
 | Full reactor clean test | 4m 46s (JDK 24, 28/29 pass; `resilience4j-micronaut` fails `compileTestGroovy`) | 48s (warm cache) / `1m 4s` (`--no-build-cache` from scratch, `2,611 / 0 / 21`) / 1m 13s (full tests + JMH + coupling + publish, 29/29 pass) | 3.9x-5.9x faster |
 | Total tests executed / failed / skipped | 2,537 / 0 / 21 (28/29 modules) | 2,611 / 0 / 21 (29/29 modules; `resilience4j-micronaut` fixed: `+74` tests) | +74 passing |
 
 All 27 `publishing-conventions` modules, 1 `bom-conventions` module (`resilience4j-bom`), and 1 `internal-conventions` module (`resilience4j-test`) pass with identical per-module test and skip counts to upstream, plus 74 restored tests in `resilience4j-micronaut` (total 2,611 executed, 0 failed, 21 skipped).
 
-## Side-by-side before vs. after snippets
+## Before and after build files
 
-All keys and `*Modules(...)` helpers below are documented in @@SECTION_LINK(configuration-and-audits.md, Configuration, module DSL, and workspace audits).
+All properties and `*Modules(...)` helpers below are covered in @@SECTION_LINK(configuration-and-audits.md, Configuring your workspace and modules).
 
 ### Root build logic
 
@@ -104,7 +104,7 @@ include("resilience4j-test")
 include("resilience4j-core")
 // ... 27 more
 
-// build.gradle -- imperative cross-project hooks
+// build.gradle -- cross-project hooks
 allprojects { apply plugin: "jacoco"; group = "io.github.resilience4j"; ... }
 ext { coreProjects = subprojects.findAll { p -> !p.name.endsWith("-bom") } }
 configure(project.coreProjects) {
@@ -121,7 +121,7 @@ configure(project.coreProjects) {
 }
 ```
 
-After (declarative @@LINK(gradle/reactor.properties) on `case-study-resilience4j`):
+After (one @@LINK(gradle/reactor.properties) file on `case-study-resilience4j`):
 
 ```properties
 reactor.name=resilience4j
@@ -208,13 +208,13 @@ dependencies {
 }
 ```
 
-## Capabilities verified on Resilience4j
+## What was verified
 
 - Publishing (`publishToMavenLocal`, `1s` with configuration cache reuse): 27 library artifacts emit unsuffixed `<artifactId>`, reproducible `.jar`, `-sources.jar`, `-javadoc.jar`, `.pom`, bundled `LICENSE.txt` and `COPYRIGHT.txt`, `Automatic-Module-Name`, 6 `<developer>` entries, and OSGi `Export-Package` excluding `.internal` packages. `resilience4j-core` pom contains only `org.slf4j:slf4j-api:1.7.30` with no test-fixture jars or dependencies. `resilience4j-bom` emits 27 constraints; `resilience4j-test` is excluded via `reactor.publish.internal-local=false`.
 - Built-in `src/jmh` (`compileJmhJava`): 29 benchmark entries generated in `build/classes/java/jmh/META-INF/BenchmarkList` across 5 modules (`bulkhead`: 3 using `jmhModules("test")`, `circuitbreaker`: 4, `circularbuffer`: 2, `core`: 18, `ratelimiter`: 2).
-- Static coupling audit (`analyzeCoupling`, `1s` via JavaParser + root-only auto-view): parses `api`, `implementation`, `optionalApi`, `optionalImplementation`, `compileOnly`, `compileOnlyApi`, and all `*Modules(...)` helpers across 28 source modules, including non-JPMS same-package references and static wildcard imports.
-- Partial view and monorepo worktree (`createView` + `viewClone`): uses zero-copy `build-logic` (`326ms` `cb-retry` config with configuration cache reuse) and provisions one monorepo git worktree at `cb-clone/modules` (`"kind": "monorepo"`), configuring 4 of 29 modules (`circuitbreaker`, `core`, `retry`, `test`); `viewDestroy` removes the worktree and branch. See @@SECTION_LINK(views-and-worktrees.md, Focused mini-reactor views and isolated git worktree clones).
+- Static coupling audit (`analyzeCoupling`, `1s` without loading subprojects): reads `api`, `implementation`, `optionalApi`, `optionalImplementation`, `compileOnly`, `compileOnlyApi`, and all `*Modules(...)` helpers across 28 source modules, including non-JPMS same-package references and static wildcard imports.
+- Partial view and monorepo worktree (`createView` + `viewClone`): configures `cb-retry` in `326ms` with configuration cache reuse and creates one monorepo git worktree at `cb-clone/modules` (`"kind": "monorepo"`), configuring 4 of 29 modules (`circuitbreaker`, `core`, `retry`, `test`); `viewDestroy` removes the worktree and branch. See @@SECTION_LINK(views-and-worktrees.md, Partial views and isolated git worktrees).
 
-Next up: @@SECTION_LINK(migration.md, Migrating existing gradle, maven, and monorepo projects).
+Next up: @@SECTION_LINK(migration.md, Migrating existing projects).
 
 This page was generated from @@LINK(docs/templates/case-study-resilience4j.md) using `./gradlew :render-docs`.
