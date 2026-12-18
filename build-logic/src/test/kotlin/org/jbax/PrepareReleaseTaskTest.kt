@@ -38,11 +38,12 @@ class PrepareReleaseTaskTest {
 			"gradle/reactor.properties",
 			"""
 			reactor.group=org.example
+			reactor.modules.dir=.
 			reactor.test.framework=none
 			reactor.version.tag-based=true
 			reactor.version.initial=1.0.0
 			reactor.release.tag.format=v{version}
-			reactor.release.prepare.tasks=render-docs,javadoc
+			reactor.release.prepare.tasks=render-docs
 			$extraProps
 			"""
 		)

@@ -129,25 +129,9 @@ class ReactorGatesAndCatalogTest {
 		assertTrue(alphaShared.isFile, "Expected $alphaShared")
 		assertTrue(betaShared.isFile, "Expected $betaShared")
 
-		// 4. Regression over allowed threshold fails with ALL_TESTS_TIMING_REGRESSION.
+		// 4. Regression over allowed threshold fails with ALL_TESTS_TIMING_REGRESSION (zero artificial sleep).
+		File(root, "gradle/reactor.properties").appendText("reactor.test.timing.max-increase-percent=0\n")
 		writePropertiesFile(alphaShared, mapOf(TestTimingGate.KEY_DURATION_MS to "1"))
-		val sleepTest = File(root, "modules/alpha/src/test/java/org/example/alpha/SampleApiTest.java")
-		sleepTest.writeText(
-			"""
-			package org.example.alpha;
-
-			import org.example.alpha.api.*;
-			import org.junit.jupiter.api.*;
-			import static org.junit.jupiter.api.Assertions.*;
-
-			class SampleApiTest {
-				@Test void greets() throws Exception {
-					Thread.sleep(60);
-					assertEquals("alpha:hi", SampleApi.greet("hi"));
-				}
-			}
-			""".trimIndent() + "\n"
-		)
 		val failed = runGradle(root, ":alpha:allTests", "--rerun").buildAndFail()
 		assertTrue(failed.output.contains("ALL_TESTS_TIMING_REGRESSION (:alpha)"), failed.output)
 
@@ -302,6 +286,17 @@ class ReactorGatesAndCatalogTest {
 
 		val defaultFallback = resolveReactorDir(viewRoot, ReactorConfig(emptyMap()), ReactorConfig.KEY_TEST_TIMING_DIR, File(viewRoot, "build/test-timing"))
 		assertEquals(File(viewRoot, "build/test-timing"), defaultFallback)
+
+		// Direct deterministic threshold check (50% threshold with 0ms grace): 150ms passes, 151ms fails.
+		val timingFile = File(tempDir, "unit-timing/mod.properties")
+		val unitModDir = tempDir.dir("unit-mod")
+		val logger = org.gradle.api.logging.Logging.getLogger("timing-unit")
+		writePropertiesFile(timingFile, mapOf(TestTimingGate.KEY_DURATION_MS to "100"))
+		TestTimingGate.evaluateAndRecord("mod", unitModDir, timingFile, elapsedMs = 150L, executedTests = 5L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		writePropertiesFile(timingFile, mapOf(TestTimingGate.KEY_DURATION_MS to "100"))
+		expectGradleFailure("ALL_TESTS_TIMING_REGRESSION (:mod)") {
+			TestTimingGate.evaluateAndRecord("mod", unitModDir, timingFile, elapsedMs = 151L, executedTests = 5L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		}
 
 		val pingPong = AttemptLogGate.evaluateBreaker(
 			listOf(

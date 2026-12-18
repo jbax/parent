@@ -406,7 +406,7 @@ class ViewOperationsTest {
 						FileLock fl = raf.getChannel().lock()) {
 						System.out.println("LOCKED");
 						System.out.flush();
-						Thread.sleep(30000L);
+						System.in.read();
 					}
 				}
 			}
