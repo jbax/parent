@@ -98,6 +98,7 @@ Backport release flow in a worktree clone:
   - [Part 2: Explicit configuration and CLI overrides](docs/fast-builds-and-profiles.md#part-2-explicit-configuration-and-cli-overrides)
   - [Part 3: Named build profiles](docs/fast-builds-and-profiles.md#part-3-named-build-profiles)
   - [Part 4: Binary jar dependency substitution (reactor.deps.binary)](docs/fast-builds-and-profiles.md#part-4-binary-jar-dependency-substitution-reactordepsbinary)
+  - [Part 5: Opt-in test timing and attempt-log gates](docs/fast-builds-and-profiles.md#part-5-opt-in-test-timing-and-attempt-log-gates)
 - [Focused mini-reactor views and isolated git worktree clones](docs/views-and-worktrees.md)
   - [Part 1: Filtering one command](docs/views-and-worktrees.md#part-1-filtering-one-command)
   - [Part 2: Creating a smaller workspace folder](docs/views-and-worktrees.md#part-2-creating-a-smaller-workspace-folder)
@@ -129,5 +130,6 @@ Backport release flow in a worktree clone:
   - [Step 5: Composing pages, embedding images, and live properties](docs/writing-documentation.md#step-5-composing-pages-embedding-images-and-live-properties)
   - [Step 6: Build-failure guarantees](docs/writing-documentation.md#step-6-build-failure-guarantees)
   - [Step 7: Direct-edit protection, --check mode, and optional release checks](docs/writing-documentation.md#step-7-direct-edit-protection---check-mode-and-optional-release-checks)
+  - [Generating bytecode markdown API catalogs (generateApiCatalog)](docs/writing-documentation.md#generating-bytecode-markdown-api-catalogs-generateapicatalog)
 
 This page was generated from [docs/templates/README.md](docs/templates/README.md) using `./gradlew :render-docs`.

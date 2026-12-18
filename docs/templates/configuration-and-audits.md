@@ -54,6 +54,7 @@ Automatic conventions wired by @@LINK(JavaConventionsPlugin.kt):
 - Kotlin JVM: propagates `reactor.target.jdk` to the Kotlin JVM toolchain when a module applies `org.jetbrains.kotlin.jvm`
 - Annotation processors: orders `compileJava` after `processResources` whenever `annotationProcessor` has dependencies
 - Reproducible archives: sets `isPreserveFileTimestamps = false` and `isReproducibleFileOrder = true` on all `AbstractArchiveTask` tasks
+- API catalogs: registers `generateApiCatalog` to emit per-module markdown API summaries from compiled bytecode and `///` javadoc (see @@SECTION_LINK(writing-documentation.md, Generating bytecode markdown API catalogs (generateApiCatalog)))
 
 ### Open-source vs. private modules
 

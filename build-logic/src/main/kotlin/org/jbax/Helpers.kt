@@ -311,6 +311,10 @@ internal fun resolveReactorOptionalPath(rootDir: File, config: ReactorConfig, ra
 internal fun resolveReactorDir(rootDir: File, config: ReactorConfig, key: String, defaultDir: File): File =
 	resolveReactorOptionalPath(rootDir, config, config[key]) ?: defaultDir
 
+/// Resolves a reactor-level directory setting for this project, defaulting to `<buildDir>/<defaultBuildSubdir>` when blank.
+internal fun Project.resolveReactorDir(config: ReactorConfig, key: String, defaultBuildSubdir: String): File =
+	resolveReactorDir(rootDir, config, key, layout.buildDirectory.dir(defaultBuildSubdir).file)
+
 /// Applies external `*.gradle.kts` scripts from `reactor.extensions.dir` (top-level for all, `<scope>/` for root or modules).
 fun Project.applyReactorExtensions(scope: String) {
 	val config = getReactorConfig()

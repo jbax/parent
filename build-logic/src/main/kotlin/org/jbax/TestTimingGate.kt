@@ -63,7 +63,8 @@ internal object TestTimingGate {
 		logger: Logger
 	) {
 		val git = GitRepo(projDir)
-		val head = if (git.isGitRepo()) git.headSha()?.take(10).orEmpty() else ""
+		val isGit = git.isGitRepo()
+		val head = if (isGit) (GitRepo.staticHeadSha(projDir) ?: git.headSha())?.take(10).orEmpty() else ""
 		val elapsedLabel = formatReactorDuration(Duration.ofMillis(elapsedMs))
 		val baselineMs = readBaselineMs(timingFile)
 		if (baselineMs == null) {
@@ -89,7 +90,7 @@ internal object TestTimingGate {
 			)
 		}
 
-		val shouldUpdate = elapsedMs < baselineMs || !git.isGitRepo() || git.isClean()
+		val shouldUpdate = elapsedMs < baselineMs || !isGit || git.isClean()
 		if (shouldUpdate) {
 			writeBaseline(timingFile, elapsedMs, executedTests, head)
 			logger.lifecycle("allTests timing OK for :{} -> {} ({} vs baseline {}); updated {}", modName, elapsedLabel, pctLabel, baselineLabel, timingFile.absolutePath)
@@ -148,16 +149,16 @@ internal fun Project.configureTestTimingGate() {
 	val projDir = project.projectDir
 	val maxIncreasePercent = config.optionalBoundedInt(ReactorConfig.KEY_TEST_TIMING_MAX_INCREASE_PERCENT, min = 0)
 		?: ReactorConfig.DEFAULT_TEST_TIMING_MAX_INCREASE_PERCENT
-	val minGraceMs = if (config.hasKey(ReactorConfig.KEY_TEST_TIMING_MIN_GRACE)) {
-		config.optionalDuration(ReactorConfig.KEY_TEST_TIMING_MIN_GRACE)?.toMillis() ?: 0L
+	val minGraceMs = (if (config.hasKey(ReactorConfig.KEY_TEST_TIMING_MIN_GRACE)) {
+		config.optionalDuration(ReactorConfig.KEY_TEST_TIMING_MIN_GRACE)
 	} else {
-		parseReactorDuration(ReactorConfig.DEFAULT_TEST_TIMING_MIN_GRACE, ReactorConfig.KEY_TEST_TIMING_MIN_GRACE).toMillis()
-	}
-	val defaultDir = layout.buildDirectory.dir(ReactorConfig.DIR_TEST_TIMING).get().asFile
-	val timingFile = resolveReactorDir(rootDir, config, ReactorConfig.KEY_TEST_TIMING_DIR, defaultDir) / "$modName.properties"
+		parseReactorDuration(ReactorConfig.DEFAULT_TEST_TIMING_MIN_GRACE, ReactorConfig.KEY_TEST_TIMING_MIN_GRACE)
+	})?.toMillis() ?: 0L
+	val timingFile = resolveReactorDir(config, ReactorConfig.KEY_TEST_TIMING_DIR, ReactorConfig.DIR_TEST_TIMING) / "$modName.properties"
 	val cliFiltered = TestTimingGate.isCliTestFiltered(gradle.startParameter)
 
-	tasks.withType(Test::class.java).matching { it.name == "allTests" }.configureEach {
+	tasks.withType(Test::class.java).configureEach {
+		if (name != "allTests") return@configureEach
 		val listener = AllTestsTimingListener(modName, projDir, timingFile, maxIncreasePercent, minGraceMs, cliFiltered)
 		doFirst { listener.onTaskStart(this as Test) }
 		addTestListener(listener)

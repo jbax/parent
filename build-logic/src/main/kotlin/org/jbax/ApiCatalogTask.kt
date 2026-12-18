@@ -11,10 +11,9 @@ import java.lang.reflect.*
 import java.nio.channels.*
 import java.nio.file.*
 
-private class ApiMethodGroup(val name: String, val signatures: MutableList<String> = mutableListOf())
+private class ApiMethodGroup(val name: String, val signatures: MutableSet<String> = linkedSetOf())
 
 private class ApiTypeEntry(
-	val pkg: String,
 	val displayName: String,
 	val kind: String,
 	val summary: String,
@@ -29,7 +28,6 @@ private val CATALOG_OBJECT_METHODS = setOf(
 	"values", "valueOf", "ordinal", "name", "compareTo", "describeConstable"
 )
 private val CATALOG_HEADER_MODULE_REGEX = Regex("""`([^`]+)`\) - Live API Catalog""")
-private val CATALOG_WHITESPACE_REGEX = Regex("""\s+""")
 
 /// Generates a compact, deterministic Markdown API catalog for this module from compiled bytecode
 /// (`java.lang.classfile.ClassFile`, zero classloading) and first-line `///` Javadoc summaries.
@@ -50,13 +48,13 @@ abstract class GenerateApiCatalogTask : DefaultTask() {
 	@TaskAction
 	fun generate() {
 		val modName = moduleName.get()
-		val classesRoot = classesDir.get().asFile
+		val classesRoot = classesDir.file
 		if (!classesRoot.isDirectory) {
 			logger.lifecycle("generateApiCatalog: skipping {} (no compiled main classes at {})", modName, classesRoot)
 			return
 		}
-		val srcRoot = sourceDir.get().asFile
-		val outFile = catalogFile.get().asFile
+		val srcRoot = sourceDir.file
+		val outFile = catalogFile.file
 		val outDir = outFile.parentFile
 
 		val cf = ClassFile.of()
@@ -103,7 +101,7 @@ abstract class GenerateApiCatalogTask : DefaultTask() {
 				i--
 			}
 			val first = docLines.firstOrNull { it.isNotBlank() && !it.startsWith("@") }.orEmpty()
-			val clean = first.replace("|", "\\|").replace(CATALOG_WHITESPACE_REGEX, " ").trim()
+			val clean = first.replace("|", "\\|").replace(WHITESPACE_REGEX, " ").trim()
 			if (clean.length > 140) clean.take(137) + "..." else clean
 		}
 
@@ -169,7 +167,6 @@ abstract class GenerateApiCatalogTask : DefaultTask() {
 				val displayName = binarySimple.replace('$', '.')
 				val summary = if ('$' !in binarySimple) readTopLevelSummary(pkg, binarySimple) else ""
 				val entry = ApiTypeEntry(
-					pkg = pkg,
 					displayName = displayName,
 					kind = kind,
 					summary = summary,
@@ -186,8 +183,7 @@ abstract class GenerateApiCatalogTask : DefaultTask() {
 		fun formatMethodList(groups: List<ApiMethodGroup>, maxItems: Int = Int.MAX_VALUE): String {
 			if (groups.isEmpty()) return ""
 			val shown = groups.take(maxItems).map { g ->
-				val distinctSigs = g.signatures.distinct()
-				if (distinctSigs.size == 1) "`${distinctSigs[0]}`" else "`${g.name}` (x${distinctSigs.size})"
+				if (g.signatures.size == 1) "`${g.signatures.first()}`" else "`${g.name}` (x${g.signatures.size})"
 			}
 			val suffix = if (groups.size > maxItems) ", ... (+${groups.size - maxItems} more)" else ""
 			return shown.joinToString(", ") + suffix
@@ -223,10 +219,9 @@ abstract class GenerateApiCatalogTask : DefaultTask() {
 		val targetIndex = indexFile.orNull?.asFile
 		val startMarker = indexStartMarker.get()
 		val endMarker = indexEndMarker.get()
-		val lock = lockFile.get().asFile
+		val lock = lockFile.file
 		lock.parentFile?.ensureDir()
-		val lockKey = lock.canonicalPath.intern()
-		synchronized(lockKey) {
+		synchronized(jvmFileLock(lock)) {
 			FileChannel.open(lock.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
 				channel.lock().use {
 					writeFileAtomically(outFile, content)
@@ -277,8 +272,7 @@ abstract class GenerateApiCatalogTask : DefaultTask() {
 internal fun Project.registerGenerateApiCatalogTask() {
 	val config = getReactorConfig()
 	val modName = project.name
-	val defaultDir = layout.buildDirectory.dir(ReactorConfig.DIR_API_CATALOG).get().asFile
-	val outDir = resolveReactorDir(rootDir, config, ReactorConfig.KEY_API_CATALOG_DIR, defaultDir)
+	val outDir = resolveReactorDir(config, ReactorConfig.KEY_API_CATALOG_DIR, ReactorConfig.DIR_API_CATALOG)
 	val targetIndex = resolveReactorOptionalPath(rootDir, config, config[ReactorConfig.KEY_API_CATALOG_INDEX_FILE])
 	val startMarker = config.value(ReactorConfig.KEY_API_CATALOG_INDEX_START_MARKER, ReactorConfig.DEFAULT_API_CATALOG_START_MARKER)
 	val endMarker = config.value(ReactorConfig.KEY_API_CATALOG_INDEX_END_MARKER, ReactorConfig.DEFAULT_API_CATALOG_END_MARKER)

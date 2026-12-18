@@ -72,10 +72,10 @@ internal class DocsFileResolver(private val currentDir: File, private val module
 			return matchResult(searchRoot(modName, modRoot, innerPath), "$modName:$innerPath") { LookupResult.NotFoundInModule(modName, innerPath) }
 		}
 		(currentDir / target).ifFile()?.let { return LookupResult.Found(it.canonicalFile) }
-		val localMatches = searchRoot(currentDir.name, currentDir, target)
-		if (localMatches.isNotEmpty()) return matchResult(localMatches, rawTarget) { LookupResult.NotFound(target) }
-		val crossMatches = moduleRoots.entries.filter { it.key != currentDir.name }.flatMap { (name, root) -> searchRoot(name, root, target) }
-		return matchResult(crossMatches, rawTarget) { LookupResult.NotFound(target) }
+		val matches = searchRoot(currentDir.name, currentDir, target).ifEmpty {
+			moduleRoots.entries.filter { it.key != currentDir.name }.flatMap { (name, root) -> searchRoot(name, root, target) }
+		}
+		return matchResult(matches, rawTarget) { LookupResult.NotFound(target) }
 	}
 
 	private fun parseExplicitModule(target: String): Pair<String, String>? {

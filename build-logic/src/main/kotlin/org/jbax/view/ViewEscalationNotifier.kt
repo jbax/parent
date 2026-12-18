@@ -35,9 +35,7 @@ internal data class ConflictReport(
 	val pushedModules: List<String> = emptyList(),
 	val schema: Int = 1,
 	val timestamp: String = OffsetDateTime.now().toString()
-) {
-	fun toJson(): String = toJson(this)
-}
+)
 
 /// Writes atomic conflict recovery reports and dispatches optional escalation notifications
 /// (local JSON inbox or generic HTTP webhook) without leaking secrets.
@@ -47,7 +45,7 @@ internal object ViewEscalationNotifier {
 	fun clearConflictReport(viewDir: File) { (viewDir / FILE_CONFLICT_REPORT).delete() }
 
 	fun writeAndNotify(config: ReactorConfig, rootDir: File, logger: Logger, report: ConflictReport): File {
-		val payload = report.toJson()
+		val payload = toJson(report)
 		val reportFile = writeFileAtomically(report.viewDir / FILE_CONFLICT_REPORT, payload)
 		notifyEscalation(config, rootDir, logger, report, payload)
 		return reportFile

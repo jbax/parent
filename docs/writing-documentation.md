@@ -1,6 +1,6 @@
 # Writing live documentation with `render-docs`
 
-Every module and `parent` itself gets the `render-docs` gradle task in [RenderDocsTask](../build-logic/src/main/kotlin/org/jbax/DocsTemplateRenderer.kt). Templates use directives to verify file paths, section headings, compiling code snippets, live properties, and embedded images, failing the build on any drift or broken link.
+Every module and `parent` itself gets the `render-docs` gradle task in [RenderDocsTask](../build-logic/src/main/kotlin/org/jbax/DocsTemplateRenderer.kt). Templates use directives to verify file paths, section headings, compiling code snippets, live properties, and embedded images, failing the build on any drift or broken link. Java modules also get `generateApiCatalog` to build markdown API summaries straight from compiled bytecode.
 
 Back to [Gradle reactor parent](../README.md#gradle-reactor-parent).
 
@@ -206,5 +206,25 @@ Properties in [gradle/reactor.properties](../gradle/reactor.properties) control 
 | `reactor.export.check-docs` | `true` | Runs `render-docs --check` before [publicExport](../build-logic/src/main/kotlin/org/jbax/ReactorRootTasks.kt) |
 | `reactor.release.prepare.tasks` | `render-docs,test,javadoc` | Module tasks run by [prepareRelease](../build-logic/src/main/kotlin/org/jbax/PrepareReleaseTask.kt) before tagging |
 | `reactor.release.prepare.tasks.root` | `render-docs` | Root tasks run by `:prepareRelease` before tagging |
+
+## Generating bytecode markdown API catalogs (`generateApiCatalog`)
+
+[JavaConventionsPlugin.kt](../build-logic/src/main/kotlin/org/jbax/JavaConventionsPlugin.kt) registers `generateApiCatalog` (backed by [GenerateApiCatalogTask](../build-logic/src/main/kotlin/org/jbax/ApiCatalogTask.kt)) on every Java module:
+
+```bash
+./gradlew :text:generateApiCatalog
+./gradlew generateApiCatalog
+```
+
+The task depends on `compileJava`, reads compiled main `.class` files through the JDK `java.lang.classfile.ClassFile` API without classloading, and pulls first-line `///` javadoc summaries from `src/main/java`. When `module-info.class` is present, it lists only packages exported without qualification.
+
+Output follows the reactor per-module directory convention: leaving `reactor.api-catalog.dir` blank writes `<module>/build/api-catalog/<module>.md`, while a non-blank path resolves relative to the real `parent` root so zero-copy views share one directory of per-module catalogs. When `reactor.api-catalog.index.file` points to an existing markdown file containing both markers, the task updates the block between them under an exclusive file lock with atomic writes so parallel module builds stay consistent.
+
+| Property | Default | What it controls |
+|---|---|---|
+| `reactor.api-catalog.dir` | blank (`<module>/build/api-catalog`) | Folder storing generated `<module>.md` catalogs (non-blank resolves relative to the real `parent` root) |
+| `reactor.api-catalog.index.file` | blank (disabled) | Optional markdown index file updated between start and end markers (resolves relative to the real `parent` root) |
+| `reactor.api-catalog.index.start-marker` | `<!-- GENERATED-API-CATALOGS:START -->` | Start marker bounding the generated index block |
+| `reactor.api-catalog.index.end-marker` | `<!-- GENERATED-API-CATALOGS:END -->` | End marker bounding the generated index block |
 
 Return to [Gradle reactor parent](../README.md#gradle-reactor-parent).

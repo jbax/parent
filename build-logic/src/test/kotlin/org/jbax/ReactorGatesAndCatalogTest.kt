@@ -1,5 +1,6 @@
 package org.jbax
 
+import org.gradle.api.logging.*
 import org.gradle.testkit.runner.*
 import org.junit.jupiter.api.*
 import org.junit.jupiter.api.Assertions.*
@@ -290,7 +291,7 @@ class ReactorGatesAndCatalogTest {
 		// Direct deterministic threshold check (50% threshold with 0ms grace): 150ms passes, 151ms fails.
 		val timingFile = File(tempDir, "unit-timing/mod.properties")
 		val unitModDir = tempDir.dir("unit-mod")
-		val logger = org.gradle.api.logging.Logging.getLogger("timing-unit")
+		val logger = Logging.getLogger("timing-unit")
 		writePropertiesFile(timingFile, mapOf(TestTimingGate.KEY_DURATION_MS to "100"))
 		TestTimingGate.evaluateAndRecord("mod", unitModDir, timingFile, elapsedMs = 150L, executedTests = 5L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
 		writePropertiesFile(timingFile, mapOf(TestTimingGate.KEY_DURATION_MS to "100"))

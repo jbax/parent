@@ -265,14 +265,15 @@ internal fun parseProfileLayer(
 			}
 			rawEntries[key] = stripInlineComment(value)
 		}
+		val applyOverride: (String, String) -> Unit = ::applyProfileOverride
 		if (systemProperties != null) {
-			systemProperties.forEach(::applyProfileOverride)
+			systemProperties.forEach(applyOverride)
 		} else {
 			System.getProperties().stringPropertyNames()
 				.filter { key -> val dot = key.indexOf('.'); dot > 0 && key.substring(0, dot) in layer.declaredProfileNames }
-				.forEach { key -> applyProfileOverride(key, System.getProperty(key)) }
+				.forEach { key -> applyOverride(key, System.getProperty(key)) }
 		}
-		projectProperties.forEach(::applyProfileOverride)
+		projectProperties.forEach(applyOverride)
 	}
 
 	val grouped = LinkedHashMap<String, MutableMap<String, String>>()
