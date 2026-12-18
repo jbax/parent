@@ -59,6 +59,7 @@ tasks.processResources {
 
 tasks.test {
 	useJUnitPlatform()
+	maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 6)
 	val runtimeCp = configurations.runtimeClasspath
 	jvmArgumentProviders.add(CommandLineArgumentProvider {
 		listOf("-DbuildLogic.runtimeClasspath=${runtimeCp.get().asPath}")

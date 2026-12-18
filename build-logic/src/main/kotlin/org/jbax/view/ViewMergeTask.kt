@@ -239,7 +239,7 @@ abstract class ViewMergeTask : TargetViewTask() {
 		val activeByName = activeParticipants.filter { it.kind != ViewParticipant.KIND_PRIVATE_TESTS }.associateBy { it.name }
 		val remainingDirs = discoverReactorModules(reactorRoot, taskConfig.ignoredDirs()).filterNot { it.name in retiredNames }.map { activeByName[it.name]?.worktree ?: it } + cloneAdded.mapNotNull { it.worktree }
 		val dangling = remainingDirs.flatMap { dir -> dir.declaredProjectDependencies().filter { it in retiredNames }.map { ":${dir.name} -> :$it" } }.distinct().sorted()
-		if (dangling.isNotEmpty()) fail("Refusing to retire ${retiredNames.csv()}: remaining reactor module(s) still declare project dependencies on retired modules:\n" + dangling.joinToString("\n") { " - $it" })
+		if (dangling.isNotEmpty()) fail("Refusing to retire ${retiredNames.csv()}: remaining reactor module(s) still declare project dependencies on retired modules:\n" + dangling.bulletLines())
 	}
 
 	private fun promoteCloneModule(p: ViewParticipant, cloneBranch: String) {

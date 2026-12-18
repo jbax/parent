@@ -1,12 +1,16 @@
-# Shading and non-modular dependencies
+# Packaging non-modular dependencies and fat jars
 
-@@LINK(JavaConventionsPlugin.kt) enables `modularity.inferModulePath = true`. @@LINK(ShadingSupport.kt) provides three shading modes and two module-path helpers for non-JPMS dependencies, split-package SPI libraries, and standalone CLI or Java agent jars.
+Java modules use the module path automatically. When you need a third-party jar that lacks `module-info.java`, has split packages, or needs to be shipped inside a standalone CLI or Java agent jar, choose one of the three packaging modes below.
 
 Back to @@SECTION_LINK(README.md, Gradle reactor parent).
 
-## Strategy 1: Embed and relocate a non-JPMS library inside your module (`shadeEmbed`)
+## Embedding and relocating a library inside your module
 
-Embed a non-modular jar internally inside `:regex` with relocated packages:
+Problem: your JPMS library depends on a small non-modular jar (like `re2j`), and you want to bundle it privately under your own package name with zero extra runtime dependencies in your maven pom.
+
+Configuration: declare `shadeEmbed(...)` in `dependencies {}`.
+
+Example (`../regex/build.gradle.kts`):
 
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
@@ -20,18 +24,21 @@ dependencies {
 }
 ```
 
-Running `./gradlew :regex:build` handles six steps automatically:
+Run `./gradlew :regex:build`.
 
-1. Embeds only explicitly declared jars (non-transitive)
-2. Inspects `.class` entries for shortest owned package roots (`relocationRoots` in @@LINK(ShadingSupport.kt)), avoiding over-folding into JDK packages such as `org.w3c` and refusing classes already under `reactor.base.package`
-3. Relocates classes into `<reactor.base.package>.<module>.shaded.<lib>` (for example `com.google.re2j.*` -> `com.acme.regex.shaded.re2j.*`)
-4. Passes `--patch-module com.acme.regex=<relocated-classes-dir>` to `compileJava` and `javadoc` so sources import `com.acme.regex.shaded.re2j.*` directly
-5. Runs `writeShadeEmbedLicenses` to copy `LICENSE*`, `NOTICE*`, and `RELOCATION.txt` into `META-INF/licenses/<lib>/`
-6. Runs `embedShadeEmbed` to merge compiled and relocated classes into the main jar with zero runtime pom dependency on `com.google.re2j`
+What happens:
+1. Embeds only the explicitly declared jars (non-transitive), refusing any classes already under `reactor.base.package` and avoiding JDK packages like `org.w3c`.
+2. Relocates packages into `<reactor.base.package>.<module>.shaded.<lib>` (for example `com.google.re2j.*` -> `com.acme.regex.shaded.re2j.*`) so your source code imports the relocated package directly during `compileJava` and `javadoc`.
+3. Copies the library's `LICENSE*`, `NOTICE*`, and a `RELOCATION.txt` file into `META-INF/licenses/<lib>/`.
+4. Merges the relocated classes into your main jar and omits `com.google.re2j` from your published pom.
 
-## Strategy 2: Build an SPI bridge module keeping original packages (`shadeBundle`)
+## Bundling split-package libraries into a bridge module
 
-Bundle split-package or `ServiceLoader`-dependent third-party jars into one JPMS-friendly bridge jar while keeping original package names:
+Problem: a third-party library splits one package across multiple jars or relies on `ServiceLoader`, so JPMS rejects it unless its jars are merged under their original package names.
+
+Configuration: declare `shadeBundle(...)` in `dependencies {}` and license metadata in `reactorModule { ... }`.
+
+Example:
 
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
@@ -50,17 +57,19 @@ dependencies {
 }
 ```
 
-When you build the module:
+What happens when you build:
+1. Merges all jars sharing the maven `groupId`s of your `shadeBundle` dependencies into one jar and combines `META-INF/services` files.
+2. Keeps non-bundled transitive dependencies (such as `slf4j-api`) in the published pom.
+3. Writes `Automatic-Module-Name` to the manifest so downstream modules can `requires` it cleanly.
+4. Appends your `bundledLicense*` metadata into the pom `<licenses>` section.
 
-1. Collects maven `groupId`s of `shadeBundle` dependencies (ignoring BOMs)
-2. Merges all jars from those groups into the outgoing artifact via `shadowJar` with `mergeServiceFiles()`, replacing `jar` on `apiElements` and `runtimeElements`
-3. Promotes non-bundled transitive dependencies (such as `org.slf4j:slf4j-api`) to `implementation` so they remain in the published pom
-4. Writes `Automatic-Module-Name` to the jar manifest for downstream `requires`
-5. Appends `bundledLicense*` metadata into the pom `<licenses>` block
+## Building runnable CLI tools and java agents
 
-## Strategy 3: Executable CLI and Java agent fat jars (`reactorModule { shade.set(true) }`)
+Problem: you want a single self-contained jar you can run with `java -jar` or attach with `-javaagent`, without external third-party libraries clashing on the classpath.
 
-### Example A: Runnable CLI tool
+Configuration: enable `shade.set(true)` in `reactorModule { ... }` and set either `mainClass` or `agentClass`.
+
+### Runnable CLI example
 
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
@@ -77,7 +86,7 @@ dependencies {
 }
 ```
 
-### Example B: Java instrumentation agent
+### Java agent example
 
 ```kotlin
 plugins { id("org.jbax.internal-conventions") }
@@ -96,25 +105,27 @@ dependencies {
 }
 ```
 
-### How `postShadeJar` works
+What happens when `postShadeJar` runs (part of `build`):
+1. Verifies `mainClass` or `agentClass` exists in `src/main` before shading.
+2. Relocates external jars outside `reactor.base.package` under `<reactor.base.package>.<prefix>.shaded.<libName>`, while keeping your own reactor modules at their original package names.
+3. Merges `META-INF/services` and writes `Main-Class`, `Agent-Class`, `Can-Retransform-Classes`, and `Can-Redefine-Classes` to `META-INF/MANIFEST.MF`.
+4. Inserts `-jdk<N>` before `.jar` on backport builds (`acme-cli-jdk21.jar`).
 
-1. Verifies `mainClass` / `agentClass` exists in `src/main` before shading
-2. Copies runtime dependencies to `build/deps/` and relocates external jars outside `reactor.base.package` under `<reactor.base.package>.<prefix>.shaded.<libName>`
-3. Keeps reactor modules under `reactor.base.package` at their original package names
-4. Merges `META-INF/services` and writes `Main-Class`, `Agent-Class`, `Can-Retransform-Classes`, and `Can-Redefine-Classes` manifest attributes
-5. Inserts `-jdk<N>` before `.jar` on backport builds (`acme-cli-jdk21.jar`)
+## Module-path and shared test-jar options
 
-## Additional module-path and test-artifact knobs
+### Forcing all jars onto `--module-path`
 
-### Forcing all dependencies onto the module path (`forceModulePath`)
+Problem: gradle places a dependency on the classpath instead of the module path during compilation or javadoc.
 
-Configure `reactorModule { forceModulePath.set(true) }` in `build.gradle.kts`. @@LINK(JavaConventionsPlugin.kt) moves every jar on `compileJava` and `javadoc` from `classpath` onto `--module-path` and clears `classpath`.
+Set `reactorModule { forceModulePath.set(true) }` in `build.gradle.kts`.
+
+What happens: moves every jar on `compileJava` and `javadoc` onto `--module-path` and clears the classpath.
 
 ### Sharing test helpers across modules (`buildTestJar`)
 
-In `../core/build.gradle.kts`, configure `reactorModule { buildTestJar.set(true) }` to register `testJar` producing `core-<version>-tests.jar` on the `testArtifacts` configuration (excluded from maven publications).
+Problem: you want `:text` tests to reuse test helper classes from `:core` without using `src/testFixtures` or publishing test code to maven.
 
-Consume it in `../text/build.gradle.kts` (guarded for standalone builds):
+In `../core/build.gradle.kts`, set `reactorModule { buildTestJar.set(true) }`. Consume it in `../text/build.gradle.kts`:
 
 ```kotlin
 dependencies {
@@ -124,4 +135,6 @@ dependencies {
 }
 ```
 
-Next up: @@SECTION_LINK(quality-and-coupling.md, Quality, static analysis, dependencies, and coupling audits).
+What happens: `:core` builds `core-<version>-tests.jar` for internal test use only and keeps it out of published maven artifacts.
+
+Next up: @@SECTION_LINK(quality-and-coupling.md, Dependencies, static analysis, and coupling audits).

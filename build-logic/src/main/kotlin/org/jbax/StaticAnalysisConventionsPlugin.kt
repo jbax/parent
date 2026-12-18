@@ -19,8 +19,7 @@ class StaticAnalysisConventionsPlugin : Plugin<Project> {
 			tasks.withType(SpotBugsTask::class.java).configureEach {
 				onlyIf { spotbugsRequested }
 				reports {
-					create("xml") { required.set(true) }
-					create("html") { required.set(true) }
+					listOf("xml", "html").forEach { create(it) { required.set(true) } }
 				}
 			}
 		}

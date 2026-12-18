@@ -300,6 +300,21 @@ fun resolveWorkspaceRoots(rootDir: File, config: ReactorConfig): List<File> = bu
 /// Candidate workspace root directories for this project's reactor configuration.
 fun Project.reactorWorkspaceRoots(): List<File> = resolveWorkspaceRoots(rootDir, getReactorConfig())
 
+/// Resolves an optional reactor-level path against the real parent build root (so views share workspace-level directories), returning null when blank.
+internal fun resolveReactorOptionalPath(rootDir: File, config: ReactorConfig, rawPath: String?): File? {
+	val configured = rawPath.trimmedOrNull() ?: return null
+	val baseDir = config[ReactorConfig.KEY_VIEW_PARENT_DIR]?.let { resolvePath(rootDir, it) } ?: rootDir
+	return resolvePath(baseDir, configured).canonicalFile
+}
+
+/// Resolves a reactor-level directory setting against the real parent build root, falling back to `defaultDir` when blank.
+internal fun resolveReactorDir(rootDir: File, config: ReactorConfig, key: String, defaultDir: File): File =
+	resolveReactorOptionalPath(rootDir, config, config[key]) ?: defaultDir
+
+/// Resolves a reactor-level directory setting for this project, defaulting to `<buildDir>/<defaultBuildSubdir>` when blank.
+internal fun Project.resolveReactorDir(config: ReactorConfig, key: String, defaultBuildSubdir: String): File =
+	resolveReactorDir(rootDir, config, key, layout.buildDirectory.dir(defaultBuildSubdir).file)
+
 /// Applies external `*.gradle.kts` scripts from `reactor.extensions.dir` (top-level for all, `<scope>/` for root or modules).
 fun Project.applyReactorExtensions(scope: String) {
 	val config = getReactorConfig()

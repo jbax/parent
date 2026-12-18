@@ -129,7 +129,7 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 	private val errors = mutableListOf<String>()
 	private var curTemplate: File = request.projDir
 	private var curLine: Int = 0
-	private val resolver = DocsFileResolver(request.projDir, discoverSearchRoots(), ::err)
+	private val resolver by lazy { DocsFileResolver(request.projDir, discoverSearchRoots(), ::err) }
 	private var allTemplates: List<File> = emptyList()
 
 	private inline fun <T> at(template: File, lineNo: Int, block: () -> T): T {
@@ -333,11 +333,8 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 	}
 
 	private fun renderTocDirective(line: String, current: ExpandedTemplate, expandedByTemplate: Map<File, ExpandedTemplate>): List<String> {
-		val rawArgs = when {
-			line == "@@TOC" -> ""
-			DIRECTIVE_CALL.matchEntire(line) != null -> DIRECTIVE_CALL.matchEntire(line)!!.groupValues[2]
-			else -> { err("Invalid directive syntax: $line"); return listOf(line) }
-		}
+		val rawArgs = if (line == "@@TOC") "" else DIRECTIVE_CALL.matchEntire(line)?.groupValues?.get(2)
+			?: run { err("Invalid directive syntax: $line"); return listOf(line) }
 		var explicitDepth: Int? = null
 		val targetSpecs = mutableListOf<String>()
 		for (arg in parseCsvList(rawArgs)) {
@@ -600,7 +597,7 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 
 	private fun normalizeHeadingKey(heading: String): String = heading.replace("`", "").trim().lowercase()
 
-	private fun toGithubAnchor(heading: String): String = heading.trim().lowercase().replace(ANCHOR_STRIP_REGEX, "").replace(ANCHOR_SPACE_REGEX, "-")
+	private fun toGithubAnchor(heading: String): String = heading.trim().lowercase().replace(ANCHOR_STRIP_REGEX, "").replace(WHITESPACE_REGEX, "-")
 
 	companion object {
 		private val DIRECTIVE_CALL = Regex("""^@@([A-Z_]+)\((.*)\)$""")
@@ -611,6 +608,5 @@ internal class DocsTemplateRenderer(private val request: RenderDocsRequest) {
 		private val MARKDOWN_LINK = Regex("""!?\[[^\]]*]\(([^)]+)\)""")
 		private val CODE_START_TAG_REGEX = Regex("""##CODE_START:([A-Za-z0-9_.:-]+)""")
 		private val ANCHOR_STRIP_REGEX = Regex("[^a-z0-9\\s-]")
-		private val ANCHOR_SPACE_REGEX = Regex("\\s+")
 	}
 }

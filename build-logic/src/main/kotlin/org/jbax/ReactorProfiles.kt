@@ -122,7 +122,8 @@ private val START_PARAM_FLAG_CHECKS: Map<String, (StartParameter) -> Boolean> = 
 	"--info" to { it.logLevel == LogLevel.INFO },
 	"--debug" to { it.logLevel == LogLevel.DEBUG },
 	"--stacktrace" to { it.showStacktrace == ShowStacktrace.ALWAYS || it.showStacktrace == ShowStacktrace.ALWAYS_FULL },
-	"--full-stacktrace" to { it.showStacktrace == ShowStacktrace.ALWAYS_FULL }
+	"--full-stacktrace" to { it.showStacktrace == ShowStacktrace.ALWAYS_FULL },
+	"--exclude-task" to { it.excludedTaskNames.isNotEmpty() }
 )
 
 private fun hasTaskRequestFlag(gradle: Gradle, flag: String): Boolean {
@@ -264,14 +265,15 @@ internal fun parseProfileLayer(
 			}
 			rawEntries[key] = stripInlineComment(value)
 		}
+		val applyOverride: (String, String) -> Unit = ::applyProfileOverride
 		if (systemProperties != null) {
-			systemProperties.forEach(::applyProfileOverride)
+			systemProperties.forEach(applyOverride)
 		} else {
 			System.getProperties().stringPropertyNames()
 				.filter { key -> val dot = key.indexOf('.'); dot > 0 && key.substring(0, dot) in layer.declaredProfileNames }
-				.forEach { key -> applyProfileOverride(key, System.getProperty(key)) }
+				.forEach { key -> applyOverride(key, System.getProperty(key)) }
 		}
-		projectProperties.forEach(::applyProfileOverride)
+		projectProperties.forEach(applyOverride)
 	}
 
 	val grouped = LinkedHashMap<String, MutableMap<String, String>>()
@@ -494,7 +496,8 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 private val REJECT_FLAG_HINTS = mapOf(
 	"--rerun-tasks" to " Use Gradle's single-task '--rerun' option instead (e.g. ':module:test --rerun --tests FooTest').",
 	"--no-daemon" to " Reuse the Gradle daemon instead of spawning a single-use JVM.",
-	"--no-build-cache" to " Keep the Gradle build cache enabled; use single-task '--rerun' only when forcing a test task to re-execute."
+	"--no-build-cache" to " Keep the Gradle build cache enabled; use single-task '--rerun' only when forcing a test task to re-execute.",
+	"--exclude-task" to " Do not bypass task dependencies or verification gates with '-x' / '--exclude-task'."
 )
 
 private val UPSTREAM_ARTIFACT_TASK_NAMES = setOf("jar", "shadowJar", "testJar")
