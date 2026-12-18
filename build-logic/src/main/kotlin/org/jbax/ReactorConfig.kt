@@ -316,6 +316,17 @@ class ReactorConfig(
 		const val KEY_TEST_JVM_ARGS = "reactor.test.jvm-args"
 		const val KEY_TEST_MAX_PARALLEL_FORKS = "reactor.test.max-parallel-forks"
 		const val KEY_TEST_MAX_HEAP = "reactor.test.max-heap"
+		const val KEY_TEST_TIMING_ENABLED = "reactor.test.timing.enabled"
+		const val KEY_TEST_TIMING_DIR = "reactor.test.timing.dir"
+		const val KEY_TEST_TIMING_MAX_INCREASE_PERCENT = "reactor.test.timing.max-increase-percent"
+		const val KEY_TEST_TIMING_MIN_GRACE = "reactor.test.timing.min-grace"
+		const val KEY_ATTEMPT_LOG_ENABLED = "reactor.attempt-log.enabled"
+		const val KEY_ATTEMPT_LOG_DIR = "reactor.attempt-log.dir"
+		const val KEY_ATTEMPT_LOG_MAX_FAILURES = "reactor.attempt-log.max-failures"
+		const val KEY_API_CATALOG_DIR = "reactor.api-catalog.dir"
+		const val KEY_API_CATALOG_INDEX_FILE = "reactor.api-catalog.index.file"
+		const val KEY_API_CATALOG_INDEX_START_MARKER = "reactor.api-catalog.index.start-marker"
+		const val KEY_API_CATALOG_INDEX_END_MARKER = "reactor.api-catalog.index.end-marker"
 		const val KEY_MODULE_FORBID_CUSTOM_TASKS = "reactor.module.forbid-custom-tasks"
 		const val KEY_MODULE_ALLOW_CUSTOM_TASKS = "reactor.module.allow-custom-tasks"
 		const val KEY_MODULE_ALLOW_CUSTOM_TASKS_PREFIX = "$KEY_MODULE_ALLOW_CUSTOM_TASKS."
@@ -358,6 +369,14 @@ class ReactorConfig(
 		const val CONFIG_BOM_PLATFORM = "reactorBomPlatform"
 		const val EXTRA_BOM_EXCLUDES = "reactor.bom.excludes"
 		const val DEFAULT_TEST_SUITE_PATTERN = "*.xml"
+		const val DEFAULT_TEST_TIMING_MAX_INCREASE_PERCENT = 50
+		const val DEFAULT_TEST_TIMING_MIN_GRACE = "5s"
+		const val DEFAULT_ATTEMPT_LOG_MAX_FAILURES = 3
+		const val DEFAULT_API_CATALOG_START_MARKER = "<!-- GENERATED-API-CATALOGS:START -->"
+		const val DEFAULT_API_CATALOG_END_MARKER = "<!-- GENERATED-API-CATALOGS:END -->"
+		const val DIR_TEST_TIMING = "test-timing"
+		const val DIR_ATTEMPT_LOG = "attempt-log"
+		const val DIR_API_CATALOG = "api-catalog"
 		const val EXTRA_STANDARD_CONVENTIONS_APPLIED = "org.jbax.standardConventions.applied"
 		const val EXTRA_PUBLISHING_CONFIGURED = "org.jbax.reactorPublishing.configured"
 		const val TASK_RENDER_DOCS = "render-docs"
@@ -452,7 +471,18 @@ private fun isReactorConfigKey(key: String): Boolean = key.startsWith("reactor."
 
 private val PROFILE_SOURCE_KEYS = setOf(ReactorConfig.KEY_PROFILES_FILE, ReactorConfig.KEY_EXTENSIONS_DIR, ReactorConfig.KEY_EXTENSIONS_ENABLED)
 private val PROFILE_PIN_KEYS = setOf(ReactorConfig.KEY_PROFILE, ReactorConfig.KEY_PROFILE_LOCK)
-private val PROFILE_LOCKED_BASE_KEYS = setOf(ReactorConfig.KEY_TEST_TIMEOUT, ReactorConfig.KEY_MODULE_FORBID_CUSTOM_TASKS, ReactorConfig.KEY_MODULE_ALLOW_CUSTOM_TASKS)
+private val PROFILE_LOCKED_BASE_KEYS = setOf(
+	ReactorConfig.KEY_TEST_TIMEOUT,
+	ReactorConfig.KEY_TEST_TIMING_ENABLED,
+	ReactorConfig.KEY_TEST_TIMING_DIR,
+	ReactorConfig.KEY_TEST_TIMING_MAX_INCREASE_PERCENT,
+	ReactorConfig.KEY_TEST_TIMING_MIN_GRACE,
+	ReactorConfig.KEY_ATTEMPT_LOG_ENABLED,
+	ReactorConfig.KEY_ATTEMPT_LOG_DIR,
+	ReactorConfig.KEY_ATTEMPT_LOG_MAX_FAILURES,
+	ReactorConfig.KEY_MODULE_FORBID_CUSTOM_TASKS,
+	ReactorConfig.KEY_MODULE_ALLOW_CUSTOM_TASKS
+)
 
 private fun forbidCliKeys(cliKeys: Set<String>, forbidden: Set<String>, matchPrefixes: Boolean = false, message: (String) -> String) {
 	val tampered = cliKeys.filter { key ->

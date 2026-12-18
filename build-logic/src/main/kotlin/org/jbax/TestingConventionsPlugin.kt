@@ -143,6 +143,8 @@ class TestingConventionsPlugin : Plugin<Project> {
 		}
 
 		configureStrictTestEnforcement()
+		configureTestTimingGate()
+		configureAttemptLogGate()
 
 		pluginManager.apply("jacoco")
 		extensions.configure(JacocoPluginExtension::class.java) {
