@@ -51,6 +51,7 @@ out/
 
 # Local reactor overrides (never publish)
 gradle/reactor.local.properties
+gradle/reactor/*.local.properties
 gradle/profiles.local.properties
 
 # Local credentials must live outside the repository; never commit them.

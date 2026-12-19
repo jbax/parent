@@ -126,11 +126,8 @@ internal object ViewRefreshSync {
 		return changed
 	}
 
-	private fun viewBuildDirName(viewDir: File): String {
-		val merged = linkedMapOf<String, String>()
-		reactorPropertyFileNames.forEach { rel -> merged.putAll(readPropertiesFile(viewDir / rel)) }
-		return merged.trimmed(ReactorConfig.KEY_BUILD_DIR) ?: ReactorConfig.DEFAULT_BUILD_DIR
-	}
+	private fun viewBuildDirName(viewDir: File): String =
+		resolvePropertyReferences(readReactorPropertyLayers(viewDir).first, label = "reactor").trimmed(ReactorConfig.KEY_BUILD_DIR) ?: ReactorConfig.DEFAULT_BUILD_DIR
 
 	private fun writeViewGradleProperties(realParent: File, viewDir: File, heap: String) {
 		val rendered = loadPropertiesConfig(realParent.gradlePropsFile).apply {

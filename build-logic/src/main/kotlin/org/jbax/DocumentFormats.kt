@@ -3,6 +3,8 @@ package org.jbax
 import com.fasterxml.jackson.annotation.*
 import org.apache.commons.configuration2.*
 import org.apache.commons.configuration2.convert.*
+import org.apache.commons.text.*
+import org.apache.commons.text.lookup.*
 import tools.jackson.core.util.*
 import tools.jackson.databind.*
 import tools.jackson.databind.json.*
@@ -89,3 +91,63 @@ fun writePropertiesFile(file: File, values: Map<String, String>, sorted: Boolean
 /// Reads `file` (when present), applies `edit`, and atomically writes the comment-preserving result to `target`.
 fun editPropertiesFile(file: File, target: File = file, edit: PropertiesConfiguration.() -> Unit): File =
 	writeFileAtomically(target, loadPropertiesConfig(file).apply(edit).renderProperties())
+
+private val PROPERTY_REF_REGEX = Regex("""(?<!\$)\$\(([^()]+)\)""")
+
+/// Extracts unescaped `$(key)` names referenced directly in `value` (stripping any `:-default` suffix).
+internal fun referencedPropertyKeys(value: String): Set<String> =
+	if ("$(" !in value) emptySet()
+	else PROPERTY_REF_REGEX.findAll(value).map { it.groupValues[1].substringBefore(":-").trim() }.filter { it.isNotEmpty() }.toSet()
+
+/// Returns all keys transitively referenced via `$(key)` starting from `roots` in `entries`.
+internal fun transitiveReferencedKeys(roots: Collection<String>, entries: Map<String, String>): Set<String> {
+	val visited = LinkedHashSet<String>()
+	val queue = ArrayDeque(roots)
+	while (queue.isNotEmpty()) {
+		val key = queue.removeFirst()
+		val raw = entries[key] ?: continue
+		for (ref in referencedPropertyKeys(raw)) {
+			if (visited.add(ref)) queue.addLast(ref)
+		}
+	}
+	return visited
+}
+
+/// Stores `key = rawValue` into `target`, expanding unescaped self-references `$(key)` against any lower-layer value already in `target`.
+internal fun putLayeredProperty(target: MutableMap<String, String>, key: String, rawValue: String) {
+	val previous = target[key]
+	val expanded = if (previous != null && "$($key)" in rawValue) {
+		Regex("""(?<!\$)\$\(${Regex.escape(key)}\)""").replace(rawValue) { Regex.escapeReplacement(previous) }
+	} else rawValue
+	target[key] = expanded
+}
+
+/// Overlays `source` onto `target` using [putLayeredProperty] so self-references `$(key)` compose with lower layers.
+internal fun putAllLayeredProperties(target: MutableMap<String, String>, source: Map<String, String>) {
+	source.forEach { (k, v) -> putLayeredProperty(target, k, v) }
+}
+
+/// Resolves `$(key)` references across `entries` (with optional `fallback` lookup) via Apache Commons Text [StringSubstitutor].
+/// Supports transitive chains, `$(key:-default)` defaults, and `$$(` literal escaping; fails fast on unknown keys or cycles.
+internal fun resolvePropertyReferences(
+	entries: Map<String, String>,
+	fallback: Map<String, String> = emptyMap(),
+	label: String
+): LinkedHashMap<String, String> {
+	if (entries.values.none { "$(" in it }) return LinkedHashMap(entries)
+	val substitutor = StringSubstitutor(StringLookup { key -> entries[key] ?: fallback[key] }, "$(", ")", '$').apply {
+		isEnableSubstitutionInVariables = false
+		isEnableUndefinedVariableException = true
+	}
+	val resolved = LinkedHashMap<String, String>(entries.size)
+	entries.forEach { (key, raw) ->
+		resolved[key] = if ("$(" !in raw) raw else try {
+			substitutor.replace(raw)
+		} catch (e: IllegalStateException) {
+			fail("Circular property reference in $label property '$key': ${e.message}")
+		} catch (e: IllegalArgumentException) {
+			fail("Unknown property reference in $label property '$key': ${e.message}")
+		}
+	}
+	return resolved
+}

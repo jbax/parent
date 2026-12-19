@@ -384,6 +384,7 @@ class ReactorConfig(
 		const val DIR_GIT = ".git"
 		const val DIR_BUILD_LOGIC = "build-logic"
 		const val DIR_GRADLE = "gradle"
+		const val DIR_REACTOR_CONFIG = "reactor"
 		const val DIR_MODULES = "modules"
 		const val DIR_TESTS = "tests"
 		const val DIR_TEST_JAVA = "src/test/java"
@@ -423,17 +424,53 @@ fun readPropertiesFile(file: File): Map<String, String> {
 	return Properties().apply { file.reader(Charsets.UTF_8).use { load(it) } }.entries.associate { (k, v) -> k.toString() to v.toString() }
 }
 
-private fun readReactorPropertyLayers(rootDir: File, buildDir: String? = null): Pair<MutableMap<String, String>, Map<String, String>> {
+/// Discovers category property files under `<gradleDir>/reactor/` (tracked `*.properties` when `local=false`, or `*.local.properties` when `local=true`).
+internal fun reactorConfigCategoryFiles(gradleDir: File, local: Boolean): List<File> =
+	(gradleDir / ReactorConfig.DIR_REACTOR_CONFIG).ifDir()?.childFiles {
+		it.name.endsWith(".properties") && it.name.endsWith(".local.properties") == local
+	}.orEmpty()
+
+private fun loadTrackedReactorGroup(gradleDir: File, target: MutableMap<String, String>) {
+	val files = buildList {
+		(gradleDir / "reactor.properties").ifFile()?.let(::add)
+		addAll(reactorConfigCategoryFiles(gradleDir, local = false))
+	}
+	val declared = LinkedHashMap<String, File>()
+	files.forEach { file ->
+		readPropertiesFile(file).forEach { (key, rawValue) ->
+			val previous = declared[key]
+			if (previous != null) {
+				fail("Duplicate reactor property '$key' declared in both '${previous.path}' and '${file.path}'. Keep each property in one file under gradle/reactor.properties or gradle/reactor/*.properties.")
+			}
+			declared[key] = file
+			putLayeredProperty(target, key, rawValue)
+		}
+	}
+}
+
+private fun loadReactorGradleDir(gradleDir: File, target: MutableMap<String, String>, includeLocal: Boolean) {
+	putAllLayeredProperties(target, readPropertiesFile(gradleDir / "reactor.common.properties"))
+	loadTrackedReactorGroup(gradleDir, target)
+	if (includeLocal) {
+		reactorConfigCategoryFiles(gradleDir, local = true).forEach { putAllLayeredProperties(target, readPropertiesFile(it)) }
+		putAllLayeredProperties(target, readPropertiesFile(gradleDir / localReactorPropertyFileName))
+	}
+}
+
+internal fun readReactorPropertyLayers(rootDir: File, buildDir: String? = null): Pair<MutableMap<String, String>, Map<String, String>> {
 	val values = LinkedHashMap<String, String>()
-	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { base -> inheritedReactorPropertyFileNames.forEach { values.putAll(readPropertiesFile(base / it)) } }
-	reactorPropertyFileNames.take(3).forEach { values.putAll(readPropertiesFile(rootDir / it)) }
+	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { base -> loadReactorGradleDir(base, values, includeLocal = false) }
+	loadReactorGradleDir(rootDir.gradleDir, values, includeLocal = true)
 	val gradleProps = readPropertiesFile(rootDir.gradlePropsFile)
 	val viewProps = readPropertiesFile(rootDir.viewPropsFile)
-	val extDirsLookup = LinkedHashMap(values).apply { putAll(gradleProps); putAll(viewProps) }
-	mergeExtensionSettings(extensionLocalSettingsFiles(rootDir, extDirsLookup, localReactorPropertyFileName), values, "reactor")
-	values.putAll(gradleProps)
+	val extDirsLookup = resolvePropertyReferences(
+		LinkedHashMap(values).apply { putAllLayeredProperties(this, gradleProps); putAllLayeredProperties(this, viewProps) },
+		label = "reactor"
+	)
+	mergeExtensionSettings(extensionReactorSettingsFiles(rootDir, extDirsLookup), values, "reactor")
+	putAllLayeredProperties(values, gradleProps)
 	val baseValues = LinkedHashMap(values)
-	values.putAll(viewProps)
+	putAllLayeredProperties(values, viewProps)
 	return values to baseValues
 }
 
@@ -444,6 +481,15 @@ internal fun extensionDirectories(rootDir: File, values: Map<String, String>): L
 /// Local settings files of `name` inside the configured extension directories, in declaration order.
 internal fun extensionLocalSettingsFiles(rootDir: File, values: Map<String, String>, name: String): List<File> =
 	extensionDirectories(rootDir, values).filter { it.isDirectory }.map { it / name }.filter { it.isFile }
+
+/// Reactor property files inside the configured extension directories (`<extDir>/reactor/*.properties` and `<extDir>/reactor.local.properties`).
+internal fun extensionReactorSettingsFiles(rootDir: File, values: Map<String, String>): List<File> =
+	extensionDirectories(rootDir, values).filter { it.isDirectory }.flatMap { dir ->
+		buildList {
+			(dir / ReactorConfig.DIR_REACTOR_CONFIG).ifDir()?.childFiles { it.name.endsWith(".properties") }?.let(::addAll)
+			(dir / localReactorPropertyFileName).ifFile()?.let(::add)
+		}
+	}
 
 /// Merges extension settings in declaration order and fails when two folders declare the same key with different values.
 internal fun mergeExtensionSettings(files: List<File>, target: MutableMap<String, String>, label: String, valueTransform: (String) -> String = { it }) {
@@ -456,7 +502,7 @@ internal fun mergeExtensionSettings(files: List<File>, target: MutableMap<String
 				fail("Conflicting $label property '$key' in reactor.extensions.dir: '${previous.second.path}' sets '${previous.first}' but '${file.path}' sets '$value'. Keep one declaration across extension folders, or pass -P$key=<value> to override it for this run.")
 			}
 			declared[key] = value to file
-			target[key] = value
+			putLayeredProperty(target, key, value)
 		}
 	}
 }
@@ -507,17 +553,18 @@ private fun applyCliOverrides(
 	target.putAll(projectProperties)
 }
 
-/// Single-pass loader: file layers -> lock validation -> CLI overlay -> profile parsing -> active profile resolution -> ReactorConfig.
+/// Single-pass loader: file layers -> lock validation -> CLI overlay -> interpolation -> profile parsing -> active profile resolution -> ReactorConfig.
 private fun loadReactorBuildState(
 	rootDir: File,
 	projectProperties: Map<String, String>,
 	requestedTasks: List<String> = emptyList(),
 	systemProperties: Map<String, String>? = null
 ): ReactorBuildState {
-	val (values, baseValues) = readReactorPropertyLayers(rootDir, cliReactorValue(projectProperties, ReactorConfig.KEY_BUILD_DIR))
-	val fileValues = LinkedHashMap(values)
-	val fileProfileName = values.trimmed(ReactorConfig.KEY_PROFILE).orEmpty()
-	val fileProfileLocked = values.optionalBoolean(ReactorConfig.KEY_PROFILE_LOCK)
+	val (rawValues, rawBaseValues) = readReactorPropertyLayers(rootDir, cliReactorValue(projectProperties, ReactorConfig.KEY_BUILD_DIR))
+	val fileValues = resolvePropertyReferences(rawValues, label = "reactor")
+	val baseValues = resolvePropertyReferences(rawBaseValues, label = "reactor")
+	val fileProfileName = fileValues.trimmed(ReactorConfig.KEY_PROFILE).orEmpty()
+	val fileProfileLocked = fileValues.optionalBoolean(ReactorConfig.KEY_PROFILE_LOCK)
 	if (fileProfileLocked && fileProfileName.isEmpty()) {
 		fail("Invalid configuration: ${ReactorConfig.KEY_PROFILE_LOCK}=true requires ${ReactorConfig.KEY_PROFILE} to be set.")
 	}
@@ -533,7 +580,7 @@ private fun loadReactorBuildState(
 		addAll(projectProperties.keys)
 		val sysKeys = systemProperties?.keys ?: System.getProperties().stringPropertyNames()
 		sysKeys.forEach { key ->
-			if (isReactorConfigKey(key) || key in values || key.substringBefore('.') in fileDeclaredNames) add(key)
+			if (isReactorConfigKey(key) || key in fileValues || key.substringBefore('.') in fileDeclaredNames) add(key)
 		}
 	}
 	when {
@@ -548,10 +595,11 @@ private fun loadReactorBuildState(
 		}
 	}
 
-	val knownKeys = values.keys.toSet()
+	val knownKeys = fileValues.keys.toSet()
 	val cliMap = LinkedHashMap<String, String>()
 	applyCliOverrides(cliMap, knownKeys, projectProperties, systemProperties)
-	values.putAll(cliMap)
+	val mergedRawValues = LinkedHashMap(rawValues).apply { putAllLayeredProperties(this, cliMap) }
+	val values = resolvePropertyReferences(mergedRawValues, label = "reactor")
 
 	val profileSourcesChanged = values[ReactorConfig.KEY_PROFILES_FILE] != fileValues[ReactorConfig.KEY_PROFILES_FILE] ||
 		values[ReactorConfig.KEY_EXTENSIONS_DIR] != fileValues[ReactorConfig.KEY_EXTENSIONS_DIR]
@@ -568,6 +616,7 @@ private fun loadReactorBuildState(
 				activeProfile.moduleOverrides.forEach { (mod, ov) ->
 					ov.propertyOverrides.keys.forEach { add("$it.$mod") }
 				}
+				effectiveRawProfiles.lockedReferencedKeys.filterTo(this) { isReactorConfigKey(it) || it in fileValues }
 			}
 			forbidCliKeys(cliKeys, lockedPrefixes, matchPrefixes = true) {
 				"Profile '${activeProfile.name}' is locked and forbids CLI override(s) $it."
@@ -597,9 +646,21 @@ private fun loadReactorBuildState(
 private const val REACTOR_CACHE_KEY = "org.jbax.reactor.cache"
 
 private fun reactorConfigWatchedFiles(rootDir: File, buildDir: String?, configValues: Map<String, String>): List<File> = buildList {
-	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { base -> inheritedReactorPropertyFileNames.forEach { add(base / it) } }
+	inheritedReactorGradleDirectory(rootDir, buildDir)?.let { base ->
+		inheritedReactorPropertyFileNames.forEach { add(base / it) }
+		add(base / ReactorConfig.DIR_REACTOR_CONFIG)
+		addAll(reactorConfigCategoryFiles(base, local = false))
+	}
 	reactorPropertyFileNames.forEach { add(rootDir / it) }
-	extensionDirectories(rootDir, configValues).forEach { dir -> add(dir / localReactorPropertyFileName); add(dir / localReactorProfilesFileName) }
+	add(rootDir.gradleDir / ReactorConfig.DIR_REACTOR_CONFIG)
+	addAll(reactorConfigCategoryFiles(rootDir.gradleDir, local = false))
+	addAll(reactorConfigCategoryFiles(rootDir.gradleDir, local = true))
+	extensionDirectories(rootDir, configValues).forEach { dir ->
+		add(dir / localReactorPropertyFileName)
+		add(dir / localReactorProfilesFileName)
+		add(dir / ReactorConfig.DIR_REACTOR_CONFIG)
+		(dir / ReactorConfig.DIR_REACTOR_CONFIG).ifDir()?.childFiles { it.name.endsWith(".properties") }?.let(::addAll)
+	}
 	addAll(baseProfilesFiles(rootDir, configValues))
 }.distinct()
 

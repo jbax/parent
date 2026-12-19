@@ -225,12 +225,16 @@ internal fun File.basicAttrsOrNull(): BasicFileAttributes? = runCatching { Files
 internal fun File.findAncestorDir(predicate: (File) -> Boolean): File? =
 	generateSequence(if (isFile) parentFile else this) { it.parentFile }.firstOrNull(predicate)
 
-/// Stable mtime+size fingerprint over `files` for instant cache invalidation on disk edits.
+/// Stable mtime+size (or child-listing for directories) fingerprint over `files` for instant cache invalidation on disk edits.
 internal fun fileStatFingerprint(files: List<File>): String = files.joinToString(";") { file ->
-	if (!file.isFile) "${file.path}=-" else {
-		val attrs = file.basicAttrsOrNull()
-		val stamp = if (attrs != null) "${attrs.lastModifiedTime().toInstant()}:${attrs.size()}" else "${file.lastModified()}:${file.length()}"
-		"${file.path}=$stamp"
+	when {
+		file.isFile -> {
+			val attrs = file.basicAttrsOrNull()
+			val stamp = if (attrs != null) "${attrs.lastModifiedTime().toInstant()}:${attrs.size()}" else "${file.lastModified()}:${file.length()}"
+			"${file.path}=$stamp"
+		}
+		file.isDirectory -> "${file.path}=dir:${file.list()?.sorted()?.joinToString(",").orEmpty()}"
+		else -> "${file.path}=-"
 	}
 }
 

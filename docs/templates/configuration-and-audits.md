@@ -12,7 +12,8 @@ Settings load in a fixed order where later layers override earlier ones:
 
 ```text
 reactor.common.properties
-  -> reactor.properties
+  -> reactor.properties + reactor/*.properties
+  -> reactor/*.local.properties
   -> reactor.local.properties
   -> reactor.extensions.dir local overlays
   -> gradle.properties
@@ -22,9 +23,10 @@ reactor.common.properties
 
 | File | Required? | Purpose |
 |---|---|---|
-| @@LINK(gradle/reactor.properties) | Yes | Workspace name, maven group, base package, target JDK, test framework, publishing rules, and shared dependencies; starter profiles live in @@LINK(templates/reactor.properties.common), @@LINK(templates/reactor.properties.public), and @@LINK(templates/reactor.properties.private) |
+| @@LINK(gradle/reactor.properties) | Yes | Core workspace identity, maven group, base package, target JDK, POM metadata, profiles, and extensions; starter profiles live in @@LINK(templates/reactor.properties.common), @@LINK(templates/reactor.properties.public), and @@LINK(templates/reactor.properties.private) |
+| `gradle/reactor/*.properties` | Optional | Split category files (`api-catalog.properties`, `docs.properties`, `publish.properties`, `quality.properties`, `test.properties`, `version.properties`, `views.properties`) using full `reactor.*` keys |
+| `gradle/reactor/*.local.properties` and `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides (`reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, `reactor.profile`); extra folders in `reactor.extensions.dir` layer on top and fail fast if two folders define conflicting values |
 | @@LINK(gradle/libs.versions.toml) | Optional if your modules folder has one | Shared dependency, bundle, plugin, and JDK (`java`) versions; `<modulesDir>/gradle/libs.versions.toml` wins automatically (or set `reactor.catalog.file`) |
-| `gradle/reactor.local.properties` | Optional (gitignored) | Machine-local overrides (`reactor.views.root`, `reactor.secrets.file`, `reactor.extensions.dir`, `reactor.profile`); extra folders in `reactor.extensions.dir` layer on top and fail fast if two folders define conflicting values |
 | @@LINK(gradle/profiles.properties) | Optional | Named build profiles (`quickcheck`, `deployall`) with task rules and timeouts |
 | @@LINK(gradle/release.versions.toml) | Optional | Default `revision` and `internal-release` version settings |
 | @@LINK(gradle.properties) | Optional | Daemon heap (`org.gradle.jvmargs`), parallel execution, and build cache |
@@ -37,7 +39,58 @@ cp templates/reactor.properties.common gradle/reactor.common.properties
 cp templates/reactor.properties.private gradle/reactor.properties
 ```
 
-What happens: shared defaults stay in `reactor.common.properties`, repo-specific settings live in `reactor.properties`, and personal overrides stay untracked in `gradle/reactor.local.properties`.
+What happens: shared defaults stay in `reactor.common.properties`, repo-specific settings live in `reactor.properties` (and optional `gradle/reactor/*.properties` category files), and personal overrides stay untracked in `gradle/reactor/*.local.properties` and `gradle/reactor.local.properties`.
+
+### Splitting settings into category files
+
+Problem: keeping test, publishing, versioning, view, quality, doc, and API-catalog settings in one long `gradle/reactor.properties` file gets hard to scan as a workspace grows.
+
+Files:
+- Tracked category defaults: `gradle/reactor/*.properties` (for example `api-catalog.properties`, `docs.properties`, `publish.properties`, `quality.properties`, `test.properties`, `version.properties`, `views.properties`), using full `reactor.*` keys in every file.
+- Machine-local category overrides (gitignored): `gradle/reactor/*.local.properties`.
+
+Example:
+
+```properties
+# gradle/reactor/test.properties (tracked in git)
+reactor.test.framework=testng
+reactor.test.timeout=5m
+reactor.test.jvm-args=-Xmx512m
+```
+
+```properties
+# gradle/reactor/test.local.properties (gitignored)
+reactor.test.timeout=45s
+```
+
+What happens: gradle loads `gradle/reactor.properties` and all `gradle/reactor/*.properties` files together as one tracked layer, failing fast if the same key is declared in more than one of those files. Gitignored `gradle/reactor/*.local.properties` files override tracked files, and `gradle/reactor.local.properties` overrides them both.
+
+### Reusing and extending properties
+
+Problem: you want one property to reuse a shared base value or append to a lower layer (such as adding a JVM flag in `reactor.local.properties`) without duplicating long values across files.
+
+Syntax (works in reactor property files and profile files):
+- `$(other.key)`: inserts another key's value (profile files can reference both profile keys and `reactor.*` keys).
+- `$(same.key)` in a higher layer: extends the value from the lower layer.
+- `$(other.key:-default)`: falls back to `default` when `other.key` is unset.
+- `$$(`: emits a literal `$(` without expanding it (other placeholders like `{tag}` and `${ENV}` stay untouched).
+
+Example:
+
+```properties
+# gradle/reactor.properties
+reactor.vendor.url=https://github.com/acme
+reactor.scm.url=$(reactor.vendor.url)
+reactor.scm.connection=scm:git:$(reactor.scm.url)
+reactor.version.initial=$(reactor.custom.initial:-2.0.0)
+```
+
+```properties
+# gradle/reactor.local.properties (extends the lower layer)
+reactor.test.jvm-args=$(reactor.test.jvm-args) -XX:+UseSerialGC
+```
+
+What happens: gradle resolves references transitively across layers. Missing keys without a fallback default and circular references fail fast with the offending key name. In locked profiles, CLI overrides are also rejected for any key referenced transitively by the profile.
 
 ## Module plugins and automatic conventions
 

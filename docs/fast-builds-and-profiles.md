@@ -112,7 +112,25 @@ quickcheck.heavy.reactor.test.max-parallel-forks=2
 What happens:
 - Shorthand tasks (`:text:quickcheck`, `deployall`) expand `<name>.run`, enforce `reject`/`require`/`timeout`, and stop early if the time budget runs out.
 - Declaring a `default` profile guards unprofiled commands while letting explicit profile tasks take precedence.
-- `viewClone` inherits `reactor.profile` and `reactor.profile.lock` from its source view unless overridden with `--profile=<name>` or `--no-lock-profile`. Locked views still allow intellij gradle sync (`-Didea.sync.active=true` with no build/test tasks).
+- `viewClone` inherits `reactor.profile` and `reactor.profile.lock` from its source view unless overridden with `--profile=<name>` or `--no-lock-profile`. Locked profiles still allow intellij gradle sync (`-Didea.sync.active=true` with no build/test tasks) and intellij test or `main()` launches.
+
+### Reusing profile rules across layers
+
+Problem: multiple profiles share the same long `reject` list, or a local profile file needs to add one item without repeating the entire tracked rule.
+
+Syntax: reference any profile key or `reactor.*` key with `$(key)` (fallback defaults use `$(key:-default)`; escape a literal `$(` as `$$(`). Prefix an entry with `!` (for example `!--exclude-task`) to drop an inherited item from a comma-separated list. Referencing the same key in `profiles.local.properties` extends the value from `profiles.properties` (see [Reusing and extending properties](configuration-and-audits.md#reusing-and-extending-properties)).
+
+Example (`gradle/profiles.local.properties`):
+
+```properties
+default.reject=$(default.reject), check
+quickcheck.reject=$(default.reject), other
+cleanup.run=compile
+cleanup.reject=$(quickcheck.reject), another
+cleanup.reactor.test.timeout=$(reactor.test.timeout)
+```
+
+What happens: `default.reject` appends `check` onto the tracked list from `profiles.properties`, `quickcheck.reject` builds on `default.reject`, and `cleanup.reject` chains onto `quickcheck.reject` while pulling `reactor.test.timeout` from your reactor properties. Unknown references and cycles fail fast, and locked profiles also reject CLI `-P`/`-D` overrides to any key they reference transitively.
 
 ## Substituting pre-built jars for upstream modules
 

@@ -150,6 +150,42 @@ internal fun isCliFlagActive(gradle: Gradle, rawFlag: String, systemPropertyLook
 
 internal fun profileLockedException(detail: String): GradleException = GradleException("$PROFILE_LOCKED_PREFIX: $detail")
 
+private val INTELLIJ_INIT_SCRIPT_MARKERS = listOf(
+	"com.intellij.gradle.toolingExtension",
+	"org.jetbrains.plugins.gradle",
+	"JetBrains s.r.o."
+)
+
+/// True when `initScripts` includes an IntelliJ IDEA-generated `ij*.gradle` tooling init script.
+internal fun hasIntellijInitScript(initScripts: Collection<File>): Boolean =
+	initScripts.any { f ->
+		f.name.startsWith("ij") && f.name.endsWith(".gradle") && f.isFile &&
+			readPrefix(f, 4096).let { head -> INTELLIJ_INIT_SCRIPT_MARKERS.any(head::contains) }
+	}
+
+/// True when Gradle was launched from IntelliJ IDEA strictly to run or debug tests or a `main()` class.
+fun isIdeRunOrTestInvocation(startParameter: StartParameter): Boolean =
+	isIdeRunOrTestInvocation(startParameter.taskNames, startParameter.initScripts)
+
+internal fun isIdeRunOrTestInvocation(taskNames: List<String>, initScripts: Collection<File>): Boolean {
+	if (taskNames.isEmpty() || !hasIntellijInitScript(initScripts)) return false
+	var matched = 0
+	var i = 0
+	while (i < taskNames.size) {
+		val token = taskNames[i++].trim()
+		if (token.isEmpty()) continue
+		if (token.startsWith("-")) {
+			if (token == "--tests" && i < taskNames.size && !taskNames[i].startsWith("-")) i++
+			continue
+		}
+		val simple = token.substringAfterLast(':')
+		val allowed = simple.endsWith(".main()") || simple == "test" || simple == "cleanTest" || simple == "allTests" || simple.startsWith("testSuite")
+		if (!allowed) return false
+		matched++
+	}
+	return matched > 0
+}
+
 /// True when Gradle is running an IntelliJ IDEA project import/sync (`-Didea.sync.active=true` with no build/test
 /// tasks requested). Build, packaging, and test tasks always return false so agents cannot abuse the flag.
 internal fun isIdeSyncInvocation(taskNames: List<String>, systemPropertiesArgs: Map<String, String>, systemPropertyLookup: (String) -> String? = System::getProperty): Boolean {
@@ -176,7 +212,14 @@ internal fun expandProfileTasks(tokens: List<String>): List<String> = tokens.fla
 
 internal fun parseProfileRunTokens(raw: String): List<String> = stripInlineComment(raw).split(PROFILE_RUN_SPLIT_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
 
-internal fun parseProfileCsv(raw: String): List<String> = parseCsvList(stripInlineComment(raw))
+internal fun parseProfileCsv(raw: String): List<String> {
+	val result = LinkedHashSet<String>()
+	parseCsvList(stripInlineComment(raw)).forEach { token ->
+		if (token.startsWith("!")) result.remove(token.removePrefix("!").trim())
+		else result.add(token)
+	}
+	return result.toList()
+}
 
 internal fun parseProfileChoice(entry: String): ProfileChoice {
 	val tokens = parseWhitespaceArgs(entry)
@@ -206,7 +249,8 @@ internal data class RawProfileLayer(
 	val primaryPath: String?,
 	val declaredProfileNames: Set<String>,
 	val lockedProfileNames: Set<String>,
-	val lockedModulePairs: Set<Pair<String, String>>
+	val lockedModulePairs: Set<Pair<String, String>>,
+	val lockedReferencedKeys: Set<String> = emptySet()
 )
 
 internal fun readRawProfileLayer(rootDir: File, configValues: Map<String, String>): RawProfileLayer {
@@ -215,16 +259,17 @@ internal fun readRawProfileLayer(rootDir: File, configValues: Map<String, String
 	if (allFiles.isEmpty()) return RawProfileLayer(emptyMap(), null, emptySet(), emptySet(), emptySet())
 
 	val rawEntries = LinkedHashMap<String, String>()
-	baseFiles.forEach { file -> readPropertiesFile(file).forEach { (k, v) -> rawEntries[k] = stripInlineComment(v) } }
+	baseFiles.forEach { file -> readPropertiesFile(file).forEach { (k, v) -> putLayeredProperty(rawEntries, k, stripInlineComment(v)) } }
 	mergeExtensionSettings(extFiles, rawEntries, "profile", ::stripInlineComment)
 
+	val resolvedEntries = resolvePropertyReferences(rawEntries, fallback = configValues, label = "profile")
 	val declaredProfileNames = rawEntries.keys.mapNotNull { key -> key.indexOf('.').takeIf { it > 0 }?.let { key.substring(0, it) } }.toSet()
 	val lockedProfileNames = buildSet {
-		declaredProfileNames.forEach { name -> if (rawEntries.optionalBoolean("$name.lock")) add(name) }
+		declaredProfileNames.forEach { name -> if (resolvedEntries.optionalBoolean("$name.lock")) add(name) }
 		if (configValues.optionalBoolean(ReactorConfig.KEY_PROFILE_LOCK)) configValues.trimmed(ReactorConfig.KEY_PROFILE)?.let(::add)
 	}
 	val lockedModulePairs = buildSet {
-		rawEntries.forEach { (key, value) ->
+		resolvedEntries.forEach { (key, value) ->
 			if (!key.endsWith(".lock")) return@forEach
 			val stem = key.removeSuffix(".lock")
 			val dot = stem.indexOf('.')
@@ -233,7 +278,19 @@ internal fun readRawProfileLayer(rootDir: File, configValues: Map<String, String
 			}
 		}
 	}
-	return RawProfileLayer(rawEntries, allFiles.first().path, declaredProfileNames, lockedProfileNames, lockedModulePairs)
+	val lockedRoots = rawEntries.keys.filter { key ->
+		val dot = key.indexOf('.')
+		if (dot <= 0) false else {
+			val prof = key.substring(0, dot)
+			if (prof in lockedProfileNames) true else {
+				val rest = key.substring(dot + 1)
+				val modDot = rest.indexOf('.')
+				modDot > 0 && (prof to rest.substring(0, modDot)) in lockedModulePairs
+			}
+		}
+	}
+	val lockedReferencedKeys = transitiveReferencedKeys(lockedRoots, rawEntries)
+	return RawProfileLayer(rawEntries, allFiles.first().path, declaredProfileNames, lockedProfileNames, lockedModulePairs, lockedReferencedKeys)
 }
 
 internal fun parseProfileLayer(
@@ -257,13 +314,14 @@ internal fun parseProfileLayer(
 			val profileName = key.substring(0, dot)
 			if (profileName !in layer.declaredProfileNames) return
 			if (profileName in lockedProfileNames) throw profileLockedException("Profile '$profileName' is locked and cannot be overridden via CLI property '$key'.")
+			if (key in layer.lockedReferencedKeys) throw profileLockedException("Property '$key' is referenced by a locked profile and cannot be overridden via CLI.")
 			val rest = key.substring(dot + 1)
 			val modDot = rest.indexOf('.')
 			if (modDot > 0) {
 				val mod = rest.substring(0, modDot)
 				if ((profileName to mod) in layer.lockedModulePairs) throw profileLockedException("Profile '$profileName' (module ':$mod') is locked and cannot be overridden via CLI property '$key'.")
 			}
-			rawEntries[key] = stripInlineComment(value)
+			putLayeredProperty(rawEntries, key, stripInlineComment(value))
 		}
 		val applyOverride: (String, String) -> Unit = ::applyProfileOverride
 		if (systemProperties != null) {
@@ -276,9 +334,10 @@ internal fun parseProfileLayer(
 		projectProperties.forEach(applyOverride)
 	}
 
+	val resolvedEntries = resolvePropertyReferences(rawEntries, fallback = configValues, label = "profile")
 	val grouped = LinkedHashMap<String, MutableMap<String, String>>()
 	val moduleGrouped = LinkedHashMap<String, MutableMap<String, MutableMap<String, String>>>()
-	rawEntries.forEach { (fullKey, value) ->
+	resolvedEntries.forEach { (fullKey, value) ->
 		val dot = fullKey.indexOf('.')
 		if (dot <= 0 || dot == fullKey.lastIndex) fail("Invalid profile property '$fullKey' in $primaryPath; expected '<profile>[.<module>].<field>=<value>'.")
 		val profileName = fullKey.substring(0, dot)
@@ -474,13 +533,14 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	val pinnedLock = pinnedProfile && config.profileLocked
 	val effectiveLocked = activeProfile.locked || pinnedLock
 	val ideSync = isIdeSyncInvocation(gradle.startParameter.taskNames, gradle.startParameter.systemPropertiesArgs)
+	val ideRunOrTest = isIdeRunOrTestInvocation(gradle.startParameter)
 	if (effectiveLocked && gradle.startParameter.taskNames.isEmpty() && !ideSync && (pinnedProfile || activeProfile.run.isNotEmpty() || activeProfile.choose.isNotEmpty())) {
 		throw profileLockedException("Profile '${activeProfile.name}' is locked as the default profile; bare './gradlew' is not allowed. Run './gradlew :<module>:${activeProfile.name} ...'.")
 	}
 
 	val explicitMods = explicitlyTargetedModules(gradle.startParameter.taskNames)
 	val effectiveTimeout = if (explicitMods.isEmpty()) activeProfile.timeout else explicitMods.mapNotNull { activeProfile.forModule(it).timeout }.maxOrNull()
-	val budgetServiceProvider = if (ideSync) null else effectiveTimeout?.let { timeout ->
+	val budgetServiceProvider = if (ideSync || ideRunOrTest) null else effectiveTimeout?.let { timeout ->
 		gradle.sharedServices.registerIfAbsent("reactorProfileBudget", ProfileBudgetService::class.java) {
 			parameters.profileName.set(activeProfile.name)
 			parameters.timeoutMillis.set(timeout.toMillis())
@@ -489,6 +549,7 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 
 	gradle.taskGraph.whenReady {
 		if (ideSync && allTasks.none { it is Test }) return@whenReady
+		if (ideRunOrTest) return@whenReady
 		enforceActiveProfile(activeProfile, pinnedLock, this, allTasks, budgetServiceProvider)
 	}
 }
