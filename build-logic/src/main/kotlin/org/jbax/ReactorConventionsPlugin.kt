@@ -11,7 +11,9 @@ class ReactorConventionsPlugin : Plugin<Project> {
 			pluginManager.apply("jacoco-report-aggregation")
 			subprojects.forEach { sub ->
 				sub.plugins.withId("java") {
-					dependencies.add("jacocoAggregation", dependencies.project(mapOf("path" to sub.path)))
+					if (sub.getReactorConfig().boolean(ReactorConfig.KEY_JACOCO_ENABLED, true)) {
+						dependencies.add("jacocoAggregation", dependencies.project(mapOf("path" to sub.path)))
+					}
 				}
 			}
 			extensions.configure(ReportingExtension::class.java) {

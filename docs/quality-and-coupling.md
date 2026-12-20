@@ -45,10 +45,10 @@ What happens: `reactorViewPlan` writes a dependency-ordered JSON plan showing ta
 
 Problem: you want bug scanning, duplicate-code detection, and code coverage available on demand without slowing down everyday `:test` runs.
 
-Tasks and property:
-- `spotbugsMain`: scans compiled classes for common bug patterns
-- `cpdCheck`: finds duplicated java blocks in `src/main` (default `reactor.cpd.min-tokens=15` in [gradle/reactor.properties](../gradle/reactor.properties))
-- `jacocoTestReport` / `jacocoRootReport`: activates JaCoCo coverage only when requested alongside `test`
+Tasks and properties (in [gradle/reactor/quality.properties](../gradle/reactor/quality.properties), all overridable per module via `<key>.<module>`):
+- `spotbugsMain`: scans compiled classes for common bug patterns (`reactor.spotbugs.enabled`, `reactor.spotbugs.excludes`); `spotbugsJmh` is always skipped
+- `cpdCheck`: finds duplicated java blocks in hand-written `src/main` sources (`reactor.cpd.enabled`, `reactor.cpd.min-tokens`, `reactor.cpd.ignore-literals`, `reactor.cpd.excludes`)
+- `jacocoTestReport` / `jacocoRootReport`: activates JaCoCo coverage only when requested alongside `test` (`reactor.jacoco.enabled`, `reactor.jacoco.excludes`)
 
 Examples:
 
@@ -63,10 +63,21 @@ Examples:
 ./gradlew test jacocoRootReport
 ```
 
+Example module-specific overrides in `gradle/reactor/quality.properties` (or `reactor.local.properties`):
+
+```properties
+reactor.cpd.min-tokens.benchmark=60
+reactor.cpd.ignore-literals.benchmark=false
+reactor.cpd.excludes.benchmark=**/internal/jmh/*Template.java,**/internal/jmh/*Product.java
+reactor.jacoco.enabled.benchmark=false
+```
+
 What happens:
-- SpotBugs writes HTML and XML reports to `../<mod>/build/reports/spotbugs/main.html` (`.xml`).
-- CPD writes reports to `../<mod>/build/reports/cpd/cpdCheck.txt` (`.xml`).
-- JaCoCo writes per-module HTML reports to `../<mod>/build/reports/jacoco/test/html/index.html` and workspace-wide aggregated coverage to `parent/build/reports/jacoco/jacocoRootReport/html/index.html`.
+- JMH (`src/jmh`, `jmh_generated`, `*_jmhType*`, `org.openjdk.jmh.*`) and `build/generated/**` sources and classes are excluded automatically from SpotBugs, CPD, and JaCoCo
+- Setting `reactor.jacoco.enabled.<mod>=false` turns off the JaCoCo agent, skips `:<mod>:jacocoTestReport`, and omits the module from `jacocoRootReport`
+- SpotBugs writes HTML and xml reports to `../<mod>/build/reports/spotbugs/main.html` (`.xml`)
+- CPD writes reports to `../<mod>/build/reports/cpd/cpdCheck.txt` (`.xml`)
+- JaCoCo writes per-module HTML reports to `../<mod>/build/reports/jacoco/test/html/index.html` and workspace-wide aggregated coverage to `parent/build/reports/jacoco/jacocoRootReport/html/index.html`
 
 ## Auditing module coupling and viewing the graph
 

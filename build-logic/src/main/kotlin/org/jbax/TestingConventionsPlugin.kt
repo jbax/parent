@@ -150,12 +150,27 @@ class TestingConventionsPlugin : Plugin<Project> {
 		extensions.configure(JacocoPluginExtension::class.java) {
 			toolVersion = versionStrOrDefault(ReactorConfig.CATALOG_LIBS, "jacoco", ReactorConfig.DEFAULT_JACOCO_VERSION)
 		}
-		val jacocoEnabled = isStaticAnalysisOrGateRequested("jacoco")
+		val jacocoModuleEnabled = reactorConfig.boolean(ReactorConfig.KEY_JACOCO_ENABLED, true)
+		val jacocoEnabled = jacocoModuleEnabled && isStaticAnalysisOrGateRequested("jacoco")
+		val configuredJacocoExcludes = reactorConfig.csvList(ReactorConfig.KEY_JACOCO_EXCLUDES)
+		val jacocoAgentExcludes = (DEFAULT_JMH_AGENT_EXCLUDES + configuredJacocoExcludes.map(::toJacocoAgentExclude)).distinct()
+		val jacocoReportExcludes = (DEFAULT_JMH_CLASS_EXCLUDES + configuredJacocoExcludes.map(::toJacocoReportExclude)).distinct()
+		val generatedDirFile = layout.buildDirectory.dir("generated").get().asFile
+		val mainClassesDirs = extensions.getByType(SourceSetContainer::class.java).named("main").map { it.output.classesDirs }
 		tasks.withType(Test::class.java).configureEach {
-			extensions.findByType(JacocoTaskExtension::class.java)?.isEnabled = jacocoEnabled
+			extensions.findByType(JacocoTaskExtension::class.java)?.apply {
+				isEnabled = jacocoEnabled
+				if (jacocoEnabled) {
+					excludes = (excludes.orEmpty() + jacocoAgentExcludes).distinct()
+				}
+			}
 		}
 		if (isJacocoPluginNeeded()) {
 			tasks.withType(JacocoReport::class.java).configureEach {
+				onlyIf { jacocoModuleEnabled }
+				if (jacocoModuleEnabled) {
+					classDirectories.setFrom(mainClassesDirs.map { dirs -> filterAnalyzedClasses(dirs, generatedDirFile, jacocoReportExcludes) })
+				}
 				reports {
 					html.required.set(true)
 					csv.required.set(true)
