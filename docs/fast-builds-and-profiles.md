@@ -204,7 +204,7 @@ reactor.test.timing.min-grace=5s
 What happens:
 - On an unfiltered passing `:allTests` run, gradle compares wall-clock duration against `max(ceil(baseline * (1 + maxIncreasePercent / 100)), baseline + minGrace)`.
 - If the run exceeds that limit, the task fails with `ALL_TESTS_TIMING_REGRESSION`.
-- Baselines update automatically on the first run, whenever a run is faster than the stored baseline, or on a clean git tree (dirty trees keep the existing baseline so uncommitted slowdowns never move the threshold).
+- Baselines update automatically on the first run, whenever a run is faster than the stored baseline, or when a slower run stays within the limit on a clean git tree at a new module commit (`allTests.git.head` changed). Runs at the same `HEAD` or on dirty trees keep the existing baseline so upstream or uncommitted slowdowns never ratchet the threshold upward.
 - Filtered runs (`--tests` other than `*`), up-to-date runs, and failing suites are ignored.
 
 ## Requiring a hypothesis before dirty-tree tests

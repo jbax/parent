@@ -39,8 +39,9 @@ internal object TestTimingGate {
 		return false
 	}
 
-	fun readBaselineMs(timingFile: File): Long? =
-		timingFile.ifFile()?.let { readPropertiesFile(it)[KEY_DURATION_MS]?.trim()?.toLongOrNull()?.takeIf { ms -> ms > 0L } }
+	internal fun isSameCommit(head: String, baselineHead: String): Boolean =
+		head.isNotEmpty() && baselineHead.isNotEmpty() &&
+			(head == baselineHead || head.startsWith(baselineHead) || baselineHead.startsWith(head))
 
 	fun writeBaseline(timingFile: File, durationMs: Long, testCount: Long, headSha: String) {
 		val entries = LinkedHashMap<String, String>()
@@ -66,7 +67,9 @@ internal object TestTimingGate {
 		val isGit = git.isGitRepo()
 		val head = if (isGit) (GitRepo.staticHeadSha(projDir) ?: git.headSha())?.take(10).orEmpty() else ""
 		val elapsedLabel = formatReactorDuration(Duration.ofMillis(elapsedMs))
-		val baselineMs = readBaselineMs(timingFile)
+		val existingProps = timingFile.ifFile()?.let(::readPropertiesFile).orEmpty()
+		val baselineMs = existingProps[KEY_DURATION_MS]?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+		val baselineHead = existingProps[KEY_GIT_HEAD]?.trim().orEmpty()
 		if (baselineMs == null) {
 			writeBaseline(timingFile, elapsedMs, executedTests, head)
 			logger.lifecycle("allTests timing baseline recorded for :{} -> {} ({}ms, {} test(s)) in {}", modName, elapsedLabel, elapsedMs, executedTests, timingFile.absolutePath)
@@ -79,23 +82,33 @@ internal object TestTimingGate {
 		val pctLabel = String.format(Locale.ROOT, "%+.1f%%", deltaPct)
 		val baselineLabel = formatReactorDuration(Duration.ofMillis(baselineMs))
 		val allowedLabel = formatReactorDuration(Duration.ofMillis(allowedMs))
+		val sameHead = isGit && isSameCommit(head, baselineHead)
+		val cleanTree = !isGit || git.isClean()
 
 		if (elapsedMs > allowedMs) {
+			val causeHint = if (sameHead && cleanTree) " Module HEAD $head is unchanged and clean (likely an upstream dependency or environment slowdown)." else ""
 			fail(
 				"ALL_TESTS_TIMING_REGRESSION (:$modName): allTests took $elapsedLabel " +
 					"(${elapsedMs}ms, $executedTests test(s)), exceeding recorded baseline $baselineLabel " +
 					"(${baselineMs}ms) by $pctLabel (allowed max: $allowedLabel / +$maxIncreasePercent%, " +
-					"grace=${formatReactorDuration(Duration.ofMillis(minGraceMs))}; baseline file: ${timingFile.absolutePath}). " +
+					"grace=${formatReactorDuration(Duration.ofMillis(minGraceMs))}; baseline file: ${timingFile.absolutePath}).$causeHint " +
 					"Investigate and fix the performance/test slowdown."
 			)
 		}
 
-		val shouldUpdate = elapsedMs < baselineMs || !isGit || git.isClean()
-		if (shouldUpdate) {
+		val isFaster = elapsedMs < baselineMs
+		val needsHeadAnchor = elapsedMs == baselineMs && baselineHead.isEmpty() && head.isNotEmpty() && cleanTree
+		val canUpdateSlower = elapsedMs > baselineMs && cleanTree && (!isGit || (head.isNotEmpty() && baselineHead.isNotEmpty() && !sameHead))
+		if (isFaster || needsHeadAnchor || canUpdateSlower) {
 			writeBaseline(timingFile, elapsedMs, executedTests, head)
 			logger.lifecycle("allTests timing OK for :{} -> {} ({} vs baseline {}); updated {}", modName, elapsedLabel, pctLabel, baselineLabel, timingFile.absolutePath)
 		} else {
-			logger.lifecycle("allTests timing OK for :{} -> {} ({} vs baseline {}, limit {}); baseline kept (dirty working tree)", modName, elapsedLabel, pctLabel, baselineLabel, allowedLabel)
+			val reason = when {
+				!cleanTree -> "dirty working tree"
+				sameHead -> "unchanged module HEAD $head"
+				else -> "missing baseline git hash"
+			}
+			logger.lifecycle("allTests timing OK for :{} -> {} ({} vs baseline {}, limit {}); baseline kept ({})", modName, elapsedLabel, pctLabel, baselineLabel, allowedLabel, reason)
 		}
 	}
 }

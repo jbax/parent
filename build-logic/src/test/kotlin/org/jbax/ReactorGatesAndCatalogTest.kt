@@ -318,4 +318,62 @@ class ReactorGatesAndCatalogTest {
 		)
 		assertFalse(progress.tripped)
 	}
+
+	@Test
+	fun `test timing gate refuses to worsen baseline unless module HEAD advances on a clean tree`() {
+		val modDir = tempDir.dir("timing-head-mod")
+		modDir.writeStandardGitIgnore()
+		modDir.writeFile("Demo.java", "class Demo {}\n")
+		val repo = modDir.gitInitAndCommit("initial")
+		val firstSha = repo.headSha()!!.take(10)
+		val timingFile = File(tempDir, "timing-head/mod.properties")
+		val logger = Logging.getLogger("timing-head-unit")
+
+		// 1. Initial recording captures duration and git HEAD.
+		TestTimingGate.evaluateAndRecord("mod", modDir, timingFile, elapsedMs = 1000L, executedTests = 10L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		assertEquals("1000", readPropertiesFile(timingFile)[TestTimingGate.KEY_DURATION_MS])
+		assertEquals(firstSha, readPropertiesFile(timingFile)[TestTimingGate.KEY_GIT_HEAD])
+
+		// 2. Clean tree, same HEAD, slower within threshold (+20%): passes but keeps original baseline (no upward ratchet).
+		TestTimingGate.evaluateAndRecord("mod", modDir, timingFile, elapsedMs = 1200L, executedTests = 10L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		assertEquals("1000", readPropertiesFile(timingFile)[TestTimingGate.KEY_DURATION_MS])
+		assertEquals(firstSha, readPropertiesFile(timingFile)[TestTimingGate.KEY_GIT_HEAD])
+
+		// 3. Clean tree, same HEAD, slower above threshold (+60%): fails loudly noting unchanged HEAD.
+		val err = expectGradleFailure("ALL_TESTS_TIMING_REGRESSION (:mod)") {
+			TestTimingGate.evaluateAndRecord("mod", modDir, timingFile, elapsedMs = 1600L, executedTests = 10L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		}
+		assertTrue(err.message.orEmpty().contains("unchanged and clean"), err.message)
+		assertEquals("1000", readPropertiesFile(timingFile)[TestTimingGate.KEY_DURATION_MS])
+
+		// 4. Clean tree, same HEAD, faster (-20%): updates baseline downward.
+		TestTimingGate.evaluateAndRecord("mod", modDir, timingFile, elapsedMs = 800L, executedTests = 10L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		assertEquals("800", readPropertiesFile(timingFile)[TestTimingGate.KEY_DURATION_MS])
+		assertEquals(firstSha, readPropertiesFile(timingFile)[TestTimingGate.KEY_GIT_HEAD])
+
+		// 5. Legacy baseline missing git.head: slower clean run keeps baseline; equal clean run anchors git.head.
+		writePropertiesFile(timingFile, mapOf(TestTimingGate.KEY_DURATION_MS to "800"))
+		TestTimingGate.evaluateAndRecord("mod", modDir, timingFile, elapsedMs = 950L, executedTests = 10L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		assertEquals("800", readPropertiesFile(timingFile)[TestTimingGate.KEY_DURATION_MS])
+		assertNull(readPropertiesFile(timingFile)[TestTimingGate.KEY_GIT_HEAD])
+		TestTimingGate.evaluateAndRecord("mod", modDir, timingFile, elapsedMs = 800L, executedTests = 10L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		assertEquals(firstSha, readPropertiesFile(timingFile)[TestTimingGate.KEY_GIT_HEAD])
+
+		// 6. New module commit with dirty tree: slower run within threshold keeps baseline.
+		modDir.writeFile("Demo.java", "class Demo { int x; }\n")
+		repo.commitAll("second")
+		val secondSha = repo.headSha()!!.take(10)
+		assertNotEquals(firstSha, secondSha)
+		modDir.writeFile("Demo.java", "class Demo { int x = 1; }\n")
+		TestTimingGate.evaluateAndRecord("mod", modDir, timingFile, elapsedMs = 960L, executedTests = 10L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		assertEquals("800", readPropertiesFile(timingFile)[TestTimingGate.KEY_DURATION_MS])
+		assertEquals(firstSha, readPropertiesFile(timingFile)[TestTimingGate.KEY_GIT_HEAD])
+
+		// 7. New module commit with clean tree: slower run within threshold updates baseline and git.head.
+		modDir.writeFile("Demo.java", "class Demo { int x; }\n")
+		TestTimingGate.evaluateAndRecord("mod", modDir, timingFile, elapsedMs = 960L, executedTests = 11L, maxIncreasePercent = 50, minGraceMs = 0L, logger = logger)
+		assertEquals("960", readPropertiesFile(timingFile)[TestTimingGate.KEY_DURATION_MS])
+		assertEquals("11", readPropertiesFile(timingFile)[TestTimingGate.KEY_TEST_COUNT])
+		assertEquals(secondSha, readPropertiesFile(timingFile)[TestTimingGate.KEY_GIT_HEAD])
+	}
 }

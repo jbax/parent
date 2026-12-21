@@ -418,6 +418,23 @@ private val ROOT_TASK_VALUE_OPTIONS = setOf(
 	"--max-consumers", "--base-keywords", "--port", "--release-version"
 )
 
+/// True when CLI option `token` is `--tests` and consumes `next` as its pattern argument.
+internal fun consumesTestsFlagValue(token: String, next: String): Boolean = token == "--tests" && !next.startsWith("-")
+
+/// Extracts non-option task tokens from `taskNames`, skipping values consumed by options matching `consumesNext`.
+internal fun nonOptionTaskTokens(taskNames: List<String>, consumesNext: (String, String) -> Boolean): List<String> = buildList {
+	var i = 0
+	while (i < taskNames.size) {
+		val token = taskNames[i++].trim()
+		if (token.isEmpty()) continue
+		if (token.startsWith("-")) {
+			if (i < taskNames.size && consumesNext(token, taskNames[i])) i++
+			continue
+		}
+		add(token)
+	}
+}
+
 /// True when every requested task token targets a root-only infrastructure task (or explicitly root-qualified
 /// `:render-docs` / `:prepareRelease`) so `linkReactorView()` can skip linking sibling subprojects and nested builds.
 internal fun isRootOnlyAutoViewInvocation(
@@ -428,24 +445,14 @@ internal fun isRootOnlyAutoViewInvocation(
 ): Boolean {
 	if (taskNames.isEmpty() || isIdeSyncInvocation(taskNames, systemPropertiesArgs, systemPropertyLookup)) return false
 	if (excludedTaskNames.any { it.trim().startsWith(":") && modulePrefixOf(it.trim()) != null }) return false
-	var matchedTasks = 0
-	var i = 0
-	while (i < taskNames.size) {
-		val token = taskNames[i++].trim()
-		if (token.isEmpty()) continue
-		if (token.startsWith("-")) {
-			if ('=' !in token && token in ROOT_TASK_VALUE_OPTIONS && i < taskNames.size) i++
-			continue
-		}
-		val isRootOnly = if (token.startsWith(":")) {
+	val tokens = nonOptionTaskTokens(taskNames) { token, _ -> '=' !in token && token in ROOT_TASK_VALUE_OPTIONS }
+	return tokens.isNotEmpty() && tokens.all { token ->
+		if (token.startsWith(":")) {
 			token.indexOf(':', 1) < 0 && token.substring(1).let { it in ROOT_ONLY_INFRA_TASKS || it in ROOT_QUALIFIED_ONLY_TASKS }
 		} else {
 			token in ROOT_ONLY_INFRA_TASKS
 		}
-		if (!isRootOnly) return false
-		matchedTasks++
 	}
-	return matchedTasks > 0
 }
 
 /// Derives automatic view seeds when every requested task targets a known flat module (`:mod:task`),
@@ -460,14 +467,7 @@ internal fun resolveAutoViewSeeds(
 ): List<String> {
 	if (taskNames.isEmpty() || isIdeSyncInvocation(taskNames, systemPropertiesArgs, systemPropertyLookup)) return emptyList()
 	val seeds = LinkedHashSet<String>()
-	var i = 0
-	while (i < taskNames.size) {
-		val token = taskNames[i++].trim()
-		if (token.isEmpty()) continue
-		if (token.startsWith("-")) {
-			if (token == "--tests" && i < taskNames.size && !taskNames[i].startsWith("-")) i++
-			continue
-		}
+	for (token in nonOptionTaskTokens(taskNames, ::consumesTestsFlagValue)) {
 		val mod = modulePrefixOf(token) ?: return emptyList()
 		if (mod !in reactorModules) return emptyList()
 		seeds += mod

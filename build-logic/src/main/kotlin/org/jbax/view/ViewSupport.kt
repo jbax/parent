@@ -323,11 +323,15 @@ internal fun linkScaffoldBuildLogic(target: File, externalBuildLogic: File? = nu
 internal fun rewriteBuildLogicInclude(text: String, targetPath: String): String =
 	INCLUDE_BUILD_LOGIC_PATTERN.replace(text) { "includeBuild(\"${targetPath.replace('\\', '/')}\")" }
 
+internal fun scaffoldBuildLogicRelPath(buildDirName: String): String =
+	"${ReactorConfig.DIR_MODULES}/$buildDirName/${ReactorConfig.DIR_BUILD_LOGIC}"
+
 /// Points the view's settings at the scaffold's `build-logic`, so a nested build and the view root include the same directory.
 internal fun pointViewAtScaffoldBuildLogic(target: File, buildDirName: String) {
 	val settings = target.settingsFile.ifFile() ?: return
-	if (!(target / "${ReactorConfig.DIR_MODULES}/$buildDirName").buildLogicDir.isDirectory) return
-	settings.writeUtf8IfChanged(rewriteBuildLogicInclude(settings.readUtf8(), "${ReactorConfig.DIR_MODULES}/$buildDirName/${ReactorConfig.DIR_BUILD_LOGIC}"))
+	val relPath = scaffoldBuildLogicRelPath(buildDirName)
+	if (!(target / relPath).isDirectory) return
+	settings.writeUtf8IfChanged(rewriteBuildLogicInclude(settings.readUtf8(), relPath))
 }
 
 internal fun wireNestedBuildScaffold(target: File, buildDirName: String, copyFromTarget: Boolean, externalBuildLogic: File? = null) {

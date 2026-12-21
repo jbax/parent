@@ -55,6 +55,7 @@ internal object ViewRefreshSync {
 		val stateFile = viewDir / STATE_FILE
 		val currentHashes = listOf(settingsHash, otherHash)
 		val storedHashes = stateFile.ifFile()?.readUtf8()?.nonBlankLines().orEmpty()
+		val buildDirName = viewBuildDirName(viewDir)
 
 		if (storedHashes != currentHashes) {
 			syncBuildTree(realParent.gradleDir, viewDir.gradleDir)
@@ -71,7 +72,7 @@ internal object ViewRefreshSync {
 
 			val heap = readPropertiesFile(viewDir.gradlePropsFile).trimmed("org.gradle.jvmargs").orEmpty()
 			writeViewGradleProperties(realParent, viewDir, heap)
-			val settingsDiskChanged = writeViewSettings(realParent, viewDir)
+			val settingsDiskChanged = writeViewSettings(realParent, viewDir, buildDirName)
 
 			val settingsChanged = settingsDiskChanged || (storedHashes.isNotEmpty() && storedHashes.getOrNull(0) != settingsHash)
 			stateFile.writeUtf8(currentHashes.joinToString("\n") + "\n")
@@ -88,14 +89,14 @@ internal object ViewRefreshSync {
 			}
 		}
 
-		alignScaffoldBuildLogic(viewDir)
+		pointViewAtScaffoldBuildLogic(viewDir, buildDirName)
 	}
 
 	/// Writes `gradle.properties` (filtered from `realParent` with view `heap`) and `settings.gradle.kts`
 	/// pointing directly at `<realParent>/build-logic` (or the nested-build scaffold link when present).
 	internal fun writeViewBuildFiles(realParent: File, viewDir: File, heap: String) {
 		writeViewGradleProperties(realParent, viewDir, heap)
-		writeViewSettings(realParent, viewDir)
+		writeViewSettings(realParent, viewDir, viewBuildDirName(viewDir))
 	}
 
 	private fun collectBuildFiles(root: File): List<File> =
@@ -137,20 +138,19 @@ internal object ViewRefreshSync {
 		viewDir.gradlePropsFile.writeUtf8IfChanged(rendered)
 	}
 
-	private fun writeViewSettings(realParent: File, viewDir: File): Boolean {
+	private fun writeViewSettings(realParent: File, viewDir: File, buildDirName: String): Boolean {
 		val realSettings = realParent.settingsFile.ifFile()?.readUtf8() ?: return false
-		return viewDir.settingsFile.writeUtf8IfChanged(rewriteViewBuildLogicInclude(realParent, viewDir, realSettings))
+		return viewDir.settingsFile.writeUtf8IfChanged(rewriteViewBuildLogicInclude(realParent, viewDir, buildDirName, realSettings))
 	}
 
 	private fun alignScaffoldBuildLogic(viewDir: File) {
 		pointViewAtScaffoldBuildLogic(viewDir, viewBuildDirName(viewDir))
 	}
 
-	private fun rewriteViewBuildLogicInclude(realParent: File, viewDir: File, text: String): String {
-		val buildDirName = viewBuildDirName(viewDir)
-		val scaffoldTarget = "${ReactorConfig.DIR_MODULES}/$buildDirName/${ReactorConfig.DIR_BUILD_LOGIC}"
+	private fun rewriteViewBuildLogicInclude(realParent: File, viewDir: File, buildDirName: String, text: String): String {
+		val scaffoldTarget = scaffoldBuildLogicRelPath(buildDirName)
 		return when {
-			(viewDir / "${ReactorConfig.DIR_MODULES}/$buildDirName").buildLogicDir.isDirectory -> rewriteBuildLogicInclude(text, scaffoldTarget)
+			(viewDir / scaffoldTarget).isDirectory -> rewriteBuildLogicInclude(text, scaffoldTarget)
 			realParent.buildLogicDir.isDirectory -> rewriteBuildLogicInclude(text, realParent.buildLogicDir.canonicalFile.unixPath)
 			else -> text
 		}

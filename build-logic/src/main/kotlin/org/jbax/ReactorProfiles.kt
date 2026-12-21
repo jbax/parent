@@ -93,8 +93,8 @@ private fun isProfileFieldKey(key: String): Boolean =
 private fun explicitlyTargetedModules(taskNames: List<String>): Set<String> =
 	taskNames.mapNotNull { raw -> raw.trim().takeIf { ':' in it }?.substringBeforeLast(':')?.substringAfterLast(':')?.takeIf { it.isNotEmpty() } }.toSet()
 
-internal fun invokedProfileNames(requestedTasks: List<String>, profiles: Map<String, ReactorProfile>): List<String> =
-	requestedTasks.map { it.substringAfterLast(':') }.filter { it in profiles }.distinct()
+internal fun invokedProfileNames(requestedTasks: List<String>, profileNames: Set<String>): List<String> =
+	requestedTasks.map { it.substringAfterLast(':') }.filter { it in profileNames }.distinct()
 
 private val START_PARAM_FLAG_CHECKS: Map<String, (StartParameter) -> Boolean> = mapOf(
 	"--rerun-tasks" to StartParameter::isRerunTasks,
@@ -169,21 +169,11 @@ fun isIdeRunOrTestInvocation(startParameter: StartParameter): Boolean =
 
 internal fun isIdeRunOrTestInvocation(taskNames: List<String>, initScripts: Collection<File>): Boolean {
 	if (taskNames.isEmpty() || !hasIntellijInitScript(initScripts)) return false
-	var matched = 0
-	var i = 0
-	while (i < taskNames.size) {
-		val token = taskNames[i++].trim()
-		if (token.isEmpty()) continue
-		if (token.startsWith("-")) {
-			if (token == "--tests" && i < taskNames.size && !taskNames[i].startsWith("-")) i++
-			continue
-		}
+	val tokens = nonOptionTaskTokens(taskNames, ::consumesTestsFlagValue)
+	return tokens.isNotEmpty() && tokens.all { token ->
 		val simple = token.substringAfterLast(':')
-		val allowed = simple.endsWith(".main()") || simple == "test" || simple == "cleanTest" || simple == "allTests" || simple.startsWith("testSuite")
-		if (!allowed) return false
-		matched++
+		simple.endsWith(".main()") || simple == "test" || simple == "cleanTest" || simple == "allTests" || simple.startsWith("testSuite")
 	}
-	return matched > 0
 }
 
 /// True when Gradle is running an IntelliJ IDEA project import/sync (`-Didea.sync.active=true` with no build/test
@@ -253,6 +243,14 @@ internal data class RawProfileLayer(
 	val lockedReferencedKeys: Set<String> = emptySet()
 )
 
+private fun splitProfileModuleKey(key: String): Pair<String, String>? {
+	val dot = key.indexOf('.')
+	if (dot <= 0) return null
+	val rest = key.substring(dot + 1)
+	val modDot = rest.indexOf('.')
+	return if (modDot > 0) key.substring(0, dot) to rest.substring(0, modDot) else null
+}
+
 internal fun readRawProfileLayer(rootDir: File, configValues: Map<String, String>): RawProfileLayer {
 	val (baseFiles, extFiles) = resolveBaseAndExtensionProfilesFiles(rootDir, configValues)
 	val allFiles = baseFiles + extFiles
@@ -280,14 +278,7 @@ internal fun readRawProfileLayer(rootDir: File, configValues: Map<String, String
 	}
 	val lockedRoots = rawEntries.keys.filter { key ->
 		val dot = key.indexOf('.')
-		if (dot <= 0) false else {
-			val prof = key.substring(0, dot)
-			if (prof in lockedProfileNames) true else {
-				val rest = key.substring(dot + 1)
-				val modDot = rest.indexOf('.')
-				modDot > 0 && (prof to rest.substring(0, modDot)) in lockedModulePairs
-			}
-		}
+		dot > 0 && (key.substring(0, dot) in lockedProfileNames || splitProfileModuleKey(key) in lockedModulePairs)
 	}
 	val lockedReferencedKeys = transitiveReferencedKeys(lockedRoots, rawEntries)
 	return RawProfileLayer(rawEntries, allFiles.first().path, declaredProfileNames, lockedProfileNames, lockedModulePairs, lockedReferencedKeys)
@@ -315,23 +306,18 @@ internal fun parseProfileLayer(
 			if (profileName !in layer.declaredProfileNames) return
 			if (profileName in lockedProfileNames) throw profileLockedException("Profile '$profileName' is locked and cannot be overridden via CLI property '$key'.")
 			if (key in layer.lockedReferencedKeys) throw profileLockedException("Property '$key' is referenced by a locked profile and cannot be overridden via CLI.")
-			val rest = key.substring(dot + 1)
-			val modDot = rest.indexOf('.')
-			if (modDot > 0) {
-				val mod = rest.substring(0, modDot)
-				if ((profileName to mod) in layer.lockedModulePairs) throw profileLockedException("Profile '$profileName' (module ':$mod') is locked and cannot be overridden via CLI property '$key'.")
+			val modPair = splitProfileModuleKey(key)
+			if (modPair != null && modPair in layer.lockedModulePairs) {
+				throw profileLockedException("Profile '${modPair.first}' (module ':${modPair.second}') is locked and cannot be overridden via CLI property '$key'.")
 			}
 			putLayeredProperty(rawEntries, key, stripInlineComment(value))
 		}
-		val applyOverride: (String, String) -> Unit = ::applyProfileOverride
-		if (systemProperties != null) {
-			systemProperties.forEach(applyOverride)
-		} else {
-			System.getProperties().stringPropertyNames()
-				.filter { key -> val dot = key.indexOf('.'); dot > 0 && key.substring(0, dot) in layer.declaredProfileNames }
-				.forEach { key -> applyOverride(key, System.getProperty(key)) }
-		}
-		projectProperties.forEach(applyOverride)
+		forEachCliSystemProperty(
+			systemProperties,
+			{ key -> val dot = key.indexOf('.'); dot > 0 && key.substring(0, dot) in layer.declaredProfileNames },
+			::applyProfileOverride
+		)
+		projectProperties.forEach(::applyProfileOverride)
 	}
 
 	val resolvedEntries = resolvePropertyReferences(rawEntries, fallback = configValues, label = "profile")
@@ -401,7 +387,7 @@ internal fun validateProfileName(rootDir: File, configValues: Map<String, String
 internal fun resolveActiveProfile(profiles: Map<String, ReactorProfile>, configValues: Map<String, String>, requestedTasks: List<String>): ReactorProfile? {
 	if (profiles.isEmpty()) return null
 	val explicit = configValues.trimmed(ReactorConfig.KEY_PROFILE)
-	val invokedNames = invokedProfileNames(requestedTasks, profiles)
+	val invokedNames = invokedProfileNames(requestedTasks, profiles.keys)
 	if (explicit != null) {
 		val profile = profiles[explicit] ?: fail("Unknown ${ReactorConfig.KEY_PROFILE} '$explicit'. Available profiles: ${profiles.keys.sorted().csv()}")
 		if (invokedNames.any { it != explicit }) fail("Conflicting profiles: ${ReactorConfig.KEY_PROFILE}=$explicit cannot be combined with profile task(s) ${invokedNames.csv()}.")
