@@ -20,6 +20,7 @@ fta-core = "15.6.1"
 google-api-client = "2.4.1"
 google-api-services-sheets = "v4-rev20220927-2.0.0"
 google-auth-library-oauth2-http = "1.23.0"
+google-genai = "2.12.0"
 google-oauth-client-jetty = "1.35.0"
 gson = "2.10.1"
 guava = "33.7.1-jre"
@@ -90,6 +91,7 @@ fta-core = { group = "com.cobber.fta", name = "fta-core", version.ref = "fta-cor
 google-api-client = { group = "com.google.api-client", name = "google-api-client", version.ref = "google-api-client" }
 google-api-services-sheets = { group = "com.google.apis", name = "google-api-services-sheets", version.ref = "google-api-services-sheets" }
 google-auth-library-oauth2-http = { group = "com.google.auth", name = "google-auth-library-oauth2-http", version.ref = "google-auth-library-oauth2-http" }
+google-genai = { group = "com.google.genai", name = "google-genai", version.ref = "google-genai" }
 google-oauth-client-jetty = { group = "com.google.oauth-client", name = "google-oauth-client-jetty", version.ref = "google-oauth-client-jetty" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
