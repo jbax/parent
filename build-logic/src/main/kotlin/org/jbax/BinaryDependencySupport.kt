@@ -2,6 +2,7 @@ package org.jbax
 
 import org.gradle.api.*
 import org.gradle.api.artifacts.*
+import org.gradle.api.attributes.*
 import org.gradle.api.file.*
 import org.gradle.api.provider.*
 import org.gradle.jvm.tasks.*
@@ -33,6 +34,11 @@ private val IGNORED_JAR_SUFFIXES = listOf("-sources.jar", "-javadoc.jar", "-test
 private val EDITABLE_BINARY_CONFIGS = listOf("api", "implementation", "compileOnly", "runtimeOnly", "testImplementation", "testCompileOnly", "testRuntimeOnly")
 
 private fun mavenLocalArtifactDir(mavenLocalDir: File, group: String, artifactId: String): File = mavenLocalDir / group.replace('.', File.separatorChar) / artifactId
+
+private fun ExternalModuleDependency.isPlatformDependency(): Boolean {
+	val category = attributes.getAttribute(Category.CATEGORY_ATTRIBUTE)?.name
+	return category == Category.REGULAR_PLATFORM || category == Category.ENFORCED_PLATFORM
+}
 
 private fun Project.directMainProjectDependencies(): List<Project> = buildList {
 	listOf("api", "implementation").forEach { cfgName ->
@@ -281,14 +287,24 @@ private class BinaryDependencyResolver(
 
 	private fun substituteBuildLibs(consumer: Project, cfgName: String, cfg: Configuration, projDep: ProjectDependency, resolved: ResolvedBinaryModule) {
 		val jars = LinkedHashSet<File>()
+		val extPlatforms = mutableListOf<ExternalModuleDependency>()
 		val extCompile = mutableListOf<ExternalModuleDependency>()
 		val extRuntime = mutableListOf<ExternalModuleDependency>()
-		collectTransitiveBuildLibs(resolved, jars, extCompile, extRuntime, LinkedHashSet())
+		collectTransitiveBuildLibs(resolved, jars, extPlatforms, extCompile, extRuntime, LinkedHashSet())
 		cfg.dependencies.remove(projDep)
 		consumer.dependencies.add(cfgName, consumer.files(jars))
 		val runtimeCfg = if (cfgName.startsWith("test")) "testRuntimeOnly" else "runtimeOnly"
+		val hasRuntimeCfg = consumer.configurations.findByName(runtimeCfg) != null
+		val copyPlatformsToRuntime = hasRuntimeCfg && (cfgName == "compileOnly" || cfgName == "testCompileOnly")
+		val seenPlatforms = LinkedHashSet<String>()
+		extPlatforms.forEach { dep ->
+			val category = dep.attributes.getAttribute(Category.CATEGORY_ATTRIBUTE)?.name.orEmpty()
+			if (!seenPlatforms.add("${dep.group}:${dep.name}:${dep.version}:$category")) return@forEach
+			consumer.dependencies.add(cfgName, dep.copy())
+			if (copyPlatformsToRuntime) consumer.dependencies.add(runtimeCfg, dep.copy())
+		}
 		extCompile.forEach { consumer.dependencies.add(cfgName, it.copy()) }
-		if (consumer.configurations.findByName(runtimeCfg) != null) extRuntime.forEach { consumer.dependencies.add(runtimeCfg, it.copy()) }
+		if (hasRuntimeCfg) extRuntime.forEach { consumer.dependencies.add(runtimeCfg, it.copy()) }
 	}
 
 	private fun applyMavenSubstitutions() {
@@ -326,19 +342,35 @@ private class BinaryDependencyResolver(
 		return resolved
 	}
 
-	private fun collectTransitiveBuildLibs(rootResolved: ResolvedBinaryModule, jars: MutableSet<File>, externalCompile: MutableList<ExternalModuleDependency>, externalRuntime: MutableList<ExternalModuleDependency>, visited: MutableSet<String>) {
+	private fun collectTransitiveBuildLibs(
+		rootResolved: ResolvedBinaryModule,
+		jars: MutableSet<File>,
+		externalPlatforms: MutableList<ExternalModuleDependency>,
+		externalCompile: MutableList<ExternalModuleDependency>,
+		externalRuntime: MutableList<ExternalModuleDependency>,
+		visited: MutableSet<String>
+	) {
 		if (!visited.add(rootResolved.module)) return
 		rootResolved.jarFile?.let { jars += it }
 		val depProj = subprojectsByName[rootResolved.module]
 		if (depProj != null) {
-			depProj.configurations.findByName("api")?.dependencies?.withType(ExternalModuleDependency::class.java)?.let(externalCompile::addAll)
+			depProj.configurations.findByName("api")?.dependencies?.withType(ExternalModuleDependency::class.java)?.forEach { dep ->
+				if (dep.isPlatformDependency()) externalPlatforms += dep else externalCompile += dep
+			}
 			listOf("implementation", "runtimeOnly").forEach { name ->
-				depProj.configurations.findByName(name)?.dependencies?.withType(ExternalModuleDependency::class.java)?.let(externalRuntime::addAll)
+				depProj.configurations.findByName(name)?.dependencies?.withType(ExternalModuleDependency::class.java)?.forEach { dep ->
+					if (dep.isPlatformDependency()) externalPlatforms += dep else externalRuntime += dep
+				}
+			}
+			listOf("compileOnly", "compileOnlyApi", ReactorConfig.CONFIG_BOM_PLATFORM).forEach { name ->
+				depProj.configurations.findByName(name)?.dependencies?.withType(ExternalModuleDependency::class.java)?.forEach { dep ->
+					if (dep.isPlatformDependency()) externalPlatforms += dep
+				}
 			}
 		}
 		val transitiveModules = rootResolved.moduleDeps.ifEmpty {
 			depProj?.directMainProjectDependencies()?.filter { it.name in subprojectsByName }?.associate { it.name to null }.orEmpty()
 		}
-		transitiveModules.forEach { (transName, transVersion) -> collectTransitiveBuildLibs(resolveModule(transName, transVersion), jars, externalCompile, externalRuntime, visited) }
+		transitiveModules.forEach { (transName, transVersion) -> collectTransitiveBuildLibs(resolveModule(transName, transVersion), jars, externalPlatforms, externalCompile, externalRuntime, visited) }
 	}
 }

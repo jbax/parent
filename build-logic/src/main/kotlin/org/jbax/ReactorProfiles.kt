@@ -513,7 +513,6 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	}
 
 	if (!isRoot) return
-
 	val activeProfile = state.activeProfile ?: return
 	val pinnedProfile = config.profile != null
 	val pinnedLock = pinnedProfile && config.profileLocked
@@ -523,13 +522,17 @@ fun Project.registerReactorProfiles(isRoot: Boolean) {
 	if (effectiveLocked && gradle.startParameter.taskNames.isEmpty() && !ideSync && (pinnedProfile || activeProfile.run.isNotEmpty() || activeProfile.choose.isNotEmpty())) {
 		throw profileLockedException("Profile '${activeProfile.name}' is locked as the default profile; bare './gradlew' is not allowed. Run './gradlew :<module>:${activeProfile.name} ...'.")
 	}
-
 	val explicitMods = explicitlyTargetedModules(gradle.startParameter.taskNames)
 	val effectiveTimeout = if (explicitMods.isEmpty()) activeProfile.timeout else explicitMods.mapNotNull { activeProfile.forModule(it).timeout }.maxOrNull()
 	val budgetServiceProvider = if (ideSync || ideRunOrTest) null else effectiveTimeout?.let { timeout ->
 		gradle.sharedServices.registerIfAbsent("reactorProfileBudget", ProfileBudgetService::class.java) {
 			parameters.profileName.set(activeProfile.name)
 			parameters.timeoutMillis.set(timeout.toMillis())
+		}
+	}
+	budgetServiceProvider?.let { budget ->
+		gradle.projectsEvaluated {
+			allprojects.forEach { proj -> proj.configureTestTimeouts(budget) }
 		}
 	}
 
@@ -680,6 +683,17 @@ private fun enforceDirectTestRules(profile: ReactorProfile, locked: Boolean, dir
 	if (unfilteredTests.isNotEmpty()) fail("Profile '${profile.name}' requires filtered tests (${profile.name}.choose=${profile.choose.map { it.raw }.csv()}); unfiltered test task(s) rejected: ${unfilteredTests.map { it.path }.csv()}.")
 }
 
+private fun Project.configureTestTimeouts(budgetServiceProvider: Provider<ProfileBudgetService>) {
+	tasks.withType(Test::class.java).configureEach {
+		val existingTimeout = timeout.orNull
+		usesService(budgetServiceProvider)
+		timeout.set(budgetServiceProvider.map { service ->
+			val remainingDuration = Duration.ofMillis(service.remainingMillis().coerceAtLeast(1000L))
+			if (existingTimeout == null || remainingDuration < existingTimeout) remainingDuration else existingTimeout
+		})
+	}
+}
+
 private fun attachBudgetHooks(budgetServiceProvider: Provider<ProfileBudgetService>, graphTasks: List<Task>) {
 	graphTasks.forEach { task ->
 		val taskPath = task.path
@@ -687,11 +701,6 @@ private fun attachBudgetHooks(budgetServiceProvider: Provider<ProfileBudgetServi
 		task.doFirst {
 			val service = budgetServiceProvider.get()
 			service.checkBeforeTask(taskPath)
-			if (this is Test) {
-				val remainingDuration = Duration.ofMillis(service.remainingMillis().coerceAtLeast(1000L))
-				val existing = timeout.orNull
-				if (existing == null || remainingDuration < existing) timeout.set(remainingDuration)
-			}
 			service.recordTaskStart(taskPath)
 		}
 		task.doLast {

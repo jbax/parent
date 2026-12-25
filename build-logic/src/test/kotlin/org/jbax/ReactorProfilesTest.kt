@@ -945,4 +945,75 @@ class ReactorProfilesTest {
 		runGradle(root, ":app:compileJava").build().assertSucceeded(":app:compileJava")
 		runGradle(root, ":app:quickcheck", "--tests", "AlphaTest", "-x", ":app:processResources").build().assertSucceeded(":app:quickcheck")
 	}
+
+	@Test
+	fun `profile budget configures Test timeout via lazy provider before task execution`() {
+		val root = tempDir.dir("timeout-provider-config").writeTestReactor(
+			reactorName = "timeout-lab",
+			extraProps = """
+			reactor.test.timeout=5m
+			reactor.module.allow-custom-tasks.app=printTestTimeout
+			reactor.module.allow-custom-tasks.namedoverride=printTestTimeout
+			reactor.module.allow-custom-tasks.eachoverride=printTestTimeout
+			reactor.module.allow-custom-tasks.tightoverride=printTestTimeout
+			""",
+			profiles = """
+			budget.run=printTestTimeout
+			budget.timeout=4s
+
+			loose.run=printTestTimeout
+			loose.timeout=30s
+
+			unbounded.run=printTestTimeout
+			unbounded.timeout=none
+			"""
+		)
+		fun initTimeoutModule(name: String, overrideLine: String = "") {
+			val dir = root.initInternalModule(name)
+			dir.writeLines(
+				"build.gradle.kts",
+				"""
+				import java.time.*
+				plugins { id("org.jbax.internal-conventions") }
+				$overrideLine
+				tasks.register("printTestTimeout") {
+					val testTimeout = tasks.named<Test>("test").flatMap { it.timeout }
+					doLast { println("TEST_TIMEOUT_MS=" + (testTimeout.orNull?.toMillis() ?: -1L)) }
+				}
+				"""
+			)
+		}
+		initTimeoutModule("app")
+		initTimeoutModule("namedoverride", """tasks.named<Test>("test") { timeout.set(Duration.ofMinutes(30)) }""")
+		initTimeoutModule("eachoverride", """tasks.withType<Test>().configureEach { timeout.set(Duration.ofMinutes(30)) }""")
+		initTimeoutModule("tightoverride", """tasks.named<Test>("test") { timeout.set(Duration.ofSeconds(2)) }""")
+
+		fun queryTimeoutMs(vararg args: String): Long {
+			val out = runGradle(root, *args).build().output
+			val ms = Regex("""TEST_TIMEOUT_MS=(\d+)""").find(out)?.groupValues?.get(1)?.toLongOrNull()
+			assertNotNull(ms, "Expected TEST_TIMEOUT_MS in output for ${args.joinToString(" ")}:\n$out")
+			return ms!!
+		}
+
+		val cappedMs = queryTimeoutMs(":app:budget")
+		assertTrue(cappedMs in 1000L..4000L, "Expected Test.timeout capped to profile budget [1000..4000]ms before execution, got ${cappedMs}ms")
+
+		val namedCappedMs = queryTimeoutMs(":namedoverride:budget")
+		assertTrue(namedCappedMs in 1000L..4000L, "Expected tasks.named<Test> 30m override capped to profile budget [1000..4000]ms, got ${namedCappedMs}ms")
+
+		val eachCappedMs = queryTimeoutMs(":eachoverride:budget")
+		assertTrue(eachCappedMs in 1000L..4000L, "Expected tasks.withType<Test>.configureEach 30m override capped to profile budget [1000..4000]ms, got ${eachCappedMs}ms")
+
+		val baseCappedMs = queryTimeoutMs(":app:loose", "-Preactor.test.timeout=2s")
+		assertEquals(2000L, baseCappedMs, "Expected tighter reactor.test.timeout=2s to win over 30s profile budget")
+
+		val tightOverrideMs = queryTimeoutMs(":tightoverride:loose")
+		assertEquals(2000L, tightOverrideMs, "Expected tighter tasks.named<Test> 2s override to win over 30s profile budget")
+
+		val unboundedMs = queryTimeoutMs(":app:unbounded")
+		assertEquals(300_000L, unboundedMs, "Expected reactor.test.timeout=5m when profile timeout is none")
+
+		val namedUnboundedMs = queryTimeoutMs(":namedoverride:unbounded")
+		assertEquals(1_800_000L, namedUnboundedMs, "Expected tasks.named<Test> 30m override to apply when profile timeout is none")
+	}
 }

@@ -316,4 +316,188 @@ class BinaryDependencySupportTest {
 			libsFallback.output
 		)
 	}
+
+	private fun writeSyntheticMavenArtifact(m2Dir: File, group: String, artifactId: String, version: String, pomContent: String, withJar: Boolean = true) {
+		val dir = File(m2Dir, "${group.replace('.', '/')}/$artifactId/$version")
+		dir.mkdirs()
+		File(dir, "$artifactId-$version.pom").writeText(pomContent.trimIndent() + "\n")
+		if (withJar) {
+			File(dir, "$artifactId-$version.jar").writeEmptyJar(
+				"com/example/$artifactId/Marker.class",
+				byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte())
+			)
+		}
+	}
+
+	@Test
+	fun `build libs substitution propagates regular and enforced BOM platforms for versionless external dependencies`() {
+		val root = tempDir.dir("bin-bom-propagation").writeTestReactor(
+			reactorName = "bin-bom-lab",
+			extraProps = """
+			reactor.test.timeout=5m
+			reactor.module.allow-custom-tasks.app=verifyBinaryPlatforms
+			"""
+		)
+		val m2 = tempDir.dir("m2-bom")
+		writeSyntheticMavenArtifact(
+			m2,
+			"com.example",
+			"demo-bom",
+			"1.0.0",
+			"""
+			<project>
+				<modelVersion>4.0.0</modelVersion>
+				<groupId>com.example</groupId>
+				<artifactId>demo-bom</artifactId>
+				<version>1.0.0</version>
+				<packaging>pom</packaging>
+				<dependencyManagement>
+					<dependencies>
+						<dependency><groupId>com.example</groupId><artifactId>demo-api</artifactId><version>1.0.0</version></dependency>
+						<dependency><groupId>com.example</groupId><artifactId>demo-impl</artifactId><version>1.0.0</version></dependency>
+					</dependencies>
+				</dependencyManagement>
+			</project>
+			""",
+			withJar = false
+		)
+		writeSyntheticMavenArtifact(
+			m2,
+			"com.example",
+			"demo-enforced-bom",
+			"1.0.0",
+			"""
+			<project>
+				<modelVersion>4.0.0</modelVersion>
+				<groupId>com.example</groupId>
+				<artifactId>demo-enforced-bom</artifactId>
+				<version>1.0.0</version>
+				<packaging>pom</packaging>
+				<dependencyManagement>
+					<dependencies>
+						<dependency><groupId>com.example</groupId><artifactId>demo-enforced</artifactId><version>1.0.0</version></dependency>
+					</dependencies>
+				</dependencyManagement>
+			</project>
+			""",
+			withJar = false
+		)
+		writeSyntheticMavenArtifact(
+			m2,
+			"com.example",
+			"demo-dsl-bom",
+			"1.0.0",
+			"""
+			<project>
+				<modelVersion>4.0.0</modelVersion>
+				<groupId>com.example</groupId>
+				<artifactId>demo-dsl-bom</artifactId>
+				<version>1.0.0</version>
+				<packaging>pom</packaging>
+				<dependencyManagement>
+					<dependencies>
+						<dependency><groupId>com.example</groupId><artifactId>demo-dsl</artifactId><version>1.0.0</version></dependency>
+					</dependencies>
+				</dependencyManagement>
+			</project>
+			""",
+			withJar = false
+		)
+		listOf("demo-api" to "1.0.0", "demo-impl" to "1.0.0", "demo-dsl" to "1.0.0", "demo-enforced" to "1.0.0", "demo-enforced" to "2.0.0").forEach { (id, ver) ->
+			writeSyntheticMavenArtifact(
+				m2,
+				"com.example",
+				id,
+				ver,
+				"""
+				<project>
+					<modelVersion>4.0.0</modelVersion>
+					<groupId>com.example</groupId>
+					<artifactId>$id</artifactId>
+					<version>$ver</version>
+				</project>
+				"""
+			)
+		}
+
+		val m2Uri = m2.toURI().toString()
+		val midDir = root.dir("modules/mid")
+		midDir.writeLines(
+			"build.gradle.kts",
+			"""
+			plugins { id("org.jbax.internal-conventions") }
+			ext["isOss"] = true
+			repositories { maven { url = uri("$m2Uri") } }
+			dependencies {
+				implementation(platform("com.example:demo-bom:1.0.0"))
+				implementation(enforcedPlatform("com.example:demo-enforced-bom:1.0.0"))
+				bomPlatform("com.example:demo-dsl-bom:1.0.0")
+				api("com.example:demo-api")
+				api("com.example:demo-dsl")
+				api("com.example:demo-enforced:2.0.0")
+				implementation("com.example:demo-impl")
+			}
+			"""
+		)
+		midDir.writeFile("src/main/java/module-info.java", "module org.example.mid { exports org.example.mid; }\n")
+		midDir.writeFile("src/main/java/org/example/mid/MidVal.java", "package org.example.mid;\npublic final class MidVal { public static String ok() { return \"ok\"; } }\n")
+
+		val appDir = root.dir("modules/app")
+		appDir.writeLines(
+			"build.gradle.kts",
+			"""
+			plugins { id("org.jbax.internal-conventions") }
+			repositories { maven { url = uri("$m2Uri") } }
+			dependencies {
+				api(project(":mid"))
+			}
+			tasks.register("verifyBinaryPlatforms") {
+				doLast {
+					val catAttr = org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE
+					val apiPlatforms = configurations.getByName("api").dependencies
+						.withType<ExternalModuleDependency>()
+						.mapNotNull { dep -> dep.attributes.getAttribute(catAttr)?.name?.let { "${'$'}{dep.group}:${'$'}{dep.name}:${'$'}{dep.version}=${'$'}it" } }
+						.sorted()
+					println("API_PLATFORMS=" + apiPlatforms.joinToString(","))
+					val compileIds = configurations.getByName("compileClasspath").incoming.resolutionResult.allComponents
+						.mapNotNull { it.moduleVersion?.let { mv -> "${'$'}{mv.group}:${'$'}{mv.name}:${'$'}{mv.version}" } }
+						.sorted()
+					println("COMPILE_IDS=" + compileIds.joinToString(","))
+					val runtimeIds = configurations.getByName("runtimeClasspath").incoming.resolutionResult.allComponents
+						.mapNotNull { it.moduleVersion?.let { mv -> "${'$'}{mv.group}:${'$'}{mv.name}:${'$'}{mv.version}" } }
+						.sorted()
+					println("RUNTIME_IDS=" + runtimeIds.joinToString(","))
+				}
+			}
+			"""
+		)
+		appDir.writeFile("src/main/java/module-info.java", "module org.example.app { requires org.example.mid; exports org.example.app; }\n")
+		appDir.writeFile("src/main/java/org/example/app/App.java", "package org.example.app;\nimport org.example.mid.*;\npublic final class App { public static String run() { return MidVal.ok(); } }\n")
+
+		val built = runGradle(root, m2, ":mid:jar", "--offline").build()
+		built.assertSucceeded(":mid:jar")
+
+		// Break mid source to ensure build/libs substitution runs rather than source compilation.
+		breakSource(root, "mid", "MidVal")
+
+		val verified = runGradle(root, m2, ":app:verifyBinaryPlatforms", "-Preactor.deps.binary=*", "--offline").build()
+		verified.assertSucceeded(":app:verifyBinaryPlatforms")
+		assertTrue(
+			verified.output.contains("API_PLATFORMS=com.example:demo-bom:1.0.0=platform,com.example:demo-dsl-bom:1.0.0=platform,com.example:demo-enforced-bom:1.0.0=enforced-platform"),
+			verified.output
+		)
+		val compileIdsLine = verified.output.lineSequence().firstOrNull { it.startsWith("COMPILE_IDS=") }
+			?: fail("Missing COMPILE_IDS in output:\n${verified.output}")
+		val runtimeIdsLine = verified.output.lineSequence().firstOrNull { it.startsWith("RUNTIME_IDS=") }
+			?: fail("Missing RUNTIME_IDS in output:\n${verified.output}")
+		assertTrue(compileIdsLine.contains("com.example:demo-api:1.0.0"), compileIdsLine)
+		assertTrue(compileIdsLine.contains("com.example:demo-dsl:1.0.0"), compileIdsLine)
+		assertTrue(compileIdsLine.contains("com.example:demo-enforced:1.0.0"), compileIdsLine)
+		assertFalse(compileIdsLine.contains("com.example:demo-enforced:2.0.0"), compileIdsLine)
+		assertTrue(runtimeIdsLine.contains("com.example:demo-api:1.0.0"), runtimeIdsLine)
+		assertTrue(runtimeIdsLine.contains("com.example:demo-dsl:1.0.0"), runtimeIdsLine)
+		assertTrue(runtimeIdsLine.contains("com.example:demo-enforced:1.0.0"), runtimeIdsLine)
+		assertFalse(runtimeIdsLine.contains("com.example:demo-enforced:2.0.0"), runtimeIdsLine)
+		assertTrue(runtimeIdsLine.contains("com.example:demo-impl:1.0.0"), runtimeIdsLine)
+	}
 }
