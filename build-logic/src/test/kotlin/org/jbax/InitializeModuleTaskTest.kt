@@ -31,7 +31,10 @@ class InitializeModuleTaskTest {
 		assertTrue(moduleInfo.contains("com.example.base"))
 		assertFalse(Regex("(?m)^\\s*requires\\b").containsMatchIn(moduleInfo), moduleInfo)
 		assertFalse(moduleInfo.contains("%%"))
-		assertTrue(File(target, "src/main/java/com/example/my/feature/.gitkeep").isFile)
+		assertTrue(File(target, "src/main/java/com/example/my/feature").isDirectory)
+		assertTrue(File(target, "src/main/resources").isDirectory)
+		assertTrue(File(target, "src/test/java/com/example/my/feature").isDirectory)
+		assertEquals(emptyList<File>(), target.walkTopDown().filter { it.name == ".gitkeep" }.toList())
 		assertTrue(File(target, "src/test/resources/testng.xml").isFile)
 	}
 
@@ -52,5 +55,6 @@ class InitializeModuleTaskTest {
 		assertTrue(File(created, "build.gradle.kts").readText().contains("org.jbax.publishing-conventions"))
 		assertTrue(BuildScriptInspector.inspectBuild(created).declaresOss)
 		assertFalse(File(created, "src/test/resources/testng.xml").exists())
+		assertEquals(emptyList<File>(), created.walkTopDown().filter { it.name == ".gitkeep" }.toList())
 	}
 }
